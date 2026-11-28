@@ -6,9 +6,10 @@ license = { workspace = true }
 
 [features]
 # `chat` 打开房间页里的聊天输入框（输入框要能被点开才谈得上聊天，默认就该开）
-default = ["video", "chat"]
+default = ["video", "chat", "steam"]
 video = ["phira-vrenxz/video"]
 chat = ["phira-vrenxz/chat"]
+steam = ["phira-vrenxz/steam"]
 
 [dependencies]
 phira-vrenxz = { workspace = true, default-features = false }

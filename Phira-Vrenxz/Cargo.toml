@@ -17,6 +17,8 @@ video = ["prpr/video"]
 chat = []
 hykb = []
 event_debug = []
+# Steamworks 接入（仅 Windows 桌面端生效，其它平台该开关为空操作）
+steam = ["dep:steamworks"]
 
 [dependencies]
 rhai = { version = "=1.26.1", features = ["serde", "sync"] }
@@ -119,6 +121,7 @@ sasa = { workspace = true, default-features = true }
 
 [target.'cfg(windows)'.dependencies]
 ipconfig = "0.3.4"
+steamworks = { version = "0.12", optional = true }
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))'.dependencies]
 rfd = { workspace = true }

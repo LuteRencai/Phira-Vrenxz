@@ -2833,6 +2833,13 @@ impl Scene for SongScene {
                 self.load_ldb();
 
                 let authority = self.entity.as_ref().map(|e| (e.difficulty, e.level.clone()));
+                // Steam：统计局数 / 最好成绩 / 全连·全完美成就（移动端与未开 steam feature 时空操作）
+                crate::steam::on_song_result(
+                    ach_score as u32,
+                    ach_accuracy,
+                    ach_full_combo,
+                    &self.info.name,
+                );
 //                 if let Err(err) = crate::achievement::record_play(
 //                     ach_score,
 //                     &self.info.level,
@@ -2918,6 +2925,8 @@ impl Scene for SongScene {
             music.play()?;
         }
         self.update_menu();
+        // Steam 富状态：好友列表里显示“正在游玩 xxx”
+        crate::steam::set_playing(&self.info.name);
         Ok(())
     }
 

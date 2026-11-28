@@ -34,6 +34,7 @@ mod resource;
 mod score_upload;
 mod scene;
 mod splash_ui;
+mod steam;
 #[cfg(target_os = "windows")]
 pub mod native_edit;
 mod crash_extra;
@@ -835,6 +836,8 @@ pub fn set_console_enabled(enabled: bool) {
 pub extern "C" fn quad_main() {
     // 窗口尺寸必须在创建窗口前确定，所以这里先解析只渲染背景截图的环境变量。
     bgshot::init();
+    // Steam 要在开窗之前初始化：overlay 需要先挂钩子，成就/统计也统一走这里
+    steam::init();
     let render_opts = render::parse_cli();
     macroquad::Window::from_config(build_global_window_conf(render_opts.as_ref()), async {
         if let Some(opts) = render_opts {
@@ -849,6 +852,7 @@ pub extern "C" fn quad_main() {
         }
     });
     cleanup_audio();
+    steam::shutdown();
 }
 
 fn on_pause_resume(pause: bool) {
