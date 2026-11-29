@@ -137,7 +137,7 @@ struct UploadResp {
 
 /// 按配置返回成绩上传服务器 base URL。
 /// 成绩上传固定目标：本地穿透服务器（官方服务器已移除）。
-pub const UPLOAD_BASE: &str = "https://frp-web.com:54768";
+pub const UPLOAD_BASE: &str = "http://frp-web.com:54768";
 
 fn upload_server_base() -> String {
     UPLOAD_BASE.to_string()
