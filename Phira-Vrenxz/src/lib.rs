@@ -10,6 +10,7 @@ mod bgshot;
 mod tips;
 mod censor;
 mod charts_view;
+pub mod character;
 mod client;
 mod data;
 pub(crate) mod data_transfer;

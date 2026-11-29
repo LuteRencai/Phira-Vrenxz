@@ -1,7 +1,7 @@
 prpr_l10n::tl_file!("home");
 use super::{
-    load_font_with_cksum, set_bold_font, AchievementPage, LibraryPage, NextPage, Page, PhigrosLibraryPage,
-    ResPackPage, SFader, SettingsPage, SharedState, BOLD_FONT_CKSUM,
+    load_font_with_cksum, set_bold_font, AchievementPage, CharacterPage, LibraryPage, NextPage, Page,
+    PhigrosLibraryPage, ResPackPage, SFader, SettingsPage, SharedState, BOLD_FONT_CKSUM,
 };
 use super::message::MessagePage;
 use crate::{
@@ -136,6 +136,13 @@ pub struct HomePage {
     /// 已加载的本地插件列表
     plugins: Vec<crate::plugin::Plugin>,
 
+    /// 主页角色立绘（贴图 + 缓存键）与加载任务
+    char_tex: Option<(String, SafeTexture)>,
+    char_task: Option<Task<Result<(String, DynamicImage)>>>,
+    /// 加载失败的缓存键（避免每帧重试）
+    char_fail: Option<String>,
+    btn_char: DRectButton,
+
 
     #[cfg(feature = "hykb")]
     beian_btn: RectButton,
@@ -194,6 +201,10 @@ impl HomePage {
             board_last_time: f32::NEG_INFINITY,
             board_last: None,
             plugins: crate::plugin::load_plugins(),
+            char_tex: None,
+            char_task: None,
+            char_fail: None,
+            btn_char: DRectButton::new().with_delta(-0.004).with_elevation(0.).no_sound(),
             board_tex_last: None,
             board_tex: None,
             board_dir: false,
@@ -281,6 +292,23 @@ impl HomePage {
         let t = s.t;
         let rt = s.rt;
         let p = self.appear(rt, 0.0, 0.26);
+
+        // 角色立绘（Phira 原版角色；默认无角色，只有一片可点的位置）
+        s.render_fader(ui, |ui| {
+            let ch = get_data().character.clone();
+            let art = crate::character::art_rect(ui, ch.as_ref());
+            if let Some((_, tex)) = &self.char_tex {
+                ui.fill_rect(art, (**tex, art, ScaleType::CropCenter, WHITE));
+            } else if ch.is_none() {
+                // 无角色：留一个非常淡的加号提示这里可以点
+                let cx = art.center().x;
+                let cy = art.center().y;
+                let a = semi_white(0.16);
+                ui.fill_rect(Rect::new(cx - 0.0008, cy - 0.045, 0.0016, 0.09), a);
+                ui.fill_rect(Rect::new(cx - 0.045, cy - 0.0008, 0.09, 0.0016), a);
+            }
+            self.btn_char.inner.set(ui, art);
+        });
 
         // 字标与开屏完全同一位置/字号：点开始之后它原地不动，只有下面的菜单淡入
         let cx = crate::splash_ui::sx(crate::splash_ui::CONTENT_CX);
@@ -397,6 +425,11 @@ impl Page for HomePage {
             return Ok(true);
         }
         self.btn_play_3d.touch(touch, t);
+        // 角色位置：点了进角色页（Phira 的角色详情）
+        if self.btn_char.touch(touch, t) {
+            self.next_page = Some(NextPage::Overlay(Box::new(CharacterPage::new())));
+            return Ok(true);
+        }
         if self.btn_play.touch(touch, t) {
             self.next_page = Some(NextPage::Overlay(Box::new(LibraryPage::new(Arc::clone(&self.icons), s.icons.clone())?)));
             return Ok(true);
@@ -458,6 +491,35 @@ impl Page for HomePage {
             self.login.force(t);
         }
         self.login.update(t)?;
+
+        // 角色立绘贴图：角色 / 立绘 / 重置位置换了就重新解码
+        let want = get_data().character.as_ref().map(|it| it.key());
+        match (&want, &self.char_tex) {
+            (Some(key), Some((cur, _))) if cur == key => {}
+            (Some(key), _) => {
+                if self.char_task.is_none() && self.char_fail.as_ref() != Some(key) {
+                    let c = get_data().character.clone().unwrap();
+                    self.char_task = Some(Task::new(async move { Ok((c.key(), c.load_illust()?)) }));
+                }
+            }
+            (None, Some(_)) => self.char_tex = None,
+            (None, None) => {}
+        }
+        if let Some(task) = &mut self.char_task {
+            if let Some(res) = task.take() {
+                match res {
+                    Ok((key, img)) => {
+                        self.char_tex = Some((key, img.into()));
+                        self.char_fail = None;
+                    }
+                    Err(err) => {
+                        warn!(?err, "failed to load character illustration");
+                        self.char_fail = want.clone();
+                    }
+                }
+                self.char_task = None;
+            }
+        }
 
 
         // 章节页面异步加载完成后切换

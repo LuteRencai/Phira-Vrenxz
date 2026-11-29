@@ -1,6 +1,9 @@
 mod challenge;
 pub use challenge::ChallengePage;
 
+mod character;
+pub use character::CharacterPage;
+
 mod achievement;
 pub use achievement::AchievementPage;
 

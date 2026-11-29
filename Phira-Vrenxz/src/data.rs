@@ -214,6 +214,10 @@ pub struct Data {
     /// 被禁用的插件名列表（插件管理页开关控制，空=全部启用）
     #[serde(default)]
     pub disabled_plugins: Vec<String>,
+
+    /// 主页角色（None = 不显示角色，默认无角色）
+    #[serde(default)]
+    pub character: Option<crate::character::Character>,
 }
 
 impl Default for Data {
@@ -255,6 +259,7 @@ impl Default for Data {
             xcsim_api_url: None,
             xcsim_download_url: None,
             disabled_plugins: Vec::new(),
+            character: None,
         }
     }
 }
