@@ -209,7 +209,7 @@ impl ChallengePage {
                             chart.info.name
                         )
                     })?;
-                    paths.push(format!("{charts_root}/{p}"));
+                    paths.push(if p.starts_with("builtin:") { p } else { format!("{charts_root}/{p}") });
                     round_names.push((chart.info.name.clone(), chart.info.level.clone()));
                 }
                 let st = ChallengeSession {

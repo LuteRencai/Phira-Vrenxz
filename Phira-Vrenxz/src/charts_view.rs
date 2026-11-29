@@ -263,7 +263,10 @@ impl ChartsView {
                                     show_message("课题只能选择三首曲目，请先取消一首").warn();
                                     continue;
                                 }
-                                if self.selection_limit.is_some() && r.find_local_path()?.is_none() {
+                                if self.selection_limit.is_some()
+                                    && r.find_local_path()?.is_none()
+                                    && chart.local_path.is_none()
+                                {
                                     show_message("请先下载此谱面，再加入课题").warn();
                                     continue;
                                 }

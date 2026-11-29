@@ -761,8 +761,9 @@ pub(crate) fn draw_settings_subpage_header(ui: &mut Ui, title: &str) {
         WHITE,
     );
     ui.text(title)
-        .pos(r.x + r.w * 0.5, r.center().y)
+        .pos(r.x + r.w * 0.5 + sk * 0.5, r.center().y)
         .anchor(0.5, 0.5)
+        .no_baseline()
         .size(0.46)
         .color(BLACK)
         .draw();
@@ -883,6 +884,10 @@ fn tab_bar(ui: &mut Ui, active: SettingListType) {
     );
     let slot = (TAB_X1 - TAB_X0) / SETTING_TABS.len() as f32;
     let cy = (y0 + y1) * 0.5;
+    // 选中块在长条里上下留一点内边距：不再满高，斜角也就不会戳出长条边缘
+    let inset = ((y1 - y0) * 0.12).min(0.012);
+    let (ay0, ay1) = (y0 + inset, y1 - inset);
+    let sk_in = sk * ((ay1 - ay0) / (y1 - y0));
     for (i, (tab, name)) in SETTING_TABS.iter().enumerate() {
         let cx = TAB_X0 + slot * (i as f32 + 0.5);
         let half = slot * 0.46;
@@ -890,18 +895,20 @@ fn tab_bar(ui: &mut Ui, active: SettingListType) {
             fill_quad(
                 ui,
                 [
-                    (fx(cx - half) + sk, y0),
-                    (fx(cx + half) + sk, y0),
-                    (fx(cx + half), y1),
-                    (fx(cx - half), y1),
+                    (fx(cx - half) + sk_in, ay0),
+                    (fx(cx + half) + sk_in, ay0),
+                    (fx(cx + half), ay1),
+                    (fx(cx - half), ay1),
                 ],
                 WHITE,
             );
         }
         ui.text(tl!(*name))
-            .pos(fx(cx) + sk * 0.5, cy)
+            .pos(fx(cx) + sk_in * 0.5, cy)
             .anchor(0.5, 0.5)
+            .no_baseline()
             .size(0.46)
+            .max_width(slot * 1.8)
             .color(if *tab == active {
                 Color::new(0.05, 0.05, 0.07, 1.)
             } else {

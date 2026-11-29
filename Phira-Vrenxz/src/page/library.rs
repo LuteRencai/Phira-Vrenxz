@@ -386,7 +386,14 @@ impl LibraryPage {
         let selection = self.course_selection.clone()?;
         let mut charts = Vec::with_capacity(selection.len());
         for chart_ref in &selection {
-            let Some(path) = chart_ref.find_local_path().ok().flatten() else {
+            // 内置谱面没有磁盘目录（find_local_path 返回 None），它的 local_path 就是引用里的路径
+            let path = chart_ref
+                .find_local_path()
+                .ok()
+                .flatten()
+                .map(|it| it.into_owned())
+                .or_else(|| chart_ref.path.starts_with("builtin:").then(|| chart_ref.path.clone()));
+            let Some(path) = path else {
                 show_message(crate::tr!("请先下载此谱面，再加入课题")).warn();
                 return None;
             };
@@ -426,7 +433,10 @@ impl LibraryPage {
         let Some(charts) = self.take_course_charts(s) else {
             return Ok(());
         };
-        let mut page = ChallengePage::new_with_selection(Arc::clone(&self.icons), s.charts_local.clone(), charts)?;
+        // 课题页左侧选谱列表同时给本地谱面和内置谱面，不然内置谱面在课题页里根本看不到
+        let mut all = s.charts_local.clone();
+        all.extend(s.charts_builtin.iter().cloned());
+        let mut page = ChallengePage::new_with_selection(Arc::clone(&self.icons), all, charts)?;
         page.set_hp(
             self.course_hp_on,
             self.course_hp_idx.saturating_sub(1),

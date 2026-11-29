@@ -12,6 +12,7 @@ use crate::{
 use anyhow::Result;
 use macroquad::prelude::*;
 use prpr::{
+    ext::{RectExt, semi_white},
     scene::{NextScene, Scene},
     time::TimeManager,
     ui::{DRectButton, FontArc, Slider, Ui, PREFER_REDUCED_MOTION},
@@ -28,7 +29,7 @@ use std::sync::Arc;
 
 const FADE_IN: f32 = 0.45;
 
-const ROW_PITCH: f32 = 0.17;
+const ROW_PITCH: f32 = 0.115;
 
 const ROW_PITCH_MAX_WIDE: f32 = 0.28;
 
@@ -61,6 +62,19 @@ const SW_H: f32 = 0.1;
 const SLIDER_TRACK_MAX: f32 = 0.86;
 
 const SAVE_DELAY: f32 = 0.5;
+
+/// 引导页卡片：圆角、内边距、标题字号
+const CARD_RADIUS: f32 = 0.030;
+const CARD_PAD: f32 = 0.060;
+const FS_TITLE: f32 = 0.72;
+
+/// 引导页一屏的几何划分
+struct SetupLayout {
+    card: Rect,
+    head: Rect,
+    body: Rect,
+    foot: Rect,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Step {
@@ -276,11 +290,52 @@ impl SetupScene {
         });
     }
 
-    fn render_header(&self, ui: &mut Ui, f: &theme::Frame) {
-        let cy = f.header.center().y;
+    /// 引导页版式：一页一张居中卡片（参考 phira-firefly 的现代卡片排版）
+    fn layout(f: &theme::Frame) -> SetupLayout {
+        let w = if f.wide { (f.body.w * 0.74).clamp(1.10, 1.52) } else { f.body.w };
+        let h = (f.body.h * 0.99).min(1.30);
+        let card = Rect::new(f.body.center().x - w * 0.5, f.body.center().y - h * 0.5, w, h);
+        let inner = card.feather(-CARD_PAD);
+        let head_h = (inner.h * 0.22).clamp(0.15, 0.26);
+        let foot_h = (inner.h * 0.16).clamp(0.105, 0.155);
+        let head = Rect::new(inner.x, inner.y, inner.w, head_h);
+        let foot = Rect::new(inner.x, inner.bottom() - foot_h, inner.w, foot_h);
+        let body = Rect::new(inner.x, head.bottom() + 0.012, inner.w, (foot.y - head.bottom() - 0.024).max(0.15));
+        SetupLayout { card, head, body, foot }
+    }
+
+    fn render_card(ui: &mut Ui, card: Rect) {
+        let path = card.rounded(CARD_RADIUS);
+        ui.fill_path(&path, Color::new(0.048, 0.052, 0.068, 0.92));
+        ui.stroke_path(&path, 0.0016, semi_white(0.10));
+        // 顶边一道极细高光，卡片边缘不至于糊在背景里
+        let top = Rect::new(card.x + CARD_RADIUS * 1.2, card.y + 0.0022, card.w - CARD_RADIUS * 2.4, 0.0016);
+        ui.fill_path(&top.rounded(0.0008), semi_white(0.12));
+    }
+
+    fn render_head(&self, ui: &mut Ui, head: Rect) {
+        let accent = ui.accent();
         let counter = format!("{} / {}", self.step.index() + 1, Step::ALL.len());
-        theme::text_left(ui, f.header.x, cy, FS_LABEL, theme::text(), &self.step.title(), f.header.w * 0.7);
-        theme::text_right(ui, f.header.right(), cy, FS_COUNTER, theme::text_muted(), &counter, f.header.w * 0.25);
+        theme::text_left(ui, head.x, head.y + 0.024, FS_COUNTER, semi_white(0.42), &counter, head.w * 0.4);
+        // 右侧步骤圆点：当前步骤一段短横 + 其余圆点
+        let d = 0.0125;
+        let slot = d * 2.6;
+        let cy = head.y + 0.024;
+        let n = Step::ALL.len();
+        let x0 = head.right() - slot * n as f32;
+        for i in 0..n {
+            let cx = x0 + slot * (i as f32 + 0.5);
+            if i == self.step.index() {
+                let r = Rect::new(cx - d, cy - d * 0.42, d * 2., d * 0.84);
+                ui.fill_path(&r.rounded(d * 0.42), theme::primary(accent));
+            } else {
+                let r = Rect::new(cx - d * 0.42, cy - d * 0.42, d * 0.84, d * 0.84);
+                ui.fill_path(&r.rounded(d * 0.42), semi_white(if i < self.step.index() { 0.30 } else { 0.14 }));
+            }
+        }
+        theme::text_left(ui, head.x, head.y + head.h * 0.66, FS_TITLE, theme::text(), &self.step.title(), head.w);
+        let bar = Rect::new(head.x, head.bottom() - 0.010, 0.105, 0.0034);
+        ui.fill_path(&bar.rounded(0.0017), theme::primary(accent));
     }
 
     fn render_body(&mut self, ui: &mut Ui, t: f32, body: Rect, wide: bool) {
@@ -442,42 +497,43 @@ impl SetupScene {
         ctrl.w.clamp(INPUT_MIN_W, INPUT_MAX_W)
     }
 
-    fn render_nav(&mut self, ui: &mut Ui, t: f32, f: &theme::Frame) {
+    fn render_nav(&mut self, ui: &mut Ui, t: f32, foot: Rect) {
         let accent = ui.accent();
         let last = self.step == Step::Finish;
-        let labels = vec![
-            l10n::library::prev_page(),
-            if last { l10n::common::confirm() } else { l10n::library::next_page() },
-        ];
-        let (_, rects) = theme::button_bar(
-            ui,
-            &labels,
-            f.bar.x,
-            f.bar.right(),
-            f.bar.bottom(),
-            f.bar.h,
-            theme::BAR_ROW_GAP,
-            theme::BAR_COL_GAP,
-            theme::BarAlign::Fill,
-        );
+        let prev_label = l10n::library::prev_page();
+        let next_label = if last { l10n::common::confirm() } else { l10n::library::next_page() };
+
+        let h = (foot.h * 0.82).min(0.115);
+        let next_w = (foot.w * 0.44).clamp(0.30, 0.62);
+        let prev_w = (foot.w * 0.30).clamp(0.22, 0.46);
+        let cy = foot.center().y + 0.004;
+        let next_r = Rect::new(foot.right() - next_w, cy - h * 0.5, next_w, h);
+        let prev_r = Rect::new(next_r.x - prev_w - 0.03, cy - h * 0.5, prev_w, h);
 
         if self.step == Step::Language {
             self.prev_btn.invalidate();
-
-            let dim = theme::secondary();
-            Self::flat_button(
-                ui,
-                &mut self.prev_btn,
-                t,
-                rects[0],
-                &labels[0],
-                Color { a: dim.a * 0.5, ..dim },
-                theme::text_muted(),
-            );
+            let dim = semi_white(0.06);
+            Self::pill_button(ui, &mut self.prev_btn, t, prev_r, &prev_label, dim, semi_white(0.35));
         } else {
-            Self::flat_button(ui, &mut self.prev_btn, t, rects[0], &labels[0], theme::secondary(), theme::text());
+            Self::pill_button(ui, &mut self.prev_btn, t, prev_r, &prev_label, semi_white(0.10), theme::text());
         }
-        Self::flat_button(ui, &mut self.next_btn, t, rects[1], &labels[1], theme::primary(accent), WHITE);
+        Self::pill_button(ui, &mut self.next_btn, t, next_r, &next_label, theme::primary(accent), WHITE);
+    }
+
+    fn pill_button(ui: &mut Ui, btn: &mut DRectButton, t: f32, r: Rect, label: &str, fill: Color, fg: Color) {
+        btn.config.radius = r.h * 0.5;
+        btn.build(ui, t, r, |ui, path| {
+            ui.fill_path(&path, fill);
+            ui.stroke_path(&path, 0.0012, semi_white(0.10));
+            ui.text(label)
+                .pos(r.center().x, r.center().y)
+                .anchor(0.5, 0.5)
+                .no_baseline()
+                .size(FS_BUTTON)
+                .color(fg)
+                .max_width(r.w * 0.86)
+                .draw();
+        });
     }
 
     #[cfg(not(feature = "hykb"))]
@@ -838,18 +894,47 @@ impl Scene for SetupScene {
         #[cfg(target_os = "windows")]
         self.native_visible.clear();
 
-        let f = theme::frame(ui, theme::BAR_BTN_H);
+        let f = theme::frame(ui, 0.);
+        let l = Self::layout(&f);
 
-        set_camera(&ui.bg_camera());
-        let bg = ui.background();
-        ui.fill_rect(ui.screen_rect(), bg);
-        set_camera(&ui.camera());
+        // 背景：竖向深色渐变 + 左侧一层很淡的强调色光晕，卡片浮在上面
+        let full = ui.screen_rect();
+        let accent = ui.accent();
+        theme::quad(
+            [
+                Vec2::new(full.x, full.y),
+                Vec2::new(full.right(), full.y),
+                Vec2::new(full.x, full.bottom()),
+                Vec2::new(full.right(), full.bottom()),
+            ],
+            [
+                Color::new(0.055, 0.062, 0.082, 1.),
+                Color::new(0.055, 0.062, 0.082, 1.),
+                Color::new(0.020, 0.023, 0.032, 1.),
+                Color::new(0.020, 0.023, 0.032, 1.),
+            ],
+        );
+        theme::quad(
+            [
+                Vec2::new(full.x, full.y),
+                Vec2::new(full.x + full.w * 0.55, full.y),
+                Vec2::new(full.x, full.bottom()),
+                Vec2::new(full.x + full.w * 0.55, full.bottom()),
+            ],
+            [
+                Color { a: 0.10, ..theme::primary(accent) },
+                Color { a: 0.0, ..theme::primary(accent) },
+                Color { a: 0.03, ..theme::primary(accent) },
+                Color { a: 0.0, ..theme::primary(accent) },
+            ],
+        );
 
         let alpha = ((t - self.enter_time) / FADE_IN).clamp(0., 1.);
         ui.alpha(alpha, |ui| {
-            self.render_header(ui, &f);
-            self.render_body(ui, t, f.body, f.wide);
-            self.render_nav(ui, t, &f);
+            Self::render_card(ui, l.card);
+            self.render_head(ui, l.head);
+            self.render_body(ui, t, l.body, f.wide);
+            self.render_nav(ui, t, l.foot);
         });
 
         self.lang_btn.render_top(ui, t, 1.);

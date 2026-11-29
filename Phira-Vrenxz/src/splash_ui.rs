@@ -283,7 +283,10 @@ impl Backdrop {
                 }
                 Rect::new(full.x, full.y, w, h)
             } else {
-                Rect::new(full.right() - w, full.y, w, h)
+                // 主图比屏幕更宽（平板 4:3 / 16:10 这类比例）：原来右缘贴屏右缘，
+                // 画面里的人像会偏左、贴着左侧边缘。按屏幕比例把主图整体右移一点。
+                let shift = ((1.78 - screen_ar).clamp(0., 0.6) * 0.16).min(0.10);
+                Rect::new(full.right() - w + shift, full.y, w, h)
             };
             ui.fill_rect(r, (**tex, r, ScaleType::default(), Color::new(1., 1., 1., alpha)));
         }

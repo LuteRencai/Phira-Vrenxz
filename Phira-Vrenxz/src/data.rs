@@ -432,8 +432,10 @@ impl Data {
             self.collection_uuids.insert(0, uuid);
         }
         let charts = dir::charts()?;
-        self.local_records
-            .retain(|local_path, _| Path::new(&format!("{charts}/{local_path}")).exists());
+        // 内置谱面（`builtin:` 前缀）没有磁盘目录，不能按目录存在与否清理，否则启动即丢成绩。
+        self.local_records.retain(|local_path, _| {
+            local_path.starts_with("builtin:") || Path::new(&format!("{charts}/{local_path}")).exists()
+        });
 
         self.config.init();
         PREFER_REDUCED_MOTION.store(self.prefer_reduced_motion, Ordering::Relaxed);

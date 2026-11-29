@@ -1145,16 +1145,27 @@ pub fn request_input(id: impl Into<String>, mut config: InputBox) {
     #[cfg(target_os = "ios")]
     {
         let id2 = id.clone();
-        config.show_async(move |res| match res {
+        let id3 = id.clone();
+        let res = config.show_async(move |res| match res {
             Ok(Some(text)) => return_input(id2, text),
             Ok(None) => {
                 *INPUT_CANCELLED.lock().unwrap() = Some(id2);
             }
             Err(err) => {
+                warn!("ios input dialog error: {err:?}");
                 *INPUT_CANCELLED.lock().unwrap() = Some(id2);
-                crate::scene::show_error(err.into());
             }
-        }).ok();
+        });
+        if res.is_ok() {
+            return;
+        }
+        // 原生弹窗压根没起来（拿不到可用 window / rootViewController，或不在主线程）：
+        // 退回游戏内输入框，至少让玩家看得见一个输入窗口，不再出现点了没反应。
+        warn!("ios native input unavailable: {:?}, falling back to in-game dialog", res.err());
+        INPUT_DIALOG.with(|it| *it.borrow_mut() = Some(InputDialog::new(id3, config)));
+        if dialog_input_hooks().is_none() {
+            set_ime_enabled(true);
+        }
         return;
     }
     INPUT_DIALOG.with(|it| *it.borrow_mut() = Some(InputDialog::new(id, config)));
