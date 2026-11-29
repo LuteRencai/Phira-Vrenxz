@@ -303,7 +303,7 @@ item-hud-sub = 메인 메뉴, 라이브러리, 설정의 구성 요소를 드래
 item-hud-open = 관리
 not-logged-in = 로그인되지 않음
 about-update-log =
-  Version: V1.3.3
+  Version: V1.3.31
   Update notes:
   1. Fixed a few bugs
   2. Added some secret settings

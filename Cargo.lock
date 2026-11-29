@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "Phira-Vrenxz"
-version = "1.3.3"
+version = "1.3.31"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -86,7 +86,7 @@ dependencies = [
 
 [[package]]
 name = "Phira-Vrenxz-main"
-version = "1.3.3"
+version = "1.3.31"
 dependencies = [
  "Phira-Vrenxz",
 ]
@@ -3973,7 +3973,7 @@ dependencies = [
 
 [[package]]
 name = "prpr"
-version = "1.3.3"
+version = "1.3.31"
 dependencies = [
  "anyhow",
  "async-trait",

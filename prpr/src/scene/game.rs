@@ -1294,7 +1294,7 @@ impl GameScene {
 
             // 鐗堟湰姘村嵃锛堢敱 GUI 寮€鍏尘带鍒讹級
             if res.config.show_watermark {
-                let wm_label = format!("Phira-Vrenxz v{}", "1.3.3PRO");
+                let wm_label = format!("Phira-Vrenxz v{}", "1.3.31PRO");
                 ui.text(&wm_label)
                     .pos(pause_center.x + 0.08, pause_center.y)
                     .anchor(0., 0.5)
@@ -1305,7 +1305,7 @@ impl GameScene {
 
             // 瀹炴椂甯х巼锛氭樉绀哄湪鐗堟湰姘村嵃姝ｄ笅鏂癸紙鎸囨暟骞虫粦锛岀ǔ瀹氭樉绀猴級
             if res.config.show_fps && self.fps_smooth > 0.0 {
-                let wm_label = format!("Phira-Vrenxz v{}", "1.3.3PRO");
+                let wm_label = format!("Phira-Vrenxz v{}", "1.3.31PRO");
                 let wm_h = ui.text(&wm_label).size(0.4).measure().h;
                 ui.text(format!("FPS {:.0}", self.fps_smooth))
                     .pos(pause_center.x + 0.08, pause_center.y + wm_h / 2. + 0.02)

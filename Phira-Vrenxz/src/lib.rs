@@ -90,7 +90,7 @@ static CACHE_DIR: Mutex<Option<String>> = Mutex::new(None);
 pub static mut DATA: Option<Data> = None;
 
 /// UI 显示版本（协议版本仍用 CARGO_PKG_VERSION）
-pub const APP_VERSION: &str = "1.3.3PRO";
+pub const APP_VERSION: &str = "1.3.31PRO";
 static CRASH_SCENE_SHOWN: AtomicBool = AtomicBool::new(false);
 
 /// 拖拽导入谱面完成后置位，主场景 update 消费后刷新内存谱面列表（与手动导入一致）。

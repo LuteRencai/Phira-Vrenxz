@@ -296,7 +296,7 @@ item-hud-sub = Drag the components of the main menu, library and settings to rep
 item-hud-open = Manage
 not-logged-in = Not Logged In
 about-update-log =
-  Version: V1.3.3
+  Version: V1.3.31
   Update notes:
   1. Fixed a few bugs
   2. Added some secret settings

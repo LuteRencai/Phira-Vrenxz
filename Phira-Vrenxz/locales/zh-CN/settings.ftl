@@ -273,7 +273,7 @@ tutorial-start = 开始教程
 tutorial-load-failed = 加载新手教程失败
 
 about-update-log =
-  版本号：V1.3.3
+  版本号：V1.3.31
   更新内容：
   1.修复一点点bug
   2.又加了一点点神秘的设置

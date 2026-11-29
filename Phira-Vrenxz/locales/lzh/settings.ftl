@@ -295,7 +295,7 @@ color-palette-title = 調色之盤
 color-palette-done = Done
 not-logged-in = 未登入
 about-update-log =
-  Version: V1.3.3
+  Version: V1.3.31
   Update notes:
   1. Fixed a few bugs
   2. Added some secret settings
