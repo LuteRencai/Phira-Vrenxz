@@ -1,9 +1,8 @@
-//! 角色页（对应 Phira 原版的角色详情）
+//! 角色编辑页（Phira 原版角色详情的延伸）
 //!
-//! - 左边是角色立绘（编辑态可以把立绘拖到位）
-//! - 左下角是名字 + 作者，右边一块半透明面板放简介
-//! - 底部「编辑」进编辑态：名字、简介、立绘（玩家导入）、位置都能改
-//! - 「更换角色」在 Phira 原版四个角色之间切换（外加「无角色」）
+//! 主页点角色位是原版那套「滑出信息卡」，卡片下方那个标签原本是 change-char，
+//! 这里换成「编辑」，点进来就是这个页面。视觉沿用原版卡片：半透明黑卡 + 左侧白条 + 行分隔线，
+//! 名字 / 简介 / 立绘 / 位置都能改，立绘可以在背景上直接拖。
 
 use super::{Page, SharedState};
 use crate::{
@@ -18,23 +17,59 @@ use prpr::{
     ext::{semi_black, semi_white, RectExt, SafeTexture, ScaleType},
     scene::{request_file, request_input, return_file, return_input, show_error, show_message, take_file, take_input},
     task::Task,
-    ui::{DRectButton, Scroll, Ui},
+    ui::{DRectButton, Ui},
 };
 use std::borrow::Cow;
 use tracing::warn;
 
-const FS_NAME: f32 = 0.78;
-const FS_META: f32 = 0.24;
-const FS_BODY: f32 = 0.34;
-const FS_ROW: f32 = 0.32;
-const FS_VAL: f32 = 0.28;
-const FS_BTN: f32 = 0.32;
+const FS_TITLE: f32 = 0.38;
+const FS_LABEL: f32 = 0.32;
+const FS_VALUE: f32 = 0.28;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
-    View,
     Edit,
     Pick,
+}
+
+/// 原版信息卡的视觉（半透明黑卡 + 左白条 + 细分隔线），编辑时用更高一点的卡装下 5 行
+fn card_rect(ui: &Ui) -> Rect {
+    let sh = ui.top * 2.;
+    let h = (sh - 0.16).min(1.0);
+    Rect::new(0.16, -h * 0.5, 0.6, h)
+}
+
+/// 卡片里的一行：左标签、右值，底部一条细分隔线
+fn row(ui: &mut Ui, btn: &mut DRectButton, t: f32, r: Rect, label: &str, value: &str, accent: bool) {
+    let accent_color = ui.accent();
+    btn.build(ui, t, r, |ui, _| {
+        ui.text(label)
+            .pos(r.x, r.center().y)
+            .anchor(0., 0.5)
+            .no_baseline()
+            .size(FS_LABEL)
+            .color(semi_white(0.92))
+            .draw();
+        ui.text(value)
+            .pos(r.right(), r.center().y)
+            .anchor(1., 0.5)
+            .no_baseline()
+            .size(FS_VALUE)
+            .max_width(r.w * 0.58)
+            .color(if accent { accent_color } else { semi_white(0.55) })
+            .draw();
+        ui.fill_rect(Rect::new(r.x, r.bottom(), r.w, 0.0012), semi_white(0.08));
+    });
+}
+
+/// 原版 change-char 那种「一行文字 + 半透明底」的按钮，返回渲染出来的宽度
+fn label_btn(ui: &mut Ui, btn: &mut DRectButton, x: f32, y_bottom: f32, label: &str, color: Color) -> f32 {
+    let mut t = ui.text(label).pos(x, y_bottom).size(0.3).color(color);
+    let ir = t.measure().feather(0.007);
+    t.ui.fill_rect(ir, semi_black(0.2));
+    btn.inner.set(t.ui, ir);
+    t.draw();
+    ir.w
 }
 
 pub struct CharacterPage {
@@ -47,57 +82,54 @@ pub struct CharacterPage {
     thumbs: Vec<SafeTexture>,
     thumb_task: Option<Task<Result<Vec<DynamicImage>>>>,
 
-    scroll: Scroll,
     adjust: bool,
     drag: Option<(Vec2, [f32; 3])>,
-    /// 上一帧立绘的落点（拖动命中用）
     last_art: Rect,
 
-    btn_edit: DRectButton,
-    btn_pick: DRectButton,
-    btn_done: DRectButton,
-    btn_pick_back: DRectButton,
+    btn_role: DRectButton,
     btn_name: DRectButton,
     btn_intro: DRectButton,
     btn_illust: DRectButton,
     btn_pos: DRectButton,
-    btn_reset_pos: DRectButton,
+    btn_done: DRectButton,
+    btn_back: DRectButton,
+    btn_reset: DRectButton,
     btn_zoom_out: DRectButton,
     btn_zoom_in: DRectButton,
     pick_btns: Vec<DRectButton>,
+    /// 没角色时按「返回」直接退出这个页面
+    pop: bool,
 }
 
 impl CharacterPage {
     pub fn new() -> Self {
         let ch = character::current();
         Self {
-            mode: if ch.is_some() { Mode::View } else { Mode::Pick },
+            mode: if ch.is_some() { Mode::Edit } else { Mode::Pick },
             ch,
             tex: None,
             task: None,
             fail: None,
             thumbs: Vec::new(),
             thumb_task: None,
-            scroll: Scroll::new(),
             adjust: false,
             drag: None,
             last_art: Rect::new(-1., 1., 0., 0.),
-            btn_edit: DRectButton::new(),
-            btn_pick: DRectButton::new(),
-            btn_done: DRectButton::new(),
-            btn_pick_back: DRectButton::new(),
+            btn_role: DRectButton::new(),
             btn_name: DRectButton::new(),
             btn_intro: DRectButton::new(),
             btn_illust: DRectButton::new(),
             btn_pos: DRectButton::new(),
-            btn_reset_pos: DRectButton::new(),
+            btn_done: DRectButton::new(),
+            btn_back: DRectButton::new(),
+            btn_reset: DRectButton::new(),
             btn_zoom_out: DRectButton::new(),
             btn_zoom_in: DRectButton::new(),
             pick_btns: std::iter::repeat_with(DRectButton::new).take(BUILTINS.len() + 1).collect(),
+            pop: false,
         }
     }
 
-    /// 把当前编辑结果写回存档
     fn commit(&mut self) {
         let ch = self.ch.clone();
         get_data_mut().character = ch;
@@ -109,6 +141,7 @@ impl CharacterPage {
     fn set_character(&mut self, ch: Option<Character>) {
         self.ch = ch;
         self.adjust = false;
+        self.drag = None;
         self.tex = None;
         self.fail = None;
         self.commit();
@@ -122,82 +155,30 @@ impl CharacterPage {
     }
 }
 
-/// 右侧信息面板
-fn panel_rect(ui: &Ui) -> Rect {
-    let sh = ui.top * 2.;
-    if sh > 1.45 {
-        // 竖屏：底部抽屉，立绘留在上面
-        Rect::new(-0.93, ui.top - sh * 0.42, 1.86, sh * 0.42)
-    } else {
-        Rect::new(0.28, -ui.top + 0.14, 0.64, sh - 0.30)
-    }
-}
-
-fn pill(ui: &mut Ui, btn: &mut DRectButton, t: f32, r: Rect, label: &str, fill: Color, fg: Color) {
-    btn.config.radius = r.h * 0.5;
-    btn.build(ui, t, r, |ui, path| {
-        ui.fill_path(&path, fill);
-        ui.stroke_path(&path, 0.0011, semi_white(0.12));
-        ui.text(label)
-            .pos(r.center().x, r.center().y)
-            .anchor(0.5, 0.5)
-            .no_baseline()
-            .size(FS_BTN)
-            .color(fg)
-            .max_width(r.w * 0.88)
-            .draw();
-    });
-}
-
-/// 编辑态的一行：左标签右值
-fn setting_row(ui: &mut Ui, btn: &mut DRectButton, t: f32, r: Rect, label: &str, value: &str, highlight: bool) {
-    btn.config.radius = 0.014;
-    let accent = ui.accent();
-    btn.build(ui, t, r, |ui, path| {
-        ui.fill_path(&path, semi_white(if highlight { 0.08 } else { 0.05 }));
-        ui.stroke_path(&path, 0.0011, semi_white(0.10));
-        ui.text(label)
-            .pos(r.x + 0.026, r.center().y)
-            .anchor(0., 0.5)
-            .no_baseline()
-            .size(FS_ROW)
-            .color(WHITE)
-            .draw();
-        ui.text(value)
-            .pos(r.right() - 0.026, r.center().y)
-            .anchor(1., 0.5)
-            .no_baseline()
-            .size(FS_VAL)
-            .max_width(r.w * 0.5)
-            .color(if highlight {
-                crate::mp::theme::primary(accent)
-            } else {
-                semi_white(0.6)
-            })
-            .draw();
-    });
-}
-
 impl Page for CharacterPage {
     fn label(&self) -> Cow<'static, str> {
         crate::tr!("角色").into()
     }
 
     fn on_back_pressed(&mut self, _s: &mut SharedState) -> bool {
-        if self.mode != Mode::View {
-            self.mode = if self.ch.is_some() { Mode::View } else { Mode::Pick };
-            self.adjust = false;
-            self.drag = None;
+        if self.mode == Mode::Pick && self.ch.is_some() {
+            self.mode = Mode::Edit;
             return true;
         }
         false
     }
 
-    fn update(&mut self, s: &mut SharedState) -> Result<()> {
-        let t = s.t;
-        self.scroll.update(t);
+    fn next_page(&mut self) -> super::NextPage {
+        if self.pop {
+            self.pop = false;
+            super::NextPage::Pop
+        } else {
+            super::NextPage::None
+        }
+    }
 
-        // 立绘贴图：换角色 / 换立绘 / 重置之后键会变，重新解码
+    fn update(&mut self, s: &mut SharedState) -> Result<()> {
+        // 立绘贴图
         let want = self.ch.as_ref().map(|it| it.key());
         match (&want, &self.tex) {
             (Some(key), Some((cur, _))) if cur == key => {}
@@ -226,7 +207,7 @@ impl Page for CharacterPage {
             }
         }
 
-        // 选择列表缩略图（解码一次，缩到 240 宽省显存）
+        // 选择列表缩略图
         if self.mode == Mode::Pick && self.thumbs.is_empty() && self.thumb_task.is_none() {
             self.thumb_task = Some(Task::new(async {
                 let mut out = Vec::new();
@@ -246,24 +227,30 @@ impl Page for CharacterPage {
             }
         }
 
-        // 名字 / 简介输入回包
+        let _ = s;
+
+        // 名字 / 简介
         if let Some((id, text)) = take_input() {
+            let mut done = false;
             if id == "char_name" {
                 if let Some(c) = self.ch.as_mut() {
                     c.name = text;
+                    done = true;
                 }
-                self.commit();
             } else if id == "char_intro" {
                 if let Some(c) = self.ch.as_mut() {
                     c.intro = text;
+                    done = true;
                 }
-                self.commit();
             } else {
                 return_input(id, text);
             }
+            if done {
+                self.commit();
+            }
         }
 
-        // 立绘导入回包
+        // 立绘导入
         if let Some((id, path)) = take_file() {
             if id == "char_illust" {
                 match character::import_illust(&path) {
@@ -290,7 +277,7 @@ impl Page for CharacterPage {
     fn touch(&mut self, touch: &Touch, s: &mut SharedState) -> Result<bool> {
         let t = s.t;
 
-        // 拖动立绘改位置（只在编辑态 + 位置调整模式里生效）
+        // 位置调整态：直接在背景上拖立绘
         if self.mode == Mode::Edit && self.adjust {
             match touch.phase {
                 TouchPhase::Started => {
@@ -320,50 +307,16 @@ impl Page for CharacterPage {
         }
 
         match self.mode {
-            Mode::Pick => {
-                if self.btn_pick_back.touch(touch, t) {
-                    self.mode = if self.ch.is_some() { Mode::View } else { Mode::Pick };
-                    return Ok(true);
-                }
-                for i in 0..self.pick_btns.len() {
-                    if self.pick_btns[i].touch(touch, t) {
-                        if i == 0 {
-                            self.set_character(None);
-                        } else {
-                            let id = BUILTINS[i - 1].id;
-                            self.set_character(Character::from_builtin(id));
-                        }
-                        self.mode = Mode::View;
-                        return Ok(true);
-                    }
-                }
-                Ok(false)
-            }
-            Mode::View => {
-                if self.btn_pick.touch(touch, t) {
-                    self.mode = Mode::Pick;
-                    return Ok(true);
-                }
-                if self.btn_edit.touch(touch, t) {
-                    self.mode = Mode::Edit;
-                    self.adjust = false;
-                    return Ok(true);
-                }
-                if self.scroll.touch(touch, t) {
-                    return Ok(true);
-                }
-                Ok(false)
-            }
             Mode::Edit => {
                 if self.btn_done.touch(touch, t) {
-                    self.mode = Mode::View;
-                    self.adjust = false;
-                    self.drag = None;
                     self.commit();
                     return Ok(true);
                 }
-                let ch = self.ch.clone();
-                let Some(c) = ch.as_ref() else {
+                if self.btn_role.touch(touch, t) {
+                    self.mode = Mode::Pick;
+                    return Ok(true);
+                }
+                let Some(c) = self.ch.clone() else {
                     self.mode = Mode::Pick;
                     return Ok(true);
                 };
@@ -392,22 +345,50 @@ impl Page for CharacterPage {
                 }
                 if self.btn_pos.touch(touch, t) {
                     self.adjust = !self.adjust;
+                    self.drag = None;
                     return Ok(true);
                 }
-                if self.btn_reset_pos.touch(touch, t) {
-                    if let Some(c) = self.ch.as_mut() {
-                        c.illu_adjust = [0., 0., 1.];
+                if self.adjust {
+                    if self.btn_reset.touch(touch, t) {
+                        if let Some(c) = self.ch.as_mut() {
+                            c.illu_adjust = [0., 0., 1.];
+                        }
+                        self.commit();
+                        return Ok(true);
                     }
-                    self.commit();
+                    if self.btn_zoom_out.touch(touch, t) {
+                        self.zoom(1. / 1.06);
+                        return Ok(true);
+                    }
+                    if self.btn_zoom_in.touch(touch, t) {
+                        self.zoom(1.06);
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            }
+            Mode::Pick => {
+                if self.btn_back.touch(touch, t) {
+                    if self.ch.is_some() {
+                        self.mode = Mode::Edit;
+                    } else {
+                        self.pop = true;
+                    }
                     return Ok(true);
                 }
-                if self.btn_zoom_out.touch(touch, t) {
-                    self.zoom(1. / 1.06);
-                    return Ok(true);
-                }
-                if self.btn_zoom_in.touch(touch, t) {
-                    self.zoom(1.06);
-                    return Ok(true);
+                for i in 0..self.pick_btns.len() {
+                    if self.pick_btns[i].touch(touch, t) {
+                        if i == 0 {
+                            self.set_character(None);
+                            // 没有角色就没有可编辑的东西，直接退出
+                            self.pop = true;
+                            return Ok(true);
+                        }
+                        let id = BUILTINS[i - 1].id;
+                        self.set_character(Character::from_builtin(id));
+                        self.mode = Mode::Edit;
+                        return Ok(true);
+                    }
                 }
                 Ok(false)
             }
@@ -416,140 +397,30 @@ impl Page for CharacterPage {
 
     fn render(&mut self, ui: &mut Ui, s: &mut SharedState) -> Result<()> {
         let t = s.t;
-        let sr = ui.screen_rect();
-        let panel = panel_rect(ui);
 
-        // 背景：竖向压暗，保证左下角的名字和右边面板上的字都读得清
-        ui.fill_rect(
-            sr,
-            (
-                semi_black(0.0),
-                (sr.x, sr.y),
-                semi_black(0.58),
-                (sr.x, sr.bottom()),
-            ),
-        );
-
-        // ==== 立绘 ====
-        let art = character::art_rect(ui, self.ch.as_ref());
+        // ==== 背景立绘（位置调整时就在这上面拖） ====
+        let art = character::art_rect(ui, self.ch.as_ref(), 1.);
         self.last_art = art;
-        ui.scissor(sr, |ui| {
-            if let Some((_, tex)) = &self.tex {
-                ui.fill_rect(art, (**tex, art, ScaleType::CropCenter, WHITE));
-            }
-            if self.mode == Mode::Edit && self.adjust {
-                ui.stroke_path(&art.rounded(0.01), 0.0016, semi_white(0.55));
-            }
-        });
-
-        // ==== 左下角：名字 + 作者（竖屏时压在抽屉上沿） ====
-        let (name_bottom, meta_bottom) = if panel.y > 0. {
-            let mb = panel.y - 0.045;
-            (mb - FS_META - 0.03, mb)
-        } else {
-            (0.53, 0.53 - FS_NAME - 0.02)
-        };
-        if let Some(c) = self.ch.clone() {
-            ui.text(c.display_name())
-                .pos(-0.94, name_bottom)
-                .anchor(0., 1.)
-                .size(FS_NAME)
-                .max_width(1.04)
-                .color(WHITE)
-                .draw_using(&prpr::core::BOLD_FONT);
-            let meta = if c.artist().is_empty() {
-                String::new()
-            } else {
-                format!("Artist: {}  ·  Designer: {}", c.artist(), c.designer())
-            };
-            if !meta.is_empty() {
-                ui.text(&meta)
-                    .pos(-0.94, meta_bottom)
-                    .anchor(0., 1.)
-                    .size(FS_META)
-                    .max_width(1.04)
-                    .color(semi_white(0.55))
-                    .draw();
-            }
-        } else {
-            // 无角色：在角色位留一个很淡的加号，提示这里能点
-            let cx = -0.42;
-            let cy = panel.center().y;
-            let a = semi_white(0.20);
-            ui.fill_rect(Rect::new(cx - 0.0008, cy - 0.05, 0.0016, 0.1), a);
-            ui.fill_rect(Rect::new(cx - 0.05, cy - 0.0008, 0.1, 0.0016), a);
-            ui.text(crate::tr!("角色"))
-                .pos(cx, cy - 0.075)
-                .anchor(0.5, 1.)
-                .no_baseline()
-                .size(0.28)
-                .color(semi_white(0.22))
-                .draw();
+        if let Some((_, tex)) = &self.tex {
+            ui.fill_rect(ui.screen_rect(), (**tex, art, ScaleType::CropCenter, WHITE));
+        }
+        ui.fill_rect(ui.screen_rect(), semi_black(if self.ch.is_some() { 0.30 } else { 0.55 }));
+        if self.mode == Mode::Edit && self.adjust {
+            ui.stroke_path(&art.rounded(0.01), 0.0016, semi_white(0.4));
         }
 
-        // ==== 右侧面板 ====
-        ui.fill_path(&panel.rounded(0.03), semi_black(0.45));
-        ui.stroke_path(&panel.rounded(0.03), 0.0012, semi_white(0.10));
+        // ==== 原版那张卡 ====
+        let card = card_rect(ui);
+        ui.fill_rect(card, semi_black(0.3));
+        ui.fill_rect(Rect::new(card.x, card.y, 0.01, card.h), WHITE);
+
+        let mut inner = card.feather(-0.03);
+        inner.x += 0.012;
+        inner.w -= 0.012;
 
         match self.mode {
-            Mode::View => self.render_view(ui, t, panel),
-            Mode::Edit => self.render_edit(ui, t, panel),
-            Mode::Pick => self.render_pick(ui, t, panel),
-        }
-
-        // ==== 面板下方按钮 ====
-        let bh = 0.076;
-        let by = panel.bottom() + 0.018;
-        let accent = ui.accent();
-        match self.mode {
-            Mode::View => {
-                let pick_w = (panel.w * 0.52).max(0.30);
-                let edit_w = (panel.w - pick_w - 0.014).max(0.16);
-                let pick_r = Rect::new(panel.right() - pick_w, by, pick_w, bh);
-                let edit_r = Rect::new(pick_r.x - 0.014 - edit_w, by, edit_w, bh);
-                pill(
-                    ui,
-                    &mut self.btn_pick,
-                    t,
-                    pick_r,
-                    crate::tr!("更换角色"),
-                    semi_white(0.12),
-                    WHITE,
-                );
-                pill(
-                    ui,
-                    &mut self.btn_edit,
-                    t,
-                    edit_r,
-                    crate::tr!("编辑"),
-                    crate::mp::theme::primary(accent),
-                    WHITE,
-                );
-            }
-            Mode::Edit => {
-                let done_r = Rect::new(panel.right() - 0.24, by, 0.24, bh);
-                pill(
-                    ui,
-                    &mut self.btn_done,
-                    t,
-                    done_r,
-                    crate::tr!("完成"),
-                    crate::mp::theme::primary(accent),
-                    WHITE,
-                );
-            }
-            Mode::Pick => {
-                let back_r = Rect::new(panel.right() - 0.20, by, 0.20, bh);
-                pill(
-                    ui,
-                    &mut self.btn_pick_back,
-                    t,
-                    back_r,
-                    crate::tr!("返回"),
-                    semi_white(0.12),
-                    WHITE,
-                );
-            }
+            Mode::Edit => self.render_edit(ui, t, card, inner),
+            Mode::Pick => self.render_pick(ui, t, card, inner),
         }
 
         Ok(())
@@ -557,227 +428,119 @@ impl Page for CharacterPage {
 }
 
 impl CharacterPage {
-    fn render_view(&mut self, ui: &mut Ui, _t: f32, panel: Rect) {
-        let inner = panel.feather(-0.05);
+    fn render_edit(&mut self, ui: &mut Ui, t: f32, card: Rect, inner: Rect) {
         let Some(c) = self.ch.clone() else {
-            ui.text(crate::tr!("还没有角色"))
-                .pos(inner.x, inner.y)
-                .anchor(0., 0.)
-                .no_baseline()
-                .size(0.40)
-                .color(semi_white(0.75))
-                .draw();
-            ui.text(crate::tr!("点「更换角色」挑一个"))
-                .pos(inner.x, inner.y + 0.075)
-                .anchor(0., 0.)
-                .no_baseline()
-                .size(0.26)
-                .color(semi_white(0.45))
-                .draw();
             return;
         };
 
-        ui.text(crate::tr!("简介"))
-            .pos(inner.x, inner.y)
-            .anchor(0., 0.)
+        ui.text(crate::tr!("编辑角色"))
+            .pos(inner.x, inner.y + FS_TITLE)
+            .anchor(0., 1.)
             .no_baseline()
-            .size(0.24)
-            .color(semi_white(0.40))
-            .draw();
-        let y = inner.y + 0.055;
-        ui.fill_rect(Rect::new(inner.x, y, inner.w, 0.0012), semi_white(0.12));
+            .size(FS_TITLE)
+            .color(WHITE)
+            .draw_using(&prpr::core::BOLD_FONT);
 
-        let intro_r = Rect::new(inner.x, y + 0.028, inner.w, (inner.bottom() - y - 0.028).max(0.06));
-        let text = c.display_intro().to_owned();
-        if text.trim().is_empty() {
-            ui.text(crate::tr!("暂无简介，点「编辑」写一段"))
-                .pos(intro_r.x, intro_r.y)
-                .anchor(0., 0.)
-                .no_baseline()
-                .size(0.28)
-                .max_width(intro_r.w)
-                .color(semi_white(0.38))
-                .draw();
-            return;
-        }
-
-        self.scroll.size((intro_r.w, intro_r.h));
-        ui.scope(|ui| {
-            ui.dx(intro_r.x);
-            ui.dy(intro_r.y);
-            self.scroll.render(ui, |ui| {
-                let m = ui
-                    .text(&text)
-                    .pos(0., 0.)
-                    .anchor(0., 0.)
-                    .size(FS_BODY)
-                    .max_width(intro_r.w)
-                    .multiline()
-                    .color(semi_white(0.86))
-                    .draw();
-                (intro_r.w, m.h + 0.03)
-            });
-        });
-    }
-
-    fn render_edit(&mut self, ui: &mut Ui, t: f32, panel: Rect) {
-        let inner = panel.feather(-0.05);
-        let Some(c) = self.ch.clone() else {
-            return;
-        };
-
-        let row_h = 0.086;
-        let gap = 0.012;
-        let mut y = inner.y;
-
+        let top = inner.y + FS_TITLE + 0.055;
+        let row_h = ((inner.bottom() - top) / 5.).clamp(0.08, 0.13);
+        let mut y = top;
+        let role = c.display_name().to_owned();
+        row(ui, &mut self.btn_role, t, Rect::new(inner.x, y, inner.w, row_h), crate::tr!("角色"), &role, false);
+        y += row_h;
         let intro_val = if c.display_intro().trim().is_empty() {
             crate::tr!("未设置").to_owned()
         } else {
-            let s: String = c.display_intro().chars().take(12).collect();
+            let s: String = c.display_intro().chars().take(10).collect();
             format!("{s}…")
         };
+        row(ui, &mut self.btn_name, t, Rect::new(inner.x, y, inner.w, row_h), crate::tr!("名字"), c.display_name(), false);
+        y += row_h;
+        row(ui, &mut self.btn_intro, t, Rect::new(inner.x, y, inner.w, row_h), crate::tr!("简介"), &intro_val, false);
+        y += row_h;
         let illust_val = if c.has_custom_illust() {
             crate::tr!("自定义立绘").to_owned()
         } else {
             crate::tr!("内置立绘").to_owned()
         };
+        row(ui, &mut self.btn_illust, t, Rect::new(inner.x, y, inner.w, row_h), crate::tr!("立绘"), &illust_val, false);
+        y += row_h;
         let pos_val = if self.adjust { crate::tr!("拖动中…") } else { crate::tr!("调整") };
+        row(ui, &mut self.btn_pos, t, Rect::new(inner.x, y, inner.w, row_h), crate::tr!("位置"), pos_val, self.adjust);
 
-        setting_row(
-            ui,
-            &mut self.btn_name,
-            t,
-            Rect::new(inner.x, y, inner.w, row_h),
-            crate::tr!("名字"),
-            c.display_name(),
-            false,
-        );
-        y += row_h + gap;
-        setting_row(
-            ui,
-            &mut self.btn_intro,
-            t,
-            Rect::new(inner.x, y, inner.w, row_h),
-            crate::tr!("简介"),
-            &intro_val,
-            false,
-        );
-        y += row_h + gap;
-        setting_row(
-            ui,
-            &mut self.btn_illust,
-            t,
-            Rect::new(inner.x, y, inner.w, row_h),
-            crate::tr!("立绘"),
-            &illust_val,
-            false,
-        );
-        y += row_h + gap;
-        setting_row(
-            ui,
-            &mut self.btn_pos,
-            t,
-            Rect::new(inner.x, y, inner.w, row_h),
-            crate::tr!("位置"),
-            pos_val,
-            self.adjust,
-        );
-        y += row_h + 0.026;
-
+        // 卡下面那行标签：平时只有「完成」，调位置时把 重置/－/＋ 排在左边
+        let by = card.bottom() + 0.014;
+        let mut x = card.x + 0.01;
         if self.adjust {
-            ui.text(crate::tr!("拖动立绘调整位置"))
-                .pos(inner.x, y)
-                .anchor(0., 0.)
-                .no_baseline()
-                .size(0.26)
-                .max_width(inner.w)
-                .color(semi_white(0.6))
-                .draw();
-            y += 0.044;
-
-            let bh = 0.072;
-            let bw = (inner.w - 0.028) / 3.;
-            let r0 = Rect::new(inner.x, y, bw, bh);
-            let r1 = Rect::new(inner.x + bw + 0.014, y, bw, bh);
-            let r2 = Rect::new(inner.x + (bw + 0.014) * 2., y, bw, bh);
-            pill(ui, &mut self.btn_reset_pos, t, r0, crate::tr!("重置位置"), semi_white(0.12), WHITE);
-            pill(ui, &mut self.btn_zoom_out, t, r1, "－", semi_white(0.12), WHITE);
-            pill(ui, &mut self.btn_zoom_in, t, r2, "＋", semi_white(0.12), WHITE);
+            x += label_btn(ui, &mut self.btn_reset, x, by, crate::tr!("重置位置"), WHITE) + 0.03;
+            x += label_btn(ui, &mut self.btn_zoom_out, x, by, "－", WHITE) + 0.02;
+            let _ = label_btn(ui, &mut self.btn_zoom_in, x, by, "＋", WHITE);
+            let _ = label_btn(ui, &mut self.btn_done, card.right() - 0.13, by, crate::tr!("完成"), WHITE);
+        } else {
+            let _ = label_btn(ui, &mut self.btn_done, x, by, crate::tr!("完成"), WHITE);
         }
     }
 
-    fn render_pick(&mut self, ui: &mut Ui, t: f32, panel: Rect) {
-        let inner = panel.feather(-0.05);
+    fn render_pick(&mut self, ui: &mut Ui, t: f32, card: Rect, inner: Rect) {
         ui.text(crate::tr!("选择角色"))
-            .pos(inner.x, inner.y)
-            .anchor(0., 0.)
+            .pos(inner.x, inner.y + FS_TITLE)
+            .anchor(0., 1.)
             .no_baseline()
-            .size(0.36)
+            .size(FS_TITLE)
             .color(WHITE)
             .draw_using(&prpr::core::BOLD_FONT);
 
-        let top = inner.y + 0.065;
+        let top = inner.y + FS_TITLE + 0.055;
         let n = BUILTINS.len() + 1;
-        let avail = inner.bottom() - top;
-        let gap = 0.010;
-        let row_h = ((avail - gap * (n - 1) as f32) / n as f32).clamp(0.06, 0.13);
-
-        // 缩略图先拷一份，避免和 self.pick_btns 的可变借用打架（SafeTexture 是 Arc）
+        let row_h = ((inner.bottom() - top) / n as f32).clamp(0.06, 0.13);
         let thumbs = self.thumbs.clone();
+
         for i in 0..n {
-            let r = Rect::new(inner.x, top + i as f32 * (row_h + gap), inner.w, row_h);
+            let r = Rect::new(inner.x, top + i as f32 * row_h, inner.w, row_h);
             let selected = match (i, &self.ch) {
                 (0, None) => true,
                 (0, Some(_)) => false,
                 (_, Some(c)) => c.id == BUILTINS[i - 1].id,
                 (_, None) => false,
             };
-            self.pick_btns[i].config.radius = 0.014;
-            self.pick_btns[i].build(ui, t, r, |ui, path| {
-                ui.fill_path(&path, semi_white(if selected { 0.16 } else { 0.05 }));
-                ui.stroke_path(&path, 0.0011, semi_white(if selected { 0.34 } else { 0.10 }));
+            self.pick_btns[i].build(ui, t, r, |ui, _| {
+                ui.fill_rect(Rect::new(r.x, r.bottom(), r.w, 0.0012), semi_white(0.08));
                 if i == 0 {
-                    ui.text("∅")
-                        .pos(r.x + 0.040, r.center().y)
-                        .anchor(0.5, 0.5)
-                        .no_baseline()
-                        .size(row_h * 0.5)
-                        .color(semi_white(0.7))
-                        .draw();
                     ui.text(crate::tr!("无角色"))
-                        .pos(r.x + 0.080, r.center().y)
+                        .pos(r.x, r.center().y)
                         .anchor(0., 0.5)
                         .no_baseline()
-                        .size(0.30)
-                        .color(WHITE)
-                        .max_width(r.w * 0.6)
+                        .size(FS_LABEL)
+                        .color(if selected { WHITE } else { semi_white(0.55) })
                         .draw();
                 } else {
                     let b = &BUILTINS[i - 1];
-                    let tw = row_h * 0.60;
-                    let tr = Rect::new(r.x + 0.014, r.center().y - row_h * 0.44, tw, row_h * 0.88);
+                    let ih = row_h * 0.86;
+                    let iw = ih * 0.833;
+                    let ir = Rect::new(r.x, r.center().y - ih * 0.5, iw, ih);
                     if let Some(tex) = thumbs.get(i - 1) {
-                        ui.fill_rect(tr, (**tex, tr, ScaleType::Fit, WHITE));
+                        ui.fill_rect(ir, (**tex, ir, ScaleType::Fit, WHITE));
                     }
                     ui.text(b.name)
-                        .pos(tr.right() + 0.022, r.center().y)
+                        .pos(ir.right() + 0.024, r.center().y)
                         .anchor(0., 0.5)
                         .no_baseline()
-                        .size(0.30)
-                        .color(WHITE)
-                        .max_width(r.w * 0.5)
+                        .size(FS_LABEL)
+                        .max_width(r.w - iw - 0.06)
+                        .color(if selected { WHITE } else { semi_white(0.75) })
                         .draw();
                 }
                 if selected {
                     ui.text("✓")
-                        .pos(r.right() - 0.032, r.center().y)
+                        .pos(r.right(), r.center().y)
                         .anchor(1., 0.5)
                         .no_baseline()
-                        .size(0.30)
+                        .size(0.28)
                         .color(WHITE)
                         .draw();
                 }
             });
         }
+
+        let _ = label_btn(ui, &mut self.btn_back, card.x + 0.01, card.bottom() + 0.015, crate::tr!("返回"), WHITE);
     }
 }

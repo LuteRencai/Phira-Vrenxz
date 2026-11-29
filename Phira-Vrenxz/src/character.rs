@@ -198,17 +198,15 @@ pub fn current() -> Option<Character> {
     crate::get_data().character.clone()
 }
 
-/// 主页（以及角色页预览）里立绘的基准落点：贴左、比屏幕略高一点，脚会切掉一点
-pub fn base_rect(ui: &Ui) -> Rect {
-    let sh = ui.top * 2.;
-    let h = sh * 1.19;
-    let w = h * 0.835;
-    Rect::new(-1.0, -ui.top - 0.02, w, h)
+/// 立绘基准框，与 Phira 原版 home 完全一致：`Rect::new(-1. + 0.14 * cp, -ui.top + 0.12, 1., 1.7)`
+/// `screen_p` 是角色详情展开进度（0 = 主页，1 = 详情），展开时立绘左移一点
+pub fn base_rect(ui: &Ui, screen_p: f32) -> Rect {
+    Rect::new(-1. + 0.14 * screen_p, -ui.top + 0.12, 1., 1.7)
 }
 
 /// 叠加了玩家调整（平移 + 缩放，以中心为基准）之后的立绘落点
-pub fn art_rect(ui: &Ui, c: Option<&Character>) -> Rect {
-    let b = base_rect(ui);
+pub fn art_rect(ui: &Ui, c: Option<&Character>, screen_p: f32) -> Rect {
+    let b = base_rect(ui, screen_p);
     let (dx, dy, sc) = match c {
         Some(c) => (c.illu_adjust[0], c.illu_adjust[1], c.illu_adjust[2]),
         None => (0., 0., 1.),

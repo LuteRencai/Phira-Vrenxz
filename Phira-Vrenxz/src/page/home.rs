@@ -5,6 +5,7 @@ use super::{
 };
 use super::message::MessagePage;
 use crate::{
+    anim::Anim,
     client::{recv_raw, Client, LoginParams, User, UserManager},
     dir, get_data, get_data_mut,
     icons::Icons,
@@ -24,7 +25,7 @@ use prpr::{
     info::ChartInfo,
     scene::{show_error, NextScene},
     task::Task,
-    ui::{clip_rounded_rect, DRectButton, Dialog, FontArc, Ui},
+    ui::{clip_rounded_rect, DRectButton, Dialog, FontArc, Scroll, Ui},
 };
 use reqwest::StatusCode;
 use serde::Deserialize;
@@ -141,7 +142,13 @@ pub struct HomePage {
     char_task: Option<Task<Result<(String, DynamicImage)>>>,
     /// 加载失败的缓存键（避免每帧重试）
     char_fail: Option<String>,
-    btn_char: DRectButton,
+    /// 角色详情展开进度（0 = 主页，1 = Phira 原版角色信息卡）
+    char_screen_p: Anim<f32>,
+    char_btn: DRectButton,
+    char_edit_btn: DRectButton,
+    char_scroll: Scroll,
+    char_cached_size: f32,
+    char_cached_key: String,
 
 
     #[cfg(feature = "hykb")]
@@ -204,7 +211,12 @@ impl HomePage {
             char_tex: None,
             char_task: None,
             char_fail: None,
-            btn_char: DRectButton::new().with_delta(-0.004).with_elevation(0.).no_sound(),
+            char_screen_p: Anim::new(0.),
+            char_btn: DRectButton::new().with_delta(-0.004).with_elevation(0.).no_sound(),
+            char_edit_btn: DRectButton::new().with_delta(-0.004).with_elevation(0.).no_sound(),
+            char_scroll: Scroll::new().use_clip(prpr::ui::ClipType::Clip),
+            char_cached_size: 0.,
+            char_cached_key: String::new(),
             board_tex_last: None,
             board_tex: None,
             board_dir: false,
@@ -293,12 +305,14 @@ impl HomePage {
         let rt = s.rt;
         let p = self.appear(rt, 0.0, 0.26);
 
-        // 角色立绘（Phira 原版角色；默认无角色，只有一片可点的位置）
+        // ==== Phira 原版角色层 ====
+        // 立绘铺满左侧；点一下滑出原版那张 3D 信息卡（char_screen_p 0→1）
+        let cp = self.char_screen_p.now(rt);
+        let ch = get_data().character.clone();
         s.render_fader(ui, |ui| {
-            let ch = get_data().character.clone();
-            let art = crate::character::art_rect(ui, ch.as_ref());
+            let art = crate::character::art_rect(ui, ch.as_ref(), cp);
             if let Some((_, tex)) = &self.char_tex {
-                ui.fill_rect(art, (**tex, art, ScaleType::CropCenter, WHITE));
+                ui.fill_rect(ui.screen_rect(), (**tex, art, ScaleType::CropCenter, WHITE));
             } else if ch.is_none() {
                 // 无角色：留一个非常淡的加号提示这里可以点
                 let cx = art.center().x;
@@ -307,9 +321,111 @@ impl HomePage {
                 ui.fill_rect(Rect::new(cx - 0.0008, cy - 0.045, 0.0016, 0.09), a);
                 ui.fill_rect(Rect::new(cx - 0.045, cy - 0.0008, 0.09, 0.0016), a);
             }
-            self.btn_char.inner.set(ui, art);
+            self.char_btn.inner.set(ui, crate::character::base_rect(ui, cp));
+
+            if cp > 1e-5 {
+                let height = 0.8 - ((prpr::ext::screen_aspect() - 16. / 9.) * 0.2).min(0.2);
+                let card = Rect::new(0.16, (-height - height * cp) / 4., 0.6, height);
+                let mat = crate::threed::ThreeD::build(vec2(0., 0.), card, 0.12);
+                let gl = unsafe { get_internal_gl() }.quad_gl;
+                gl.push_model_matrix(mat);
+
+                ui.alpha(cp, |ui| {
+                    let mut r = Rect::new(card.x, card.y + 0.14, card.w, card.h - 0.14);
+                    ui.fill_rect(r, semi_black(0.3));
+                    ui.fill_rect(Rect::new(r.x, r.y, 0.01, r.h), WHITE);
+
+                    // 原版这里是 change-char 标签，这里换成「编辑」
+                    {
+                        let mut l = ui.text(crate::tr!("编辑")).pos(r.x + 0.01, r.bottom() + 0.015).size(0.3);
+                        let ir = l.measure().feather(0.007);
+                        l.ui.fill_rect(ir, semi_black(0.2));
+                        self.char_edit_btn.inner.set(l.ui, ir);
+                        l.draw();
+                    }
+
+                    // 卡右下角的大号半透明名字
+                    if let Some(c) = &ch {
+                        let pad = 0.01;
+                        let key = c.key();
+                        let mut t2 = ui
+                            .text(c.display_name())
+                            .pos(r.right() - pad, r.bottom() - pad)
+                            .anchor(1., 1.)
+                            .color(semi_white(0.2));
+                        if self.char_cached_key != key || self.char_cached_size < 1e-6 {
+                            let mut initial = 2.;
+                            loop {
+                                t2 = t2.size(initial);
+                                if t2.measure().w < r.w * 0.7 || initial < 0.2 {
+                                    break;
+                                }
+                                initial *= 0.95;
+                            }
+                            self.char_cached_size = initial;
+                            self.char_cached_key = key;
+                        } else {
+                            t2 = t2.size(self.char_cached_size);
+                        }
+                        t2.draw();
+                    }
+
+                    r.x += 0.01;
+                    r.w -= 0.01;
+                    self.char_scroll.size((r.w, r.h));
+                    let intro = ch.as_ref().map(|c| c.display_intro().to_owned()).unwrap_or_default();
+                    ui.scope(|ui| {
+                        ui.dx(r.x);
+                        ui.dy(r.y);
+                        let ow = r.w;
+                        self.char_scroll.render(ui, |ui| {
+                            let inner = Rect::new(0., 0., r.w, r.h).feather(-0.03);
+                            let rr = ui
+                                .text(&intro)
+                                .pos(inner.x, inner.y)
+                                .max_width(inner.w)
+                                .multiline()
+                                .size(0.4)
+                                .color(semi_white(0.86))
+                                .draw();
+                            (ow, rr.h + 0.1)
+                        });
+                    });
+                });
+
+                // 卡左边的大名字 + Artist / Designer（跟着 3D 一起斜）
+                if let Some(c) = &ch {
+                    let nr = Rect::new(card.x, card.y, 0.4, 0.12);
+                    ui.alpha(cp, |ui| {
+                        let r = ui
+                            .text(c.display_name())
+                            .pos(nr.x + (1. - cp) * 0.12 + 0.01, nr.center().y)
+                            .anchor(0., 0.5)
+                            .size(1.4)
+                            .max_width(1.0)
+                            .draw_using(&prpr::core::BOLD_FONT);
+                        let off = 0.01;
+                        ui.text(format!("Artist: {}", c.artist()))
+                            .pos(r.right() + (1. - cp) * 0.1 + 0.02, r.bottom() + off - 0.03)
+                            .anchor(0., 1.)
+                            .size(0.34)
+                            .color(semi_white(0.7))
+                            .draw();
+                        ui.text(format!("Designer: {}", c.designer()))
+                            .pos(r.right() + (1. - cp) * 0.1 + 0.016, r.bottom() + off)
+                            .anchor(0., 1.)
+                            .size(0.34)
+                            .color(semi_white(0.7))
+                            .draw();
+                    });
+                }
+
+                gl.pop_model_matrix();
+            }
         });
 
+        // 角色详情展开时主页内容淡出（与原版一致）
+        ui.alpha(1. - cp, |ui| {
         // 字标与开屏完全同一位置/字号：点开始之后它原地不动，只有下面的菜单淡入
         let cx = crate::splash_ui::sx(crate::splash_ui::CONTENT_CX);
         s.render_fader(ui, |ui| {
@@ -392,6 +508,7 @@ impl HomePage {
                 });
             });
         });
+        });
     }
 }
 
@@ -412,6 +529,14 @@ impl Page for HomePage {
         Ok(())
     }
 
+    fn on_back_pressed(&mut self, s: &mut SharedState) -> bool {
+        if self.char_screen_p.now(s.rt) > 0.5 {
+            self.char_screen_p.goto(0., s.rt, 0.5);
+            return true;
+        }
+        false
+    }
+
     fn touch(&mut self, touch: &Touch, s: &mut SharedState) -> Result<bool> {
         if self.sf.transiting() {
             return Ok(true);
@@ -424,10 +549,30 @@ impl Page for HomePage {
         if self.login.touch(touch, s.t) {
             return Ok(true);
         }
+        let cp = self.char_screen_p.now(s.rt);
+        if cp > 0.5 {
+            // 角色详情语义下只响应简介滚动、「编辑」和收起
+            if self.char_scroll.touch(touch, t) {
+                return Ok(true);
+            }
+            if self.char_edit_btn.touch(touch, t) {
+                self.next_page = Some(NextPage::Overlay(Box::new(CharacterPage::new())));
+                return Ok(true);
+            }
+            if self.char_btn.touch(touch, t) && !self.char_screen_p.transiting(s.rt) {
+                self.char_screen_p.goto(0., s.rt, 0.5);
+                return Ok(true);
+            }
+            return Ok(false);
+        }
         self.btn_play_3d.touch(touch, t);
-        // 角色位置：点了进角色页（Phira 的角色详情）
-        if self.btn_char.touch(touch, t) {
-            self.next_page = Some(NextPage::Overlay(Box::new(CharacterPage::new())));
+        // 角色位：有角色就滑出原版角色详情，没角色直接给选角色页
+        if self.char_btn.touch(touch, t) && !self.char_screen_p.transiting(s.rt) {
+            if get_data().character.is_some() {
+                self.char_screen_p.goto(1., s.rt, 0.5);
+            } else {
+                self.next_page = Some(NextPage::Overlay(Box::new(CharacterPage::new())));
+            }
             return Ok(true);
         }
         if self.btn_play.touch(touch, t) {
