@@ -105,6 +105,7 @@ pub fn collect_entries(selected: &[bool; CATEGORIES.len()], conflict: Conflict) 
             let local_path = chart.local_path.trim_matches('/');
             if local_path.is_empty()
                 || local_path.starts_with(':')
+                || local_path.starts_with("builtin:")
                 || local_path.contains("..")
                 || Path::new(local_path).is_absolute()
             {

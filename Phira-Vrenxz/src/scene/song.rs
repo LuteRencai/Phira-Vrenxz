@@ -1460,7 +1460,10 @@ impl SongScene {
     ) -> Result<LocalSceneTask> {
         prpr::replay::set_chart_path(local_path);
         let mut fs = fs_from_path(local_path)?;
-        let can_rated = id.is_some() || local_path.starts_with(':');
+        // 内置谱面（`builtin:`，也就是 `assets/Level` 包里的谱面）没有服务器谱面 id，
+        // 也不能当磁盘目录压缩上传，因此不参与成绩上传（:` 前缀是旧的包里谱面写法，保持原样）。
+        let is_bundled = local_path.starts_with("builtin:");
+        let can_rated = id.is_some() || (local_path.starts_with(':') && !is_bundled);
         #[cfg(feature = "video")]
         let local_path = local_path.to_owned();
 
@@ -1662,7 +1665,10 @@ impl SongScene {
                 historic_best: record.map_or(0, |it| it.score as u32),
             });
             let upload_local_path = local_path.to_string();
-            let upload_fn: Option<UploadFn> = if config.upload_score_enabled
+            // 内置谱面没有服务器 id，也不存在可压缩的本地目录 —— 直接不上传，
+            // 否则会拿 `builtin:` 拼磁盘路径，在 Windows 上炸出 os error 123。
+            let upload_fn: Option<UploadFn> = if can_rated
+                && config.upload_score_enabled
                 && !config.arcaea_judgement
                 && !config.fnf_judgement
                 && !config.full_screen_judge

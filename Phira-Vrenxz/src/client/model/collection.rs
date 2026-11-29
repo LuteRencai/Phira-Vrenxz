@@ -111,10 +111,23 @@ impl ChartRef {
     }
 
     pub fn exists(&self) -> bool {
+        // `builtin:` 是内置谱面无磁盘目录（`:` 在 Windows 路径中非法，拼进去会得到
+        // os error 123），直接判定为「不存在本地目录」。
+        if self.is_builtin() {
+            return false;
+        }
         std::fs::exists(format!("{}/{}", dir::charts().unwrap(), self.path)).unwrap()
     }
 
+    /// 是否是内置谱面（`builtin:{包内相对路径}`），它没有磁盘目录，不能当文件路径用。
+    pub fn is_builtin(&self) -> bool {
+        self.path.starts_with("builtin:")
+    }
+
     pub fn find_local_path<'a>(&'a self) -> Result<Option<Cow<'a, str>>> {
+        if self.is_builtin() {
+            return Ok(None);
+        }
         let charts = dir::charts()?;
         if std::fs::exists(format!("{charts}/{}", self.path))? {
             return Ok(Some(Cow::Borrowed(&self.path)));

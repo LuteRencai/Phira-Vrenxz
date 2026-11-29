@@ -226,8 +226,9 @@ async fn ensure_chart_on_server(local_path: &str) -> Result<i32> {
             return Ok(id);
         }
     }
-    // 内置谱面（`:xxx`）不来自服务器，无对应 chart id
-    if local_path.starts_with(':') {
+    // 内置谱面（`:xxx` / `builtin:xxx`）不来自服务器，无对应 chart id，
+    // 也没有磁盘目录（拼进路径在 Windows 上是 os error 123）
+    if local_path.starts_with(':') || local_path.starts_with("builtin:") {
         return Ok(0);
     }
     CLIENT_TOKEN

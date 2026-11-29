@@ -264,7 +264,7 @@ impl ChartsView {
                                     continue;
                                 }
                                 if self.selection_limit.is_some()
-                                    && r.find_local_path()?.is_none()
+                                    && r.find_local_path().ok().flatten().is_none()
                                     && chart.local_path.is_none()
                                 {
                                     show_message("请先下载此谱面，再加入课题").warn();
@@ -453,7 +453,11 @@ impl ChartsView {
                                 format!("download/{id}")
                             }
                         };
-                        std::fs::remove_dir_all(format!("{}/{path}", dir::charts()?))?;
+                        // 内置谱面没有磁盘目录（`builtin:` 拼进路径在 Windows 会 os error 123），
+                        // 删除时只丢记录、不碰文件系统
+                        if !path.starts_with("builtin:") {
+                            std::fs::remove_dir_all(format!("{}/{path}", dir::charts()?))?;
+                        }
 
                         if let Some(chart) = data.find_chart_by_path(path.as_str()) {
                             data.charts.remove(chart);
