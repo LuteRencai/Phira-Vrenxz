@@ -236,8 +236,17 @@ pub fn render_achievement_banners(ui: &mut Ui) {
             );
             ui.stroke_path(&chip_r.rounded(0.02), 0.0012, Color::new(b.color.r, b.color.g, b.color.b, 0.5 * a));
             if let Some(tex) = &b.icon {
-                let pad = 0.016;
-                let ir = chip_r.feather(-pad);
+                // ScaleType::Fit 在引擎里是拉伸填满矩形，必须自己按贴图宽高比缩放，
+                // 否则非正方形图标（如带 "/50" 数字的长条图）会被压扁
+                let pad = 0.014;
+                let box_r = chip_r.feather(-pad);
+                let ar = tex.width() / tex.height();
+                let (iw, ih) = if ar >= 1. {
+                    (box_r.w, box_r.w / ar)
+                } else {
+                    (box_r.h * ar, box_r.h)
+                };
+                let ir = Rect::new(box_r.center().x - iw * 0.5, box_r.center().y - ih * 0.5, iw, ih);
                 draw_image(**tex, ir, ScaleType::Fit);
             } else {
                 ui.text(&b.emoji)
