@@ -1,21 +1,27 @@
+//! 首次启动引导：语言 → 登录 → 音频 → 通用 → 新手教程 / 完成。
+//!
+//! 版式照 phira-firefly 的 onboarding：背景直接铺主页图并压暗，内容是一列贴在
+//! 屏幕右侧竖着排，按钮统一做平行四边形斜切。不用居中卡片、页码计数和步骤圆点。
+//! 登录页只收邮箱与密码，用户名只在「注册」子页出现。
 
 use crate::{
     get_data, get_data_mut,
     login::Login,
     mp::theme,
-    page::render_switch,
     popup::ChooseButton,
     save_data,
     scene::{BGM_VOLUME_UPDATED, StartupLoadingScene},
+    splash_ui::{self, Backdrop},
     sync_data,
 };
 use anyhow::Result;
 use macroquad::prelude::*;
 use prpr::{
-    ext::{RectExt, semi_white},
+    core::BOLD_FONT,
+    ext::semi_white,
     scene::{NextScene, Scene},
     time::TimeManager,
-    ui::{DRectButton, FontArc, Slider, Ui, PREFER_REDUCED_MOTION},
+    ui::{DRectButton, FontArc, Scroll, Slider, Ui, PREFER_REDUCED_MOTION},
 };
 use prpr_l10n::{LanguageIdentifier, LANG_IDENTS, LANG_NAMES};
 use std::sync::atomic::Ordering;
@@ -27,66 +33,41 @@ use prpr::task::Task;
 #[cfg(feature = "hykb")]
 use std::sync::Arc;
 
-const FADE_IN: f32 = 0.45;
+const FADE_IN: f32 = 0.4;
 
-const ROW_PITCH: f32 = 0.115;
+/// 顶部标题
+const FS_TITLE: f32 = 0.95;
+const TITLE_TOP: f32 = 0.14;
 
-const ROW_PITCH_MAX_WIDE: f32 = 0.28;
+/// 行文字 / 按钮文字
+const FS_LABEL: f32 = 0.6;
+const FS_BTN: f32 = 0.6;
+/// 设置页那种行内标签的字号
+const FS_ROW: f32 = 0.48;
+/// 值控件里的文字（下拉、数字）
+const FS_CTL: f32 = 0.36;
+/// 行内控件的标准高度，沿用设置页的 0.046
+const CTL_H: f32 = 0.05;
 
-const ROW_PITCH_MAX_TALL: f32 = 0.5;
+const BTN_W: f32 = 0.6;
+const BTN_H: f32 = 0.12;
 
-const LABEL_W: f32 = 0.52;
+const INPUT_H: f32 = 0.1;
 
-const COL_GAP: f32 = 0.06;
+const SLIDER_W: f32 = 0.30;
 
-const FS_LABEL: f32 = 0.55;
+const CHOICE_W: f32 = 0.26;
 
-const FS_COUNTER: f32 = 0.3;
-
-const CTRL_H: f32 = 0.1;
-
-const FIELD_MIN_W: f32 = 0.34;
-const FIELD_MAX_W: f32 = 0.7;
-
-const INPUT_MIN_W: f32 = 0.4;
-const INPUT_MAX_W: f32 = 0.9;
-
-const BTN_W: f32 = 0.26;
-const BTN_GAP: f32 = 0.05;
-
-const FS_BUTTON: f32 = 0.45;
-
-const SW_W: f32 = 0.28;
-const SW_H: f32 = 0.1;
-
-const SLIDER_TRACK_MAX: f32 = 0.86;
+const SWITCH_W: f32 = 0.13;
 
 const SAVE_DELAY: f32 = 0.5;
 
-/// 引导页卡片：圆角、内边距、标题字号
-const CARD_RADIUS: f32 = 0.030;
-const CARD_PAD: f32 = 0.060;
-const FS_TITLE: f32 = 0.72;
-
-/// 引导页一屏的几何划分
-struct SetupLayout {
-    card: Rect,
-    head: Rect,
-    body: Rect,
-    foot: Rect,
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Step {
-
     Language,
-
     Login,
-
     Volume,
-
     General,
-
     Finish,
 }
 
@@ -104,17 +85,7 @@ impl Step {
             Step::Login => l10n::login::login(),
             Step::Volume => l10n::settings::audio(),
             Step::General => l10n::settings::general(),
-            Step::Finish => l10n::settings::tutorial(),
-        }
-    }
-
-    fn rows(self) -> usize {
-        match self {
-            Step::Language => 1,
-
-            Step::Login => 4,
-            Step::Volume | Step::General => 3,
-            Step::Finish => 2,
+            Step::Finish => crate::tr!("设置完成").to_owned(),
         }
     }
 }
@@ -136,19 +107,14 @@ fn native_field(f: LoginField) -> &'static str {
     }
 }
 
-#[derive(Clone, Copy)]
-struct Row {
-    label: Rect,
-    ctrl: Rect,
-}
-
 pub struct SetupScene {
-
     fallback: FontArc,
     step: Step,
     enter_time: f32,
 
-    lang_btn: ChooseButton,
+    lang_scroll: Scroll,
+    lang_btns: Vec<DRectButton>,
+    lang_selected: usize,
 
     login: Option<Login>,
 
@@ -159,11 +125,17 @@ pub struct SetupScene {
     t_name: String,
     t_pwd: String,
     active: Option<LoginField>,
+    /// 登录页 → 注册子页
+    in_reg: bool,
     input_email: DRectButton,
     input_name: DRectButton,
     input_pwd: DRectButton,
-    login_btn: DRectButton,
-    register_btn: DRectButton,
+    btn_skip: DRectButton,
+    btn_reg: DRectButton,
+    btn_login: DRectButton,
+    btn_back: DRectButton,
+    /// 本次登录/注册是玩家自己点的，成功后自动翻页
+    pending_login: bool,
     /// 上一帧实际画出来的字段（Windows 上交给原生输入点）
     #[cfg(target_os = "windows")]
     native_visible: Vec<&'static str>,
@@ -174,11 +146,13 @@ pub struct SetupScene {
     bgm_slider: Slider,
     offset_slider: Slider,
     perf_btn: ChooseButton,
-    reduced_motion_btn: DRectButton,
+    motion_btn: DRectButton,
     tutorial_btn: DRectButton,
 
-    prev_btn: DRectButton,
     next_btn: DRectButton,
+
+    /// 主页那块底板（主图 + 穹顶/TriGrid + 粒子）
+    backdrop: Backdrop,
 
     save_time: f32,
 
@@ -187,8 +161,7 @@ pub struct SetupScene {
 
 impl SetupScene {
     pub fn new(fallback: FontArc) -> Self {
-
-        let lang_index = get_data()
+        let lang_selected = get_data()
             .language
             .as_ref()
             .and_then(|it| it.parse::<LanguageIdentifier>().ok())
@@ -204,9 +177,9 @@ impl SetupScene {
             fallback,
             step,
             enter_time: f32::NAN,
-            lang_btn: ChooseButton::new()
-                .with_options(LANG_NAMES.iter().map(|it| it.to_string()).collect())
-                .with_selected(lang_index),
+            lang_scroll: Scroll::new(),
+            lang_btns: (0..LANG_NAMES.len()).map(|_| DRectButton::new()).collect(),
+            lang_selected,
             login: None,
             #[cfg(feature = "hykb")]
             icons_task: None,
@@ -214,11 +187,15 @@ impl SetupScene {
             t_name: String::new(),
             t_pwd: String::new(),
             active: None,
+            in_reg: false,
             input_email: DRectButton::new(),
             input_name: DRectButton::new(),
             input_pwd: DRectButton::new(),
-            login_btn: DRectButton::new(),
-            register_btn: DRectButton::new(),
+            btn_skip: DRectButton::new(),
+            btn_reg: DRectButton::new(),
+            btn_login: DRectButton::new(),
+            btn_back: DRectButton::new(),
+            pending_login: false,
             #[cfg(target_os = "windows")]
             native_visible: Vec::new(),
             last_field_click: None,
@@ -226,314 +203,298 @@ impl SetupScene {
             sfx_slider: Slider::new(0.0..2.0, 0.05),
             bgm_slider: Slider::new(0.0..2.0, 0.05),
             offset_slider: Slider::new(-0.5..0.5, 0.005),
-
             perf_btn: ChooseButton::new()
                 .with_options(l10n::settings::perf_tiers())
                 .with_selected(get_data().config.performance.min(5) as usize),
-            reduced_motion_btn: DRectButton::new(),
+            motion_btn: DRectButton::new(),
             tutorial_btn: DRectButton::new(),
-            prev_btn: DRectButton::new(),
             next_btn: DRectButton::new(),
+            backdrop: Backdrop::new(),
             save_time: f32::INFINITY,
             pending: None,
         }
     }
 
-    fn rows(body: Rect, n: usize, wide: bool) -> Vec<Row> {
-        let n = n.max(1);
-        let max_pitch = if wide { ROW_PITCH_MAX_WIDE } else { ROW_PITCH_MAX_TALL };
-        let pitch = ((body.h - ROW_PITCH) / n as f32).clamp(ROW_PITCH, max_pitch);
-        let total = pitch * n as f32;
-        let y0 = body.y + (body.h - total) / 2.;
-        (0..n)
-            .map(|i| {
-                let y = y0 + i as f32 * pitch;
-                Row {
-                    label: Rect::new(body.x, y, LABEL_W, pitch),
-                    ctrl: Rect::new(
-                        body.x + LABEL_W + COL_GAP,
-                        y,
-                        (body.w - LABEL_W - COL_GAP).max(0.2),
-                        pitch,
-                    ),
-                }
-            })
-            .collect()
-    }
-
-    fn ctrl_rect(r: Rect, w: f32, h: f32) -> Rect {
-        Rect::new(r.x, r.center().y - h / 2., w, h)
-    }
-
-    fn slider_rect(r: Rect) -> Rect {
-        let left = r.x + 0.14;
-        let track = (r.w - 0.14 - 0.132).clamp(0.24, SLIDER_TRACK_MAX);
-        let w = track / 1.2;
-        Rect::new(left + 0.166 + 0.2 * w, r.center().y - 0.04, w, 0.08)
-    }
-
-    fn label(ui: &mut Ui, r: Rect, s: &str) {
-        theme::text_left(ui, r.x, r.center().y, FS_LABEL, theme::text_dim(), s, r.w);
-    }
-
-    fn flat_button(ui: &mut Ui, btn: &mut DRectButton, t: f32, r: Rect, label: &str, fill: Color, fg: Color) {
-        btn.build(ui, t, r, |ui, path| {
-            ui.fill_path(&path, fill);
-            ui.text(label)
-                .pos(r.center().x, r.center().y)
-                .anchor(0.5, 0.5)
-                .no_baseline()
-                .size(FS_BUTTON)
-                .color(fg)
-                .max_width(r.w * 0.92)
-                .draw();
-        });
-    }
-
-    /// 引导页版式：一页一张居中卡片（参考 phira-firefly 的现代卡片排版）
-    fn layout(f: &theme::Frame) -> SetupLayout {
-        let w = if f.wide { (f.body.w * 0.74).clamp(1.10, 1.52) } else { f.body.w };
-        let h = (f.body.h * 0.99).min(1.30);
-        let card = Rect::new(f.body.center().x - w * 0.5, f.body.center().y - h * 0.5, w, h);
-        let inner = card.feather(-CARD_PAD);
-        let head_h = (inner.h * 0.22).clamp(0.15, 0.26);
-        let foot_h = (inner.h * 0.16).clamp(0.105, 0.155);
-        let head = Rect::new(inner.x, inner.y, inner.w, head_h);
-        let foot = Rect::new(inner.x, inner.bottom() - foot_h, inner.w, foot_h);
-        let body = Rect::new(inner.x, head.bottom() + 0.012, inner.w, (foot.y - head.bottom() - 0.024).max(0.15));
-        SetupLayout { card, head, body, foot }
-    }
-
-    fn render_card(ui: &mut Ui, card: Rect) {
-        let path = card.rounded(CARD_RADIUS);
-        ui.fill_path(&path, Color::new(0.048, 0.052, 0.068, 0.92));
-        ui.stroke_path(&path, 0.0016, semi_white(0.10));
-        // 顶边一道极细高光，卡片边缘不至于糊在背景里
-        let top = Rect::new(card.x + CARD_RADIUS * 1.2, card.y + 0.0022, card.w - CARD_RADIUS * 2.4, 0.0016);
-        ui.fill_path(&top.rounded(0.0008), semi_white(0.12));
-    }
-
-    fn render_head(&self, ui: &mut Ui, head: Rect) {
-        let accent = ui.accent();
-        let counter = format!("{} / {}", self.step.index() + 1, Step::ALL.len());
-        theme::text_left(ui, head.x, head.y + 0.024, FS_COUNTER, semi_white(0.42), &counter, head.w * 0.4);
-        // 右侧步骤圆点：当前步骤一段短横 + 其余圆点
-        let d = 0.0125;
-        let slot = d * 2.6;
-        let cy = head.y + 0.024;
-        let n = Step::ALL.len();
-        let x0 = head.right() - slot * n as f32;
-        for i in 0..n {
-            let cx = x0 + slot * (i as f32 + 0.5);
-            if i == self.step.index() {
-                let r = Rect::new(cx - d, cy - d * 0.42, d * 2., d * 0.84);
-                ui.fill_path(&r.rounded(d * 0.42), theme::primary(accent));
-            } else {
-                let r = Rect::new(cx - d * 0.42, cy - d * 0.42, d * 0.84, d * 0.84);
-                ui.fill_path(&r.rounded(d * 0.42), semi_white(if i < self.step.index() { 0.30 } else { 0.14 }));
-            }
-        }
-        theme::text_left(ui, head.x, head.y + head.h * 0.66, FS_TITLE, theme::text(), &self.step.title(), head.w);
-        let bar = Rect::new(head.x, head.bottom() - 0.010, 0.105, 0.0034);
-        ui.fill_path(&bar.rounded(0.0017), theme::primary(accent));
-    }
-
-    fn render_body(&mut self, ui: &mut Ui, t: f32, body: Rect, wide: bool) {
-
-        let n = if self.step == Step::Login && get_data().me.is_some() {
-            1
+    /// 内容列：宽屏贴在屏幕右侧（左边留出主页图），窄屏铺满居中
+    fn band(ui: &Ui) -> (f32, f32) {
+        let sr = ui.screen_rect();
+        let wide = sr.w > 1.55;
+        if wide {
+            let w = (sr.w * 0.40).clamp(0.68, 0.95);
+            let x = sr.right() - 0.16 - w;
+            (x, w)
         } else {
-            self.step.rows()
+            let w = (sr.w * 0.86).min(0.95);
+            (-w * 0.5, w)
+        }
+    }
+
+    fn title(ui: &mut Ui, s: &str) {
+        let (x0, w) = Self::band(ui);
+        let y = -ui.top + TITLE_TOP;
+        // 与下方输入框/滑条同一左边界；先垫一层暗影，贴到亮处也读得清
+        for (color, off) in [
+            (prpr::ext::semi_black(0.55), 0.008),
+            (WHITE, 0.),
+        ] {
+            ui.text(s)
+                .pos(x0 + off, y + off)
+                .anchor(0., 0.5)
+                .size(FS_TITLE)
+                .color(color)
+                .no_baseline()
+                .draw_using(&BOLD_FONT);
+        }
+        let _ = w;
+    }
+
+    fn bottom(ui: &Ui) -> f32 {
+        ui.top - 0.17
+    }
+
+    fn label(ui: &mut Ui, x: f32, cy: f32, s: &str) {
+        // 右侧要给滑块的数值/±留位置，标签最多占 0.36
+        theme::text_left(ui, x, cy, FS_LABEL, semi_white(0.9), s, 0.36);
+    }
+
+    /// 底部按钮：平行四边形，白底为「继续」，深底为次要操作
+    fn nav(ui: &mut Ui, btn: &mut DRectButton, t: f32, label: &str, primary: bool) {
+        let (x0, w) = Self::band(ui);
+        let r = Rect::new(x0 + (w - BTN_W) * 0.5, Self::bottom(ui), BTN_W, BTN_H);
+        btn.render_text(ui, r, t, label, FS_BTN, primary);
+    }
+
+    /// 一行「标签 + 控件」：标签贴左，控件贴右（尺寸与设置页一致）
+    fn row_label(ui: &mut Ui, x0: f32, w: f32, cy: f32, s: &str) {
+        ui.text(s)
+            .pos(x0, cy)
+            .anchor(0., 0.5)
+            .size(FS_ROW)
+            .max_width((w - 0.34).max(0.12))
+            .color(WHITE)
+            .draw();
+    }
+
+    /// 滑块右上角的小号数值，和设置页一样浮在轨道上方
+    fn slider_value(ui: &mut Ui, cr: Rect, s: &str) {
+        ui.text(s)
+            .pos(cr.right(), cr.y + cr.h * 0.46 - 0.002)
+            .anchor(1., 1.)
+            .size(0.26)
+            .color(semi_white(0.75))
+            .draw();
+    }
+
+    fn track_of(cr: Rect) -> Rect {
+        Rect::new(cr.x, cr.y + cr.h * 0.46, cr.w, cr.h * 0.34)
+    }
+
+    fn ctrl_rect(x0: f32, w: f32, cy: f32, cw: f32, ch: f32) -> Rect {
+        Rect::new(x0 + w - cw, cy - ch * 0.5, cw, ch)
+    }
+
+    fn render_lang(&mut self, ui: &mut Ui, t: f32) {
+        let (x0, w) = Self::band(ui);
+        let top = ui.top;
+        let area = Rect::new(x0, -top + 0.30, w, (2. * top - 0.50).max(0.2));
+        self.lang_scroll.size((area.w, area.h));
+        ui.scope(|ui| {
+            ui.dx(area.x);
+            ui.dy(area.y);
+            self.lang_scroll.render(ui, |ui| {
+                let mut h = 0.;
+                for (i, (btn, name)) in self.lang_btns.iter_mut().zip(LANG_NAMES.iter()).enumerate() {
+                    let rr = Rect::new(0., h, area.w, 0.11);
+                    btn.render_text(ui, rr, t, *name, FS_LABEL, i == self.lang_selected);
+                    h += 0.12;
+                }
+                (area.w, h)
+            });
+        });
+        let label = l10n::library::next_page();
+        Self::nav(ui, &mut self.next_btn, t, &label, true);
+    }
+
+    fn render_login(&mut self, ui: &mut Ui, t: f32) {
+        let (x0, w) = Self::band(ui);
+        let by = Self::bottom(ui);
+        // 登录页底部按钮自己排，主按钮这一帧不一定画，先清掉它的命中区
+        self.next_btn.invalidate();
+
+        if let Some(me) = &get_data().me {
+            let name = me.name.clone();
+            let logged_in = l10n::login::logged_in();
+            let cy = -0.1;
+            Self::label(ui, x0, cy - 0.05, &name);
+            theme::text_left(ui, x0, cy + 0.06, FS_BTN * 0.6, semi_white(0.55), &logged_in, w);
+            let label = l10n::library::next_page();
+            Self::nav(ui, &mut self.next_btn, t, &label, true);
+            return;
+        }
+
+        let email = l10n::login::email();
+        let name = l10n::login::username();
+        let pwd = l10n::login::password();
+
+        if self.in_reg {
+            let r0 = Rect::new(x0, -0.30, w, INPUT_H);
+            let r1 = Rect::new(x0, -0.16, w, INPUT_H);
+            let r2 = Rect::new(x0, -0.02, w, INPUT_H);
+            let d_email = self.field_display(LoginField::Email);
+            let d_name = self.field_display(LoginField::Name);
+            let d_pwd = self.field_display(LoginField::Pwd);
+            self.input_email.render_input(ui, r0, t, &d_email, &email, FS_LABEL);
+            self.input_name.render_input(ui, r1, t, &d_name, &name, FS_LABEL);
+            self.input_pwd.render_input(ui, r2, t, &d_pwd, &pwd, FS_LABEL);
+            #[cfg(target_os = "windows")]
+            {
+                self.native_visible.push("setup_email");
+                self.native_visible.push("setup_name");
+                self.native_visible.push("setup_pwd");
+                self.draw_native_caret(ui, t);
+            }
+
+            let back = crate::tr!("返回登录").to_owned();
+            let reg = l10n::login::register();
+            let rx = x0 + (w - 0.7) * 0.5;
+            self.btn_back.render_text(ui, Rect::new(rx, by, 0.32, BTN_H), t, &back, FS_BTN, false);
+            self.btn_reg
+                .render_text(ui, Rect::new(rx + 0.38, by, 0.32, BTN_H), t, &reg, FS_BTN, true);
+        } else {
+            let r0 = Rect::new(x0, -0.20, w, INPUT_H);
+            let r1 = Rect::new(x0, -0.05, w, INPUT_H);
+            let d_email = self.field_display(LoginField::Email);
+            let d_pwd = self.field_display(LoginField::Pwd);
+            self.input_email.render_input(ui, r0, t, &d_email, &email, FS_LABEL);
+            self.input_pwd.render_input(ui, r1, t, &d_pwd, &pwd, FS_LABEL);
+            #[cfg(target_os = "windows")]
+            {
+                self.native_visible.push("setup_email");
+                self.native_visible.push("setup_pwd");
+                self.draw_native_caret(ui, t);
+            }
+
+            let skip = crate::tr!("跳过").to_owned();
+            let reg = l10n::login::register();
+            let login = l10n::login::login();
+            let bw = ((w - 0.06) / 3.).min(0.26);
+            let rx = x0 + (w - (bw * 3. + 0.06)) * 0.5;
+            self.btn_skip
+                .render_text(ui, Rect::new(rx, by, bw, BTN_H), t, &skip, FS_BTN, false);
+            self.btn_reg.render_text(
+                ui,
+                Rect::new(rx + bw + 0.03, by, bw, BTN_H),
+                t,
+                &reg,
+                FS_BTN,
+                false,
+            );
+            let busy = self.login.as_ref().is_some_and(|it| it.busy());
+            self.btn_login.render_text(
+                ui,
+                Rect::new(rx + (bw + 0.03) * 2., by, bw, BTN_H),
+                t,
+                &login,
+                FS_BTN,
+                !busy,
+            );
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    fn draw_native_caret(&mut self, ui: &mut Ui, t: f32) {
+        let Some(f) = self.active else { return };
+        let (x0, w) = Self::band(ui);
+        let (r, text, masked) = match (self.in_reg, f) {
+            (true, LoginField::Email) => (Rect::new(x0, -0.30, w, INPUT_H), &self.t_email, false),
+            (true, LoginField::Name) => (Rect::new(x0, -0.16, w, INPUT_H), &self.t_name, false),
+            (true, LoginField::Pwd) => (Rect::new(x0, -0.02, w, INPUT_H), &self.t_pwd, true),
+            (false, LoginField::Email) => (Rect::new(x0, -0.20, w, INPUT_H), &self.t_email, false),
+            (false, LoginField::Pwd) => (Rect::new(x0, -0.05, w, INPUT_H), &self.t_pwd, true),
+            (false, LoginField::Name) => return,
         };
-        let rows = Self::rows(body, n, wide);
-        self.render_rows(ui, t, &rows);
+        let id = native_field(f);
+        let sel = crate::native_edit::selection(id);
+        crate::native_edit::draw_caret_and_selection(ui, r, text, masked, sel, FS_LABEL, t);
     }
 
-    fn render_rows(&mut self, ui: &mut Ui, t: f32, rows: &[Row]) {
-        let accent = ui.accent();
-        match self.step {
-            Step::Language => {
-                let w = Self::field_w(rows[0].ctrl);
-                Self::label(ui, rows[0].label, &l10n::settings::lang());
-                self.lang_btn.render(ui, Self::ctrl_rect(rows[0].ctrl, w, CTRL_H), t);
-            }
-            Step::Login => match &get_data().me {
-
-                Some(me) => {
-                    let name = me.name.clone();
-                    let logged_in = l10n::login::logged_in();
-                    let r = rows[0].label;
-                    let cy = r.center().y;
-
-                    let w = rows[0].ctrl.right() - r.x;
-                    theme::text_left(ui, r.x, cy - 0.055, FS_LABEL, theme::text(), &name, w);
-                    theme::text_left(ui, r.x, cy + 0.055, FS_COUNTER, theme::text_muted(), &logged_in, w);
-                }
-
-                None => {
-
-                    let d_email = self.field_display(LoginField::Email);
-                    let d_name = self.field_display(LoginField::Name);
-                    let d_pwd = self.field_display(LoginField::Pwd);
-                    let email = l10n::login::email();
-                    let name = l10n::login::username();
-                    let pwd = l10n::login::password();
-                    let w = Self::input_w(rows[0].ctrl);
-                    Self::label(ui, rows[0].label, &email);
-                    let r0 = Self::ctrl_rect(rows[0].ctrl, w, CTRL_H);
-                    self.input_email.render_input(ui, r0, t, &d_email, &email, 0.5);
-                    Self::label(ui, rows[1].label, &name);
-                    let r1 = Self::ctrl_rect(rows[1].ctrl, w, CTRL_H);
-                    self.input_name.render_input(ui, r1, t, &d_name, &name, 0.5);
-                    Self::label(ui, rows[2].label, &pwd);
-                    let r2 = Self::ctrl_rect(rows[2].ctrl, w, CTRL_H);
-                    self.input_pwd.render_input(ui, r2, t, &d_pwd, &pwd, 0.5);
-                    #[cfg(target_os = "windows")]
-                    {
-                        self.native_visible.push("setup_email");
-                        self.native_visible.push("setup_name");
-                        self.native_visible.push("setup_pwd");
-                        if let Some(f) = self.active {
-                            let id = native_field(f);
-                            let (r, text, masked) = match f {
-                                LoginField::Email => (r0, &self.t_email, false),
-                                LoginField::Name => (r1, &self.t_name, false),
-                                LoginField::Pwd => (r2, &self.t_pwd, true),
-                            };
-                            let sel = crate::native_edit::selection(id);
-                            crate::native_edit::draw_caret_and_selection(ui, r, text, masked, sel, 0.5, t);
-                        }
-                    }
-
-                    let busy = self.login.as_ref().is_some_and(|it| it.busy());
-                    let login_fill = if busy {
-                        theme::color_alpha(accent, 0.5)
-                    } else {
-                        theme::primary(accent)
-                    };
-                    let register_fill = if busy {
-                        theme::color_alpha(theme::secondary(), theme::secondary().a * 0.5)
-                    } else {
-                        theme::secondary()
-                    };
-                    let login_label = l10n::login::login();
-                    let register_label = l10n::login::register();
-                    let r = rows[3].ctrl;
-                    let (login_r, register_r) = Self::button_pair(r);
-                    Self::flat_button(ui, &mut self.login_btn, t, login_r, &login_label, login_fill, WHITE);
-                    Self::flat_button(ui, &mut self.register_btn, t, register_r, &register_label, register_fill, theme::text());
-                }
-            },
-            Step::Volume => {
-                {
-                    let v = get_data_mut().config.volume_music;
-                    Self::label(ui, rows[0].label, &l10n::settings::music());
-                    self.music_slider.render(ui, Self::slider_rect(rows[0].ctrl), t, v, format!("{:.2}", v));
-                }
-                {
-                    let v = get_data_mut().config.volume_sfx;
-                    Self::label(ui, rows[1].label, &l10n::settings::sfx());
-                    self.sfx_slider.render(ui, Self::slider_rect(rows[1].ctrl), t, v, format!("{:.2}", v));
-                }
-                {
-                    let v = get_data_mut().config.volume_bgm;
-                    Self::label(ui, rows[2].label, &l10n::settings::bgm());
-                    self.bgm_slider.render(ui, Self::slider_rect(rows[2].ctrl), t, v, format!("{:.2}", v));
-                }
-            }
-            Step::General => {
-                {
-
-                    let v = get_data_mut().config.offset;
-                    Self::label(ui, rows[0].label, &l10n::settings::cali());
-                    self.offset_slider
-                        .render(ui, Self::slider_rect(rows[0].ctrl), t, v, format!("{:.0}ms", v * 1000.));
-                }
-                {
-                    let w = Self::field_w(rows[1].ctrl);
-                    Self::label(ui, rows[1].label, &l10n::settings::perf());
-                    self.perf_btn.render(ui, Self::ctrl_rect(rows[1].ctrl, w, CTRL_H), t);
-                }
-                {
-                    let on = get_data().prefer_reduced_motion;
-                    Self::label(ui, rows[2].label, &l10n::settings::reduced_motion());
-                    render_switch(ui, Self::ctrl_rect(rows[2].ctrl, SW_W, SW_H), t, &mut self.reduced_motion_btn, on);
-                }
-            }
-            Step::Finish => {
-                {
-
-                    let (value, color) = match &get_data().me {
-                        Some(me) => (me.name.clone(), theme::text()),
-                        None => (l10n::home::not_logged_in(), theme::text_muted()),
-                    };
-                    Self::label(ui, rows[0].label, &l10n::login::login());
-                    theme::text_left(ui, rows[0].ctrl.x, rows[0].ctrl.center().y, FS_LABEL, color, &value, rows[0].ctrl.w);
-                }
-                {
-
-                    let on = get_data().play_tutorial;
-                    Self::label(ui, rows[1].label, &l10n::settings::tutorial());
-                    render_switch(ui, Self::ctrl_rect(rows[1].ctrl, SW_W, SW_H), t, &mut self.tutorial_btn, on);
-                }
-            }
+    fn render_volume(&mut self, ui: &mut Ui, t: f32) {
+        let (x0, w) = Self::band(ui);
+        let mut cy = -0.22;
+        {
+            let v = get_data_mut().config.volume_music;
+            Self::row_label(ui, x0, w, cy, &l10n::settings::music());
+            let cr = Self::ctrl_rect(x0, w, cy, SLIDER_W, CTL_H);
+            Self::slider_value(ui, cr, &format!("{v:.2}"));
+            self.music_slider.render_flat(ui, Self::track_of(cr), v);
         }
-    }
-
-    fn button_pair(r: Rect) -> (Rect, Rect) {
-        let h = CTRL_H;
-        let y = r.center().y - h / 2.;
-        (
-            Rect::new(r.x, y, BTN_W, h),
-            Rect::new(r.x + BTN_W + BTN_GAP, y, BTN_W, h),
-        )
-    }
-
-    fn field_w(ctrl: Rect) -> f32 {
-        ctrl.w.clamp(FIELD_MIN_W, FIELD_MAX_W)
-    }
-
-    fn input_w(ctrl: Rect) -> f32 {
-        ctrl.w.clamp(INPUT_MIN_W, INPUT_MAX_W)
-    }
-
-    fn render_nav(&mut self, ui: &mut Ui, t: f32, foot: Rect) {
-        let accent = ui.accent();
-        let last = self.step == Step::Finish;
-        let prev_label = l10n::library::prev_page();
-        let next_label = if last { l10n::common::confirm() } else { l10n::library::next_page() };
-
-        let h = (foot.h * 0.82).min(0.115);
-        let next_w = (foot.w * 0.44).clamp(0.30, 0.62);
-        let prev_w = (foot.w * 0.30).clamp(0.22, 0.46);
-        let cy = foot.center().y + 0.004;
-        let next_r = Rect::new(foot.right() - next_w, cy - h * 0.5, next_w, h);
-        let prev_r = Rect::new(next_r.x - prev_w - 0.03, cy - h * 0.5, prev_w, h);
-
-        if self.step == Step::Language {
-            self.prev_btn.invalidate();
-            let dim = semi_white(0.06);
-            Self::pill_button(ui, &mut self.prev_btn, t, prev_r, &prev_label, dim, semi_white(0.35));
-        } else {
-            Self::pill_button(ui, &mut self.prev_btn, t, prev_r, &prev_label, semi_white(0.10), theme::text());
+        cy += 0.20;
+        {
+            let v = get_data_mut().config.volume_sfx;
+            Self::row_label(ui, x0, w, cy, &l10n::settings::sfx());
+            let cr = Self::ctrl_rect(x0, w, cy, SLIDER_W, CTL_H);
+            Self::slider_value(ui, cr, &format!("{v:.2}"));
+            self.sfx_slider.render_flat(ui, Self::track_of(cr), v);
         }
-        Self::pill_button(ui, &mut self.next_btn, t, next_r, &next_label, theme::primary(accent), WHITE);
+        cy += 0.20;
+        {
+            let v = get_data_mut().config.volume_bgm;
+            Self::row_label(ui, x0, w, cy, &l10n::settings::bgm());
+            let cr = Self::ctrl_rect(x0, w, cy, SLIDER_W, CTL_H);
+            Self::slider_value(ui, cr, &format!("{v:.2}"));
+            self.bgm_slider.render_flat(ui, Self::track_of(cr), v);
+        }
+        let label = l10n::library::next_page();
+        Self::nav(ui, &mut self.next_btn, t, &label, true);
     }
 
-    fn pill_button(ui: &mut Ui, btn: &mut DRectButton, t: f32, r: Rect, label: &str, fill: Color, fg: Color) {
-        btn.config.radius = r.h * 0.5;
-        btn.build(ui, t, r, |ui, path| {
-            ui.fill_path(&path, fill);
-            ui.stroke_path(&path, 0.0012, semi_white(0.10));
-            ui.text(label)
-                .pos(r.center().x, r.center().y)
-                .anchor(0.5, 0.5)
-                .no_baseline()
-                .size(FS_BUTTON)
-                .color(fg)
-                .max_width(r.w * 0.86)
-                .draw();
-        });
+    fn render_general(&mut self, ui: &mut Ui, t: f32) {
+        let (x0, w) = Self::band(ui);
+        let mut cy = -0.22;
+        {
+            let v = get_data_mut().config.offset;
+            Self::row_label(ui, x0, w, cy, &l10n::settings::cali());
+            let cr = Self::ctrl_rect(x0, w, cy, SLIDER_W, CTL_H);
+            Self::slider_value(ui, cr, &format!("{v:.0}ms", v = v * 1000.));
+            self.offset_slider.render_flat(ui, Self::track_of(cr), v);
+        }
+        cy += 0.22;
+        {
+            Self::row_label(ui, x0, w, cy, &l10n::settings::perf());
+            let cr = Self::ctrl_rect(x0, w, cy, CHOICE_W, CTL_H);
+            self.perf_btn.render_flat(ui, cr, t, FS_CTL);
+        }
+        cy += 0.22;
+        {
+            let on = get_data().prefer_reduced_motion;
+            Self::row_label(ui, x0, w, cy, &l10n::settings::reduced_motion());
+            let cr = Self::ctrl_rect(x0, w, cy, SWITCH_W, CTL_H + 0.01);
+            crate::page::render_switch(ui, cr, t, &mut self.motion_btn, on);
+        }
+        let label = l10n::library::next_page();
+        Self::nav(ui, &mut self.next_btn, t, &label, true);
+    }
+
+    fn render_finish(&mut self, ui: &mut Ui, t: f32) {
+        let (x0, w) = Self::band(ui);
+        let mut cy = -0.14;
+        {
+            let (value, color) = match &get_data().me {
+                Some(me) => (me.name.clone(), semi_white(0.95)),
+                None => (l10n::home::not_logged_in(), semi_white(0.5)),
+            };
+            Self::row_label(ui, x0, w, cy, &l10n::login::login());
+            theme::text_right(ui, x0 + w, cy, FS_CTL, color, &value, w * 0.6);
+        }
+        cy += 0.22;
+        {
+            let on = get_data().play_tutorial;
+            Self::row_label(ui, x0, w, cy, &l10n::settings::tutorial());
+            let cr = Self::ctrl_rect(x0, w, cy, SWITCH_W, CTL_H + 0.01);
+            crate::page::render_switch(ui, cr, t, &mut self.tutorial_btn, on);
+        }
+        let label = crate::tr!("进入游戏");
+        Self::nav(ui, &mut self.next_btn, t, label, true);
     }
 
     #[cfg(not(feature = "hykb"))]
@@ -569,6 +530,7 @@ impl SetupScene {
         self.ensure_login(t);
         let email = self.t_email.clone();
         let pwd = self.t_pwd.clone();
+        self.pending_login = true;
         if let Some(login) = &mut self.login {
             login.submit_email_login(email, pwd);
         }
@@ -583,6 +545,7 @@ impl SetupScene {
         let email = self.t_email.clone();
         let name = self.t_name.clone();
         let pwd = self.t_pwd.clone();
+        self.pending_login = true;
         if let Some(login) = &mut self.login {
             login.submit_email_register(email, name, pwd);
         }
@@ -707,17 +670,10 @@ impl SetupScene {
 
     fn goto(&mut self, t: f32, step: Step) {
         self.finish_editing();
+        self.in_reg = false;
         self.step = step;
         if step == Step::Login {
-
             self.ensure_login(t);
-        }
-    }
-
-    fn step_prev(&mut self, t: f32) {
-        let i = self.step.index();
-        if i > 0 {
-            self.goto(t, Step::ALL[i - 1]);
         }
     }
 
@@ -730,7 +686,6 @@ impl SetupScene {
         {
             let data = get_data_mut();
             data.initial_setup_done = true;
-
             data.has_chosen_language = true;
         }
         let _ = save_data();
@@ -749,29 +704,38 @@ impl Scene for SetupScene {
     fn touch(&mut self, tm: &mut TimeManager, touch: &Touch) -> Result<bool> {
         let t = tm.now() as f32;
 
-        if self.lang_btn.top_touch(touch, t) {
-            return Ok(true);
-        }
         if self.perf_btn.top_touch(touch, t) {
             return Ok(true);
         }
-        if self.prev_btn.touch(touch, t) {
-            self.step_prev(t);
-            return Ok(true);
+
+        if self.step == Step::Language {
+            if self.lang_scroll.touch(touch, t) {
+                return Ok(true);
+            }
+            // 只认列表可视区内的点击，避免溢出部分压到底部按钮
+            if self.lang_scroll.contains(touch) {
+                for (i, btn) in self.lang_btns.iter_mut().enumerate() {
+                    if btn.touch(touch, t) {
+                        self.lang_selected = i;
+                        let data = get_data_mut();
+                        data.language = Some(LANG_IDENTS[i].to_string());
+                        data.has_chosen_language = true;
+                        sync_data();
+                        self.mark_dirty(t);
+                        return Ok(true);
+                    }
+                }
+            }
         }
+
         if self.next_btn.touch(touch, t) {
             self.step_next(t);
             return Ok(true);
         }
 
         match self.step {
-            Step::Language => {
-                if self.lang_btn.touch(touch, t) {
-                    return Ok(true);
-                }
-            }
+            Step::Language => {}
             Step::Login => {
-
                 if get_data().me.is_some() {
                     return Ok(false);
                 }
@@ -779,21 +743,39 @@ impl Scene for SetupScene {
                     self.activate(LoginField::Email, t);
                     return Ok(true);
                 }
-                if self.input_name.touch(touch, t) {
-                    self.activate(LoginField::Name, t);
-                    return Ok(true);
-                }
                 if self.input_pwd.touch(touch, t) {
                     self.activate(LoginField::Pwd, t);
                     return Ok(true);
                 }
-                if self.login_btn.touch(touch, t) {
-                    self.submit_login(t);
-                    return Ok(true);
-                }
-                if self.register_btn.touch(touch, t) {
-                    self.submit_register(t);
-                    return Ok(true);
+                if self.in_reg {
+                    if self.input_name.touch(touch, t) {
+                        self.activate(LoginField::Name, t);
+                        return Ok(true);
+                    }
+                    if self.btn_back.touch(touch, t) {
+                        self.finish_editing();
+                        self.in_reg = false;
+                        return Ok(true);
+                    }
+                    if self.btn_reg.touch(touch, t) {
+                        self.submit_register(t);
+                        return Ok(true);
+                    }
+                } else {
+                    if self.btn_skip.touch(touch, t) {
+                        self.finish_editing();
+                        self.step_next(t);
+                        return Ok(true);
+                    }
+                    if self.btn_reg.touch(touch, t) {
+                        self.finish_editing();
+                        self.in_reg = true;
+                        return Ok(true);
+                    }
+                    if self.btn_login.touch(touch, t) {
+                        self.submit_login(t);
+                        return Ok(true);
+                    }
                 }
             }
             Step::Volume => {
@@ -809,7 +791,6 @@ impl Scene for SetupScene {
                 let old = config.volume_bgm;
                 if self.bgm_slider.touch(touch, t, &mut config.volume_bgm).is_some() {
                     if (config.volume_bgm - old).abs() > 0.001 {
-
                         BGM_VOLUME_UPDATED.store(true, Ordering::Relaxed);
                     }
                     self.mark_dirty(t);
@@ -827,10 +808,9 @@ impl Scene for SetupScene {
                 if self.perf_btn.touch(touch, t) {
                     return Ok(true);
                 }
-                if self.reduced_motion_btn.touch(touch, t) {
+                if self.motion_btn.touch(touch, t) {
                     let data = get_data_mut();
                     data.prefer_reduced_motion ^= true;
-
                     PREFER_REDUCED_MOTION.store(data.prefer_reduced_motion, Ordering::Relaxed);
                     self.mark_dirty(t);
                     return Ok(true);
@@ -852,7 +832,7 @@ impl Scene for SetupScene {
         if self.enter_time.is_nan() {
             self.enter_time = t;
         }
-        self.lang_btn.update(t);
+        self.lang_scroll.update(t);
         self.perf_btn.update(t);
         self.update_typing();
         #[cfg(target_os = "windows")]
@@ -862,16 +842,16 @@ impl Scene for SetupScene {
             login.update(t)?;
         }
 
-        if self.active.is_none() && get_data().me.is_some() && !self.t_pwd.is_empty() {
+        // 玩家点了登录/注册且已经成功 → 直接翻到下一页
+        if self.pending_login && get_data().me.is_some() {
+            self.pending_login = false;
             self.t_pwd.clear();
+            self.step_next(t);
+            return Ok(());
         }
 
-        if self.lang_btn.changed() {
-            let data = get_data_mut();
-            data.language = Some(LANG_IDENTS[self.lang_btn.selected()].to_string());
-            data.has_chosen_language = true;
-            sync_data();
-            self.mark_dirty(t);
+        if self.active.is_none() && get_data().me.is_some() && !self.t_pwd.is_empty() {
+            self.t_pwd.clear();
         }
 
         if self.perf_btn.changed() {
@@ -894,50 +874,23 @@ impl Scene for SetupScene {
         #[cfg(target_os = "windows")]
         self.native_visible.clear();
 
-        let f = theme::frame(ui, 0.);
-        let l = Self::layout(&f);
-
-        // 背景：竖向深色渐变 + 左侧一层很淡的强调色光晕，卡片浮在上面
-        let full = ui.screen_rect();
-        let accent = ui.accent();
-        theme::quad(
-            [
-                Vec2::new(full.x, full.y),
-                Vec2::new(full.right(), full.y),
-                Vec2::new(full.x, full.bottom()),
-                Vec2::new(full.right(), full.bottom()),
-            ],
-            [
-                Color::new(0.055, 0.062, 0.082, 1.),
-                Color::new(0.055, 0.062, 0.082, 1.),
-                Color::new(0.020, 0.023, 0.032, 1.),
-                Color::new(0.020, 0.023, 0.032, 1.),
-            ],
-        );
-        theme::quad(
-            [
-                Vec2::new(full.x, full.y),
-                Vec2::new(full.x + full.w * 0.55, full.y),
-                Vec2::new(full.x, full.bottom()),
-                Vec2::new(full.x + full.w * 0.55, full.bottom()),
-            ],
-            [
-                Color { a: 0.10, ..theme::primary(accent) },
-                Color { a: 0.0, ..theme::primary(accent) },
-                Color { a: 0.03, ..theme::primary(accent) },
-                Color { a: 0.0, ..theme::primary(accent) },
-            ],
-        );
+        // 背景：直接复用主页那块底板（左侧主图 + 右侧半圆黑场/TriGrid 穹顶 + 飘动粒子），
+        // 引导页看上去就是「主页之上盖了一层」，不再是另一套配色。
+        self.backdrop
+            .draw(ui, splash_ui::key_art().as_ref(), macroquad::time::get_time() as f32, 1.0);
 
         let alpha = ((t - self.enter_time) / FADE_IN).clamp(0., 1.);
         ui.alpha(alpha, |ui| {
-            Self::render_card(ui, l.card);
-            self.render_head(ui, l.head);
-            self.render_body(ui, t, l.body, f.wide);
-            self.render_nav(ui, t, l.foot);
+            Self::title(ui, &self.step.title());
+            match self.step {
+                Step::Language => self.render_lang(ui, t),
+                Step::Login => self.render_login(ui, t),
+                Step::Volume => self.render_volume(ui, t),
+                Step::General => self.render_general(ui, t),
+                Step::Finish => self.render_finish(ui, t),
+            }
         });
 
-        self.lang_btn.render_top(ui, t, 1.);
         self.perf_btn.render_top(ui, t, 1.);
 
         {
@@ -960,7 +913,6 @@ impl Scene for SetupScene {
 }
 
 mod l10n {
-
     pub(crate) mod login {
         prpr_l10n::tl_file!("login" tll);
 
@@ -995,10 +947,6 @@ mod l10n {
 
     pub(crate) mod settings {
         prpr_l10n::tl_file!("settings" tsl);
-
-        pub(crate) fn lang() -> String {
-            tsl!("item-lang").into_owned()
-        }
 
         pub(crate) fn audio() -> String {
             tsl!("audio").into_owned()
@@ -1051,6 +999,7 @@ mod l10n {
     pub(crate) mod common {
         prpr_l10n::tl_file!("common" tcl);
 
+        #[allow(dead_code)]
         pub(crate) fn confirm() -> String {
             tcl!("confirm").into_owned()
         }
@@ -1067,12 +1016,13 @@ mod l10n {
     pub(crate) mod library {
         prpr_l10n::tl_file!("library" tyl);
 
-        pub(crate) fn prev_page() -> String {
-            tyl!("prev-page").into_owned()
-        }
-
         pub(crate) fn next_page() -> String {
             tyl!("next-page").into_owned()
+        }
+
+        #[allow(dead_code)]
+        pub(crate) fn prev_page() -> String {
+            tyl!("prev-page").into_owned()
         }
     }
 }

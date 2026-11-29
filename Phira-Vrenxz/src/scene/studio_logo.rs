@@ -312,9 +312,10 @@ impl Scene for StudioLogoScene {
         // 白闪：BGM 播放到第 7.5 秒固定卡点触发（点击不提前），白闪 1.2s 后进入 Login；BGM 全程不停
         let elapsed = if self.enter_time.is_nan() { 0. } else { t - self.enter_time };
         // 键盘也能跳过开屏，直接到白闪卡点
+        let auto_start = std::env::var_os("PHIRA_AUTO_START").is_some();
         if self.flash_start.is_none()
             && elapsed < FLASH_AT
-            && (is_key_pressed(KeyCode::Space) || is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::Escape))
+            && (auto_start || is_key_pressed(KeyCode::Space) || is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::Escape))
         {
             self.skip_to_flash(tm);
         }
@@ -325,7 +326,8 @@ impl Scene for StudioLogoScene {
 
         // Login 阶段（白闪结束后）：点击「继续」才请求切换主界面，不自动进 Home
         if !self.switch_pending && elapsed >= LOGIN_START {
-            let any_input = is_mouse_button_pressed(MouseButton::Left)
+            let any_input = std::env::var_os("PHIRA_AUTO_START").is_some()
+                || is_mouse_button_pressed(MouseButton::Left)
                 || is_key_pressed(KeyCode::Space)
                 || is_key_pressed(KeyCode::Enter)
                 || is_key_pressed(KeyCode::Escape);

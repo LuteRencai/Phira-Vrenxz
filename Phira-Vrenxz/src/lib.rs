@@ -595,11 +595,12 @@ async fn the_main() -> Result<()> {
 
         // 与 Phigros 一致：开屏（StudioLogoScene）为唯一启动场景，LoginScene 已删除并合并入开屏，
         // 主界面在开屏播放期间后台加载完成，结束后直接进入；仅首次设置保留前置 SetupScene。
-        let inner: Option<Box<dyn prpr::scene::Scene>> = if !get_data().initial_setup_done {
-            Some(Box::new(SetupScene::new(builtin_font.clone())))
-        } else {
-            None
-        };
+        let inner: Option<Box<dyn prpr::scene::Scene>> =
+            if !get_data().initial_setup_done || std::env::var_os("PHIRA_FORCE_SETUP").is_some() {
+                Some(Box::new(SetupScene::new(builtin_font.clone())))
+            } else {
+                None
+            };
 
 
         let studio = StudioLogoScene::new(inner, builtin_font).await;
@@ -811,6 +812,17 @@ fn build_global_window_conf(render_opts: Option<&render::RenderOptions>) -> Conf
 
     // 只渲染背景截图模式：按环境变量指定画面尺寸，并强制窗口化。
     if let Some((w, h)) = bgshot::window_size() {
+        conf.window_width = w;
+        conf.window_height = h;
+        conf.fullscreen = false;
+    }
+
+    // 调试：PHIRA_WIN_SIZE=1920x1010 指定窗口尺寸，用来复现宽窗口下的版式
+    if let Some((w, h)) = std::env::var("PHIRA_WIN_SIZE")
+        .ok()
+        .and_then(|s| s.split_once(['x', 'X']).map(|(a, b)| (a.trim().to_owned(), b.trim().to_owned())))
+        .and_then(|(a, b)| Some((a.parse::<i32>().ok()?, b.parse::<i32>().ok()?)))
+    {
         conf.window_width = w;
         conf.window_height = h;
         conf.fullscreen = false;
