@@ -88,6 +88,8 @@ pub struct CharacterPage {
 
     btn_role: DRectButton,
     btn_name: DRectButton,
+    btn_artist: DRectButton,
+    btn_designer: DRectButton,
     btn_intro: DRectButton,
     btn_illust: DRectButton,
     btn_pos: DRectButton,
@@ -117,6 +119,8 @@ impl CharacterPage {
             last_art: Rect::new(-1., 1., 0., 0.),
             btn_role: DRectButton::new(),
             btn_name: DRectButton::new(),
+            btn_artist: DRectButton::new(),
+            btn_designer: DRectButton::new(),
             btn_intro: DRectButton::new(),
             btn_illust: DRectButton::new(),
             btn_pos: DRectButton::new(),
@@ -242,6 +246,16 @@ impl Page for CharacterPage {
                     c.intro = text;
                     done = true;
                 }
+            } else if id == "char_artist" {
+                if let Some(c) = self.ch.as_mut() {
+                    c.artist = text;
+                    done = true;
+                }
+            } else if id == "char_designer" {
+                if let Some(c) = self.ch.as_mut() {
+                    c.designer = text;
+                    done = true;
+                }
             } else {
                 return_input(id, text);
             }
@@ -326,6 +340,24 @@ impl Page for CharacterPage {
                         InputBox::new()
                             .title(crate::tr!("角色名字"))
                             .default_text(c.display_name().to_owned()),
+                    );
+                    return Ok(true);
+                }
+                if self.btn_artist.touch(touch, t) {
+                    request_input(
+                        "char_artist",
+                        InputBox::new()
+                            .title(crate::tr!("角色画师"))
+                            .default_text(c.artist().to_owned()),
+                    );
+                    return Ok(true);
+                }
+                if self.btn_designer.touch(touch, t) {
+                    request_input(
+                        "char_designer",
+                        InputBox::new()
+                            .title(crate::tr!("角色设计"))
+                            .default_text(c.designer().to_owned()),
                     );
                     return Ok(true);
                 }
@@ -434,29 +466,69 @@ impl CharacterPage {
         };
 
         ui.text(crate::tr!("编辑角色"))
-            .pos(inner.x, inner.y + FS_TITLE)
+            .pos(inner.x, inner.y + 0.042)
             .anchor(0., 1.)
             .no_baseline()
             .size(FS_TITLE)
             .color(WHITE)
             .draw_using(&prpr::core::BOLD_FONT);
 
-        let top = inner.y + FS_TITLE + 0.055;
-        let row_h = ((inner.bottom() - top) / 5.).clamp(0.08, 0.13);
+        let top = inner.y + 0.062;
+        let avail = inner.bottom() - top;
+        let row_h = ((avail - 0.24) / 6.).clamp(0.075, 0.115);
+        let panel_h = (avail - row_h * 6.).max(0.16);
         let mut y = top;
+
         let role = c.display_name().to_owned();
         row(ui, &mut self.btn_role, t, Rect::new(inner.x, y, inner.w, row_h), crate::tr!("角色"), &role, false);
         y += row_h;
-        let intro_val = if c.display_intro().trim().is_empty() {
-            crate::tr!("未设置").to_owned()
-        } else {
-            let s: String = c.display_intro().chars().take(10).collect();
-            format!("{s}…")
-        };
         row(ui, &mut self.btn_name, t, Rect::new(inner.x, y, inner.w, row_h), crate::tr!("名字"), c.display_name(), false);
         y += row_h;
-        row(ui, &mut self.btn_intro, t, Rect::new(inner.x, y, inner.w, row_h), crate::tr!("简介"), &intro_val, false);
+        row(ui, &mut self.btn_artist, t, Rect::new(inner.x, y, inner.w, row_h), "Artist", c.artist(), false);
         y += row_h;
+        row(ui, &mut self.btn_designer, t, Rect::new(inner.x, y, inner.w, row_h), "Designer", c.designer(), false);
+        y += row_h;
+
+        // 简介：一整块会随卡片高度拉伸的面板，底色是竖向渐变，点一下进多行输入
+        let intro = c.display_intro().to_owned();
+        let pr = Rect::new(inner.x, y, inner.w, panel_h);
+        ui.fill_rect(pr, (semi_black(0.06), (pr.x, pr.y), semi_black(0.42), (pr.x, pr.bottom())));
+        ui.stroke_path(&pr.rounded(0.008), 0.0012, semi_white(0.10));
+        ui.text(crate::tr!("简介"))
+            .pos(pr.x + 0.018, pr.y + 0.032)
+            .anchor(0., 0.)
+            .no_baseline()
+            .size(0.24)
+            .color(semi_white(0.40))
+            .draw();
+        ui.scissor(pr, |ui| {
+            let text_r = Rect::new(pr.x + 0.018, pr.y + 0.05, pr.w - 0.036, pr.h - 0.06);
+            if intro.trim().is_empty() {
+                ui.text(crate::tr!("点这里写简介"))
+                    .pos(text_r.x, text_r.y + 0.02)
+                    .anchor(0., 0.)
+                    .no_baseline()
+                    .size(FS_VALUE)
+                    .max_width(text_r.w)
+                    .color(semi_white(0.30))
+                    .draw();
+            } else {
+                ui.text(&intro)
+                    .pos(text_r.x, text_r.y + 0.02)
+                    .anchor(0., 0.)
+                    .no_baseline()
+                    .size(FS_VALUE)
+                    .max_width(text_r.w)
+                    .multiline()
+                    .color(semi_white(0.85))
+                    .draw();
+            }
+        });
+        self.btn_intro.build(ui, t, pr, |ui, _| {
+            ui.fill_rect(pr, semi_white(0.02));
+        });
+        y += panel_h;
+
         let illust_val = if c.has_custom_illust() {
             crate::tr!("自定义立绘").to_owned()
         } else {
@@ -482,16 +554,16 @@ impl CharacterPage {
 
     fn render_pick(&mut self, ui: &mut Ui, t: f32, card: Rect, inner: Rect) {
         ui.text(crate::tr!("选择角色"))
-            .pos(inner.x, inner.y + FS_TITLE)
+            .pos(inner.x, inner.y + 0.042)
             .anchor(0., 1.)
             .no_baseline()
             .size(FS_TITLE)
             .color(WHITE)
             .draw_using(&prpr::core::BOLD_FONT);
 
-        let top = inner.y + FS_TITLE + 0.055;
+        let top = inner.y + 0.062;
         let n = BUILTINS.len() + 1;
-        let row_h = ((inner.bottom() - top) / n as f32).clamp(0.06, 0.13);
+        let row_h = ((inner.bottom() - top) / n as f32).clamp(0.06, 0.16);
         let thumbs = self.thumbs.clone();
 
         for i in 0..n {

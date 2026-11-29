@@ -292,6 +292,10 @@ fn en_map() -> &'static HashMap<&'static str, &'static str> {
         ("角色简介", "Character description"),
         ("立绘已导入", "Art imported"),
         ("立绘导入失败", "Failed to import art"),
+        ("角色画师", "Character artist"),
+        ("角色设计", "Character designer"),
+        ("点这里写简介", "Tap to write a description"),
+        ("编辑角色", "Edit Character"),
     ]))
 }
 
@@ -1106,6 +1110,10 @@ fn tw_map() -> &'static HashMap<&'static str, &'static str> {
         ("角色简介", "角色簡介"),
         ("立绘已导入", "立繪已匯入"),
         ("立绘导入失败", "立繪匯入失敗"),
+        ("角色画师", "角色畫師"),
+        ("角色设计", "角色設計"),
+        ("点这里写简介", "點這裡寫簡介"),
+        ("编辑角色", "編輯角色"),
     ]))
 }
 

@@ -71,6 +71,11 @@ pub struct Character {
     pub name: String,
     #[serde(default)]
     pub intro: String,
+    /// 画师 / 设计，空 = 用内置角色的
+    #[serde(default)]
+    pub artist: String,
+    #[serde(default)]
+    pub designer: String,
     /// "" / "@" = 用内置立绘；其它 = 相对 `data/` 的路径
     #[serde(default)]
     pub illust: String,
@@ -89,6 +94,8 @@ impl Default for Character {
             id: "shee".to_owned(),
             name: String::new(),
             intro: String::new(),
+            artist: String::new(),
+            designer: String::new(),
             illust: String::new(),
             illu_adjust: default_adjust(),
         }
@@ -103,6 +110,8 @@ impl Character {
             id: b.id.to_owned(),
             name: b.name.to_owned(),
             intro: b.intro.to_owned(),
+            artist: String::new(),
+            designer: String::new(),
             illust: String::new(),
             illu_adjust: default_adjust(),
         })
@@ -128,10 +137,16 @@ impl Character {
     }
 
     pub fn artist(&self) -> &str {
+        if !self.artist.trim().is_empty() {
+            return self.artist.as_str();
+        }
         self.builtin_def().map_or("", |it| it.artist)
     }
 
     pub fn designer(&self) -> &str {
+        if !self.designer.trim().is_empty() {
+            return self.designer.as_str();
+        }
         self.builtin_def().map_or("", |it| it.designer)
     }
 
