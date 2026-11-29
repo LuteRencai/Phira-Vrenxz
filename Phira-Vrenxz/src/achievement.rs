@@ -585,9 +585,14 @@ pub fn notify_unlocks(newly: &[String]) {
             crate::steam::unlock(api);
         }
     }
+    show_unlock_banners(newly);
+}
+
+/// 只负责横幅展示（不写存档、不推 Steam），调试与真实解锁共用
+fn show_unlock_banners(ids: &[String]) {
     // 收集本次解锁的成就定义
     let mut defs: Vec<&'static AchievementDef> = Vec::new();
-    for id in newly {
+    for id in ids {
         if let Some(def) = AchievementManager::definition(id) {
             defs.push(def);
         }
@@ -642,6 +647,21 @@ pub fn recheck_unlocks() {
     }
     drop(mgr);
     notify_unlocks(&newly);
+}
+
+/// 调试：轮换展示成就横幅（不写存档、不推 Steam）。
+/// 每次点按换下一条成就，每第 5 次给一次「多成就合并」横幅，方便核对两条版式。
+pub fn debug_test_banner() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static IDX: AtomicUsize = AtomicUsize::new(0);
+    let i = IDX.fetch_add(1, Ordering::Relaxed);
+    if i % 5 == 4 {
+        let ids: Vec<String> = ALL_ACHIEVEMENTS.iter().take(3).map(|d| d.id.to_string()).collect();
+        show_unlock_banners(&ids);
+    } else {
+        let def = ALL_ACHIEVEMENTS[i % ALL_ACHIEVEMENTS.len()];
+        show_unlock_banners(&[def.id.to_string()]);
+    }
 }
 
 // ========== Steamworks 映射与兼容入口 ==========

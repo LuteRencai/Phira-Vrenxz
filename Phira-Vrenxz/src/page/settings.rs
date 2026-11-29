@@ -3495,6 +3495,7 @@ struct DebugList {
     touch_debug_btn: DRectButton,
     note_debug_btn: DRectButton,
     combo_text_debug_btn: DRectButton,
+    ach_banner_btn: DRectButton,
     crash_btn: DRectButton,
     replay_folder_btn: DRectButton,
     replay_clear_btn: DRectButton,
@@ -3510,6 +3511,7 @@ impl DebugList {
             touch_debug_btn: DRectButton::new(),
             note_debug_btn: DRectButton::new(),
             combo_text_debug_btn: DRectButton::new(),
+            ach_banner_btn: DRectButton::new(),
             crash_btn: DRectButton::new(),
             replay_folder_btn: DRectButton::new(),
             replay_clear_btn: DRectButton::new(),
@@ -3543,6 +3545,10 @@ impl DebugList {
         if self.combo_text_debug_btn.touch(touch, t) {
             config.combo_text_debug ^= true;
             return Ok(Some(true));
+        }
+        if self.ach_banner_btn.touch(touch, t) {
+            crate::achievement::debug_test_banner();
+            return Ok(Some(false));
         }
         if self.crash_btn.touch(touch, t) {
             tracing::info!("CRASH BTN CLICKED: setting crash_requested = true");
@@ -3606,6 +3612,12 @@ impl DebugList {
                 Some(tl!("sx-combo-debug-sub").into()),
                 &mut self.combo_text_debug_btn,
                 config.combo_text_debug,
+            ),
+            row_value(
+                "成就横幅测试",
+                Some("点一次换一条成就；每第 5 次显示「多成就合并」横幅".into()),
+                &mut self.ach_banner_btn,
+                "显示",
             ),
             row_value(
                 tl!("item-crash-btn"),
