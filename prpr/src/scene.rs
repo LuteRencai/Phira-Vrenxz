@@ -179,7 +179,8 @@ fn draw_fps_overlay(ui: &mut Ui) {
 
 pub fn render_achievement_banners(ui: &mut Ui) {
     const LIFETIME: f32 = 3.4;
-    const OUT: f32 = 0.4;
+    const IN: f32 = 0.22;
+    const OUT: f32 = 0.38;
     let now = std::time::Instant::now();
     ACH_BANNERS.with(|it| {
         let mut guard = it.borrow_mut();
@@ -188,45 +189,100 @@ pub fn render_achievement_banners(ui: &mut Ui) {
         let top = ui.top.max(0.05);
         for (k, b) in guard.iter().enumerate() {
             let age = now.duration_since(b.born).as_secs_f32();
-            // alpha：0.25s 淡入，末尾 0.4s 淡出
-            let alpha = ((age / 0.25).min(1.) * ((LIFETIME - age) / OUT).clamp(0., 1.)).max(0.);
+            // alpha：短促淡入 + 末尾淡出
+            let alpha = ((age / IN).min(1.) * ((LIFETIME - age) / OUT).clamp(0., 1.)).max(0.);
             if alpha <= 0. {
                 continue;
             }
-            let w = 0.72f32;
-            let h = 0.15f32;
-            let y_center = -top + 0.2 + 0.17 * (n - 1. - k as f32);
+            // 入场：从上方 0.02 处滑落并轻微放大，营造"弹出"感
+            let t_in = (age / IN).min(1.);
+            let ease = 1. - (1. - t_in).powi(3);
+            let slide = (1. - ease) * 0.022;
+            let w = 0.66f32;
+            let h = 0.165f32;
+            let y_center = -top + 0.17 + 0.205 * (n - 1. - k as f32) - slide;
             let r = Rect::new(-w / 2., y_center - h / 2., w, h);
-            // 卡片底色 + 主题色描边（半透明）
             let a = alpha;
-            draw_rectangle(r.x, r.y, r.w, r.h, Color::new(0.03, 0.04, 0.09, 0.88 * a));
-            let border = b.color;
-            draw_rectangle_lines(r.x, r.y, r.w, r.h, 0.006, Color::new(border.r, border.g, border.b, 0.9 * a));
-            // 图标 / emoji 占位
-            let icon_size = h - 0.06;
+            let accent = Color::new(b.color.r, b.color.g, b.color.b, a);
+
+            // 阴影：一层下偏移的暗圆角，让卡片"浮"起来
+            let shadow = Rect::new(r.x, r.y + 0.009, r.w, r.h).rounded(0.024);
+            ui.fill_path(&shadow, Color::new(0., 0., 0., 0.34 * a));
+
+            // 卡片：自上而下的冷灰渐变（上亮下暗），圆角贴合游戏面板质感
+            let card = r.rounded(0.024);
+            ui.fill_path(
+                &card,
+                (
+                    Color::new(0.105, 0.118, 0.158, 0.96 * a),
+                    (0., 0.),
+                    Color::new(0.032, 0.036, 0.050, 0.98 * a),
+                    (0., r.h),
+                ),
+            );
+            // 稀有度色只做"顶部薄光"，不铺满，避免廉价感
+            let glow = Rect::new(r.x, r.y, r.w, r.h * 0.34).rounded(0.024);
+            ui.fill_path(
+                &glow,
+                (
+                    Color::new(b.color.r, b.color.g, b.color.b, 0.22 * a),
+                    (0., 0.),
+                    Color::new(b.color.r, b.color.g, b.color.b, 0.0),
+                    (0., r.h * 0.34),
+                ),
+            );
+            // 极细描边
+            ui.stroke_path(&card, 0.0011, semi_white(0.10 * a));
+
+            // 左侧稀有度竖条（圆角，贴内边距）
+            let bar = Rect::new(r.x + 0.012, r.y + 0.016, 0.005, r.h - 0.032).rounded(0.0025);
+            ui.fill_path(&bar, accent);
+
+            // 图标：圆角方块底 + 图标本体（未加载图标时用 emoji 占位）
+            let chip = 0.105f32;
+            let chip_r = Rect::new(r.x + 0.026, r.y + (h - chip) / 2., chip, chip);
+            ui.fill_path(
+                &chip_r.rounded(0.02),
+                Color::new(b.color.r * 0.55, b.color.g * 0.55, b.color.b * 0.55, 0.36 * a),
+            );
+            ui.stroke_path(&chip_r.rounded(0.02), 0.0012, Color::new(b.color.r, b.color.g, b.color.b, 0.5 * a));
             if let Some(tex) = &b.icon {
-                draw_image(**tex, Rect::new(r.x + 0.03, r.y + (h - icon_size) / 2., icon_size, icon_size), ScaleType::Fit);
+                let pad = 0.016;
+                let ir = chip_r.feather(-pad);
+                draw_image(**tex, ir, ScaleType::Fit);
             } else {
                 ui.text(&b.emoji)
-                    .pos(r.x + 0.03 + icon_size / 2., r.y + h / 2.)
+                    .pos(chip_r.center().x, chip_r.center().y)
                     .anchor(0.5, 0.5)
-                    .size(0.5)
+                    .size(0.34)
                     .color(Color::new(1., 1., 1., a))
                     .draw();
             }
-            let tx = r.x + 0.03 + icon_size + 0.03;
+
+            // 文本块：成就名 + 描述（两行，纵向居中）
+            let tx = chip_r.right() + 0.026;
+            let text_w = r.right() - tx - 0.028;
             ui.text(&b.title)
-                .pos(tx, r.y + 0.04)
+                .pos(tx, r.y + h * 0.38)
                 .anchor(0., 0.5)
-                .size(0.4)
+                .size(0.36)
+                .max_width(text_w)
                 .color(Color::new(1., 1., 1., a))
                 .draw();
             ui.text(&b.desc)
-                .pos(tx, r.y + h - 0.045)
+                .pos(tx, r.y + h * 0.74)
                 .anchor(0., 0.5)
-                .size(0.22)
-                .color(Color::new(0.72, 0.75, 0.82, a))
+                .size(0.20)
+                .max_width(text_w)
+                .color(Color::new(0.74, 0.78, 0.86, 0.88 * a))
                 .draw();
+
+            // 底部剩余时间进度线（稀有度色，随停留缩短）
+            let remain = ((LIFETIME - age) / LIFETIME).clamp(0., 1.);
+            let line_w = (r.w - 0.05) * remain;
+            if line_w > 0.002 {
+                draw_rectangle(r.x + 0.025, r.bottom() - 0.010, line_w, 0.0028, Color::new(b.color.r, b.color.g, b.color.b, 0.75 * a));
+            }
         }
     });
 }
