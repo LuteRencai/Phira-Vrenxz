@@ -6,6 +6,8 @@ pub mod ext;
 pub mod fs;
 pub mod gamepad;
 pub mod hud;
+#[cfg(target_os = "ios")]
+pub mod ios_input;
 pub mod info;
 pub mod judge;
 pub mod parallel;

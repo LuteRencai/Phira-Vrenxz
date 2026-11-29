@@ -1144,25 +1144,29 @@ pub fn request_input(id: impl Into<String>, mut config: InputBox) {
     }
     #[cfg(target_os = "ios")]
     {
+        // 不再用 inputbox 的 IOS 后端：它按 connectedScenes→keyWindow 找控制器，
+        // miniquad 自建的 window 常常不挂在 scene 上 → 找不到 / 弹在不可见 window 里，
+        // 表现就是「点了没弹窗」。这里用自己的实现，找不到就直接退回游戏内输入框。
+        let req = crate::ios_input::Request {
+            title: config.title.as_deref().unwrap_or_default().to_string(),
+            prompt: config.prompt.as_deref().map(|it| it.to_string()),
+            text: config.default.to_string(),
+            secure: matches!(config.mode, inputbox::InputMode::Password),
+            ok: config.ok_label.as_deref().unwrap_or_default().to_string(),
+            cancel: config.cancel_label.as_deref().unwrap_or_default().to_string(),
+        };
         let id2 = id.clone();
-        let id3 = id.clone();
-        let res = config.show_async(move |res| match res {
-            Ok(Some(text)) => return_input(id2, text),
-            Ok(None) => {
-                *INPUT_CANCELLED.lock().unwrap() = Some(id2);
-            }
-            Err(err) => {
-                warn!("ios input dialog error: {err:?}");
+        let res = crate::ios_input::show(req, move |text| match text {
+            Some(text) => return_input(id2, text),
+            None => {
                 *INPUT_CANCELLED.lock().unwrap() = Some(id2);
             }
         });
         if res.is_ok() {
             return;
         }
-        // 原生弹窗压根没起来（拿不到可用 window / rootViewController，或不在主线程）：
-        // 退回游戏内输入框，至少让玩家看得见一个输入窗口，不再出现点了没反应。
         warn!("ios native input unavailable: {:?}, falling back to in-game dialog", res.err());
-        INPUT_DIALOG.with(|it| *it.borrow_mut() = Some(InputDialog::new(id3, config)));
+        INPUT_DIALOG.with(|it| *it.borrow_mut() = Some(InputDialog::new(id, config)));
         if dialog_input_hooks().is_none() {
             set_ime_enabled(true);
         }
