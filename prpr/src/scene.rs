@@ -198,8 +198,8 @@ pub fn render_achievement_banners(ui: &mut Ui) {
             let t_in = (age / IN).min(1.);
             let ease = 1. - (1. - t_in).powi(3);
             let slide = (1. - ease) * 0.022;
-            let w = 0.66f32;
-            let h = 0.165f32;
+            let w = 0.60f32;
+            let h = 0.16f32;
             let y_center = -top + 0.17 + 0.205 * (n - 1. - k as f32) - slide;
             let r = Rect::new(-w / 2., y_center - h / 2., w, h);
             let a = alpha;
@@ -209,30 +209,19 @@ pub fn render_achievement_banners(ui: &mut Ui) {
             let shadow = Rect::new(r.x, r.y + 0.009, r.w, r.h).rounded(0.024);
             ui.fill_path(&shadow, Color::new(0., 0., 0., 0.34 * a));
 
-            // 卡片：自上而下的冷灰渐变（上亮下暗），圆角贴合游戏面板质感
+            // 卡片：实心冷灰渐变（上略亮下更暗），避免背景透出来把文字糊掉
             let card = r.rounded(0.024);
             ui.fill_path(
                 &card,
                 (
-                    Color::new(0.105, 0.118, 0.158, 0.96 * a),
+                    Color::new(0.082, 0.094, 0.125, a),
                     (0., 0.),
-                    Color::new(0.032, 0.036, 0.050, 0.98 * a),
+                    Color::new(0.022, 0.026, 0.038, a),
                     (0., r.h),
                 ),
             );
-            // 稀有度色只做"顶部薄光"，不铺满，避免廉价感
-            let glow = Rect::new(r.x, r.y, r.w, r.h * 0.34).rounded(0.024);
-            ui.fill_path(
-                &glow,
-                (
-                    Color::new(b.color.r, b.color.g, b.color.b, 0.22 * a),
-                    (0., 0.),
-                    Color::new(b.color.r, b.color.g, b.color.b, 0.0),
-                    (0., r.h * 0.34),
-                ),
-            );
             // 极细描边
-            ui.stroke_path(&card, 0.0011, semi_white(0.10 * a));
+            ui.stroke_path(&card, 0.0011, semi_white(0.14 * a));
 
             // 左侧稀有度竖条（圆角，贴内边距）
             let bar = Rect::new(r.x + 0.012, r.y + 0.016, 0.005, r.h - 0.032).rounded(0.0025);
