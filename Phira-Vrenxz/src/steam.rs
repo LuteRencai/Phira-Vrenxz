@@ -26,17 +26,10 @@ mod platform {
 
     /// 统计项名（需要在 Steamworks 后台“统计与成就”里按同名创建）
     pub const STAT_PLAYS: &str = "stat_plays_total";
-    pub const STAT_FULL_COMBOS: &str = "stat_full_combos";
-    pub const STAT_ALL_PERFECT: &str = "stat_all_perfect";
     pub const STAT_BEST_SCORE: &str = "stat_best_score";
     pub const STAT_BEST_ACCURACY: &str = "stat_best_accuracy";
 
-    /// 成就 API 名（同样需要在后台按同名创建）
-    pub const ACH_FIRST_CLEAR: &str = "ACH_FIRST_CLEAR";
-    pub const ACH_FULL_COMBO: &str = "ACH_FULL_COMBO";
-    pub const ACH_ALL_PERFECT: &str = "ACH_ALL_PERFECT";
-    pub const ACH_TEN_PLAYS: &str = "ACH_TEN_PLAYS";
-    pub const ACH_HUNDRED_PLAYS: &str = "ACH_HUNDRED_PLAYS";
+    /// 成就 API 名见 `crate::achievement::ALL_ACHIEVEMENTS` 的 `steam` 字段（共 20 条）
 
     static CLIENT: OnceCell<Client> = OnceCell::new();
     static TRIED: AtomicBool = AtomicBool::new(false);
@@ -155,16 +148,8 @@ mod platform {
         }
     }
 
-    fn add_stat_i32(name: &str, delta: i32) -> i32 {
-        let Some(client) = CLIENT.get() else { return 0 };
-        let stats = client.user_stats();
-        let now = stats.get_stat_i32(name).unwrap_or(0) + delta;
-        let _ = stats.set_stat_i32(name, now);
-        now
-    }
-
-    /// 一局结束（含失败/退出）时上报：局数、最好成绩、全连/全完美成就
-    pub fn on_song_result(score: u32, accuracy: f32, full_combo: bool, chart: &str) {
+    /// 一局结束：只更新 Steam 统计（成就由 crate::achievement 那套成绩系统负责解锁）
+    pub fn on_song_result(score: u32, accuracy: f32, _full_combo: bool, chart: &str) {
         let Some(client) = CLIENT.get() else { return };
         let stats = client.user_stats();
 
@@ -179,30 +164,11 @@ mod platform {
             let _ = stats.set_stat_f32(STAT_BEST_ACCURACY, accuracy);
         }
 
-        let mut unlock_list: Vec<&str> = vec![ACH_FIRST_CLEAR];
-        if full_combo {
-            add_stat_i32(STAT_FULL_COMBOS, 1);
-            unlock_list.push(ACH_FULL_COMBO);
-        }
-        if accuracy >= 0.9999 {
-            add_stat_i32(STAT_ALL_PERFECT, 1);
-            unlock_list.push(ACH_ALL_PERFECT);
-        }
-        if plays >= 10 {
-            unlock_list.push(ACH_TEN_PLAYS);
-        }
-        if plays >= 100 {
-            unlock_list.push(ACH_HUNDRED_PLAYS);
-        }
-
-        for name in unlock_list {
-            let _ = stats.achievement(name).set();
-        }
         if let Err(err) = stats.store_stats() {
             debug!(?err, "提交 Steam 统计失败");
         }
         clear_playing();
-        info!(chart, score, accuracy, full_combo, "Steam 上报完成");
+        info!(chart, score, accuracy, "Steam 统计上报完成");
     }
 
     pub fn shutdown() {

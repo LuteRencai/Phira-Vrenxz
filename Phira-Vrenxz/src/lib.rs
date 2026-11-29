@@ -5,6 +5,7 @@ prpr_l10n::tl_file!("common" ttl crate::);
 mod inner;
 
 mod anim;
+mod achievement;
 mod bgshot;
 mod tips;
 mod censor;
@@ -398,6 +399,8 @@ async fn the_main() -> Result<()> {
     };
 
     init_assets();
+    // 老玩家的成就进度在 data/achievements.json 里，启动时直接判一次并把已解锁的同步给 Steam
+    achievement::reconcile_steam();
     #[cfg(target_os = "android")]
     {
         // 兜底：Android 首次启动若 assets 复制不完整，直接写入内置背景，避免初始化失败。

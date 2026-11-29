@@ -463,12 +463,24 @@ impl Data {
         let path = Self::collection_info_path(uuid)?;
         std::fs::write(path, serde_json::to_string(&info)?)?;
         self.collection_cache.insert(*uuid, Arc::new(info));
+        crate::achievement::set_favorites_count(self.favorite_count());
         Ok(())
+    }
+    /// 所有收藏夹里去重后的谱面数（成就系统用）
+    pub fn favorite_count(&self) -> u64 {
+        let mut seen = std::collections::HashSet::new();
+        for col in self.collections() {
+            for chart in col.charts.iter() {
+                seen.insert(chart.path.clone());
+            }
+        }
+        seen.len() as u64
     }
     pub fn push_collection(&mut self, info: LocalCollection) -> Result<Uuid> {
         let uuid = Uuid::new_v4();
         self.set_collection_info(&uuid, info)?;
         self.collection_uuids.push(uuid);
+        crate::achievement::set_favorites_count(self.favorite_count());
         Ok(uuid)
     }
     pub fn remove_collection(&mut self, index: usize) -> Result<Uuid> {
@@ -476,6 +488,7 @@ impl Data {
         let path = Self::collection_info_path(&uuid)?;
         std::fs::remove_file(path)?;
         self.collection_cache.remove(&uuid);
+        crate::achievement::set_favorites_count(self.favorite_count());
         Ok(uuid)
     }
     pub fn move_collection(&mut self, from: usize, to: usize) {

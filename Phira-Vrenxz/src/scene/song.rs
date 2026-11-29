@@ -2833,12 +2833,21 @@ impl Scene for SongScene {
                 self.load_ldb();
 
                 let authority = self.entity.as_ref().map(|e| (e.difficulty, e.level.clone()));
-                // Steam：统计局数 / 最好成绩 / 全连·全完美成就（移动端与未开 steam feature 时空操作）
+                // Steam：统计局数 / 最好成绩 / 富状态
                 crate::steam::on_song_result(
                     ach_score as u32,
                     ach_accuracy,
                     ach_full_combo,
                     &self.info.name,
+                );
+                // 成就：沿用 1.3.1~1.3.15fix 那套成绩系统，解锁后推 Steam
+                crate::achievement::record_play(
+                    ach_score,
+                    &self.info.level,
+                    self.info.difficulty,
+                    ach_accuracy,
+                    ach_full_combo,
+                    authority,
                 );
 //                 if let Err(err) = crate::achievement::record_play(
 //                     ach_score,
