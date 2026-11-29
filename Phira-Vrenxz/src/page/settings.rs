@@ -191,7 +191,7 @@ pub struct SettingsPage {
     /// 内嵌的登录面板（「登录其他账号」用）
     login: Option<crate::login::Login>,
     login_open: bool,
-    link_buttons: [DRectButton; 4],
+    link_buttons: [DRectButton; 2],
     /// 切页动画起点（NEG_INFINITY = 未在动画中）
     tab_anim_start: f32,
     /// 切页方向：+1 向右滑入、-1 向左滑入
@@ -1193,7 +1193,7 @@ fn render_account(ui: &mut Ui, r: Rect, t: f32, icon: &SafeTexture, logout: &mut
     arrow_shape(ui, cr);
 }
 /// 关于页
-fn render_about_page(ui: &mut Ui, t: f32, r: Rect, links: &mut [DRectButton; 4], scroll: &mut Scroll, content_h: &mut f32) {
+fn render_about_page(ui: &mut Ui, t: f32, r: Rect, links: &mut [DRectButton; 2], scroll: &mut Scroll, content_h: &mut f32) {
     let head_h = 0.30;
     crate::splash_ui::draw_logo(ui, r.x + r.w * 0.20, r.y + 0.10, 0.80, 1.0);
     ui.fill_rect(Rect::new(r.x + r.w * 0.40, r.y + 0.03, 0.0012, 0.115), semi_white(0.25));
@@ -1209,8 +1209,8 @@ fn render_about_page(ui: &mut Ui, t: f32, r: Rect, links: &mut [DRectButton; 4],
         .size(0.30)
         .color(semi_white(0.55))
         .draw();
-    let items = [tl!("sx-audio-troubleshooting"), tl!("sx-watch-tutorial"), tl!("sx-open-source-licenses"), tl!("sx-privacy-policy")];
-    let mut rows: Vec<Row> = Vec::with_capacity(4);
+    let items = [tl!("sx-watch-tutorial"), tl!("sx-open-source-licenses")];
+    let mut rows: Vec<Row> = Vec::with_capacity(2);
     let mut it = links.iter_mut();
     for name in items {
         if let Some(btn) = it.next() {
@@ -1251,12 +1251,7 @@ impl SettingsPage {
             switch_task: None,
             login: None,
             login_open: false,
-            link_buttons: [
-                DRectButton::new(),
-                DRectButton::new(),
-                DRectButton::new(),
-                DRectButton::new(),
-            ],
+            link_buttons: [DRectButton::new(), DRectButton::new()],
             tab_anim_start: f32::NEG_INFINITY,
             tab_anim_dir: 1.,
             icon,
@@ -1574,20 +1569,14 @@ impl Page for SettingsPage {
                 return Ok(false);
             }
             SettingListType::About => {
-                for i in 0..4 {
+                for i in 0..2 {
                     if self.link_buttons[i].touch(touch, t) {
                         match i {
                             0 => {
-                                show_message(tl!("sx-audio-tip")).ok();
-                            }
-                            1 => {
                                 self.list_general.start_tutorial();
                             }
-                            2 => {
-                                let _ = open_url("https://github.com/LuteRenxaer/PhirLie");
-                            }
                             _ => {
-                                show_message(tl!("sx-privacy-note")).ok();
+                                let _ = open_url("https://github.com/LuteRenxaer/PhirLie");
                             }
                         }
                         return Ok(true);
