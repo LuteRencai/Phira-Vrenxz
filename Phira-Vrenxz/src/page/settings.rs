@@ -884,10 +884,9 @@ fn tab_bar(ui: &mut Ui, active: SettingListType) {
     );
     let slot = (TAB_X1 - TAB_X0) / SETTING_TABS.len() as f32;
     let cy = (y0 + y1) * 0.5;
-    // 选中块在长条里上下留一点内边距：不再满高，斜角也就不会戳出长条边缘
-    let inset = ((y1 - y0) * 0.12).min(0.012);
-    let (ay0, ay1) = (y0 + inset, y1 - inset);
-    let sk_in = sk * ((ay1 - ay0) / (y1 - y0));
+    // 选中块与长条同高同斜：白块就是长条里的一段，不再留内边距，
+    // 否则四周露出黑边，看起来像一个悬空的白框
+    let sk_in = sk;
     for (i, (tab, name)) in SETTING_TABS.iter().enumerate() {
         let cx = TAB_X0 + slot * (i as f32 + 0.5);
         let half = slot * 0.46;
@@ -895,10 +894,10 @@ fn tab_bar(ui: &mut Ui, active: SettingListType) {
             fill_quad(
                 ui,
                 [
-                    (fx(cx - half) + sk_in, ay0),
-                    (fx(cx + half) + sk_in, ay0),
-                    (fx(cx + half), ay1),
-                    (fx(cx - half), ay1),
+                    (fx(cx - half) + sk_in, y0),
+                    (fx(cx + half) + sk_in, y0),
+                    (fx(cx + half), y1),
+                    (fx(cx - half), y1),
                 ],
                 WHITE,
             );
