@@ -1,140 +1,178 @@
-//! 成就系统（移植自 1.3.1 ~ 1.3.15fix 那套成绩系统）
+//! 成就系统
 //!
-//! 逻辑、阈值、反作弊难度校验、`data/achievements.json` 的 JSON 结构全部沿用老版本，
-//! 所以老玩家的进度文件直接读完就生效，不需要迁移。
-//! 差别只有输出侧：老版本解锁后弹游戏内横幅，这里在弹横幅的同时把对应成就推给 Steam。
+//! 提供成就定义、进度追踪、解锁检测和持久化功能。
+//! 成就进度保存在 data/achievements.json 中。
+//!
+//! 游戏内的接入点：
+//! - 游玩结算：`scene::song::SongScene::on_result` 中调用 [`record_play`]
+//! - 收藏变化：`Data::set_collection_info` / `remove_collection` 中调用 [`sync_favorites`]
+//! - 解锁反馈：新解锁的成就会通过 [`notify_unlocks`] 弹出消息并播放音效
 
-use anyhow::Result;
+prpr_l10n::tl_file!("achievement");
+
+use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::{Mutex, OnceLock};
-use tracing::{debug, info};
+use std::sync::{Arc, Mutex};
 
-// ========== 分类 / 稀有度 ==========
+// ========== 成就分类 ==========
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Category {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AchievementCategory {
+    /// 游玩次数
     Play,
+    /// 分数达成
     Score,
+    /// 难度挑战
     Difficulty,
+    /// 收藏收集
     Collection,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Rarity {
+impl AchievementCategory {
+    pub fn label_key(&self) -> &'static str {
+        match self {
+            AchievementCategory::Play => "category-play",
+            AchievementCategory::Score => "category-score",
+            AchievementCategory::Difficulty => "category-difficulty",
+            AchievementCategory::Collection => "category-collection",
+        }
+    }
+
+    pub fn all() -> [AchievementCategory; 4] {
+        [
+            AchievementCategory::Play,
+            AchievementCategory::Score,
+            AchievementCategory::Difficulty,
+            AchievementCategory::Collection,
+        ]
+    }
+}
+
+// ========== 成就稀有度 ==========
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AchievementRarity {
+    /// 普通
     Common,
+    /// 稀有
     Rare,
+    /// 史诗
     Epic,
+    /// 传说
     Legendary,
 }
 
-impl Rarity {
-    fn color(self) -> (f32, f32, f32) {
+impl AchievementRarity {
+    pub fn label_key(&self) -> &'static str {
         match self {
-            Rarity::Common => (0.6, 0.6, 0.6),
-            Rarity::Rare => (0.2, 0.5, 0.9),
-            Rarity::Epic => (0.6, 0.3, 0.8),
-            Rarity::Legendary => (1.0, 0.75, 0.2),
+            AchievementRarity::Common => "rarity-common",
+            AchievementRarity::Rare => "rarity-rare",
+            AchievementRarity::Epic => "rarity-epic",
+            AchievementRarity::Legendary => "rarity-legendary",
+        }
+    }
+
+    /// 稀有度对应的主题色 (r, g, b)
+    pub fn color(&self) -> (f32, f32, f32) {
+        match self {
+            AchievementRarity::Common => (0.6, 0.6, 0.6),
+            AchievementRarity::Rare => (0.2, 0.5, 0.9),
+            AchievementRarity::Epic => (0.6, 0.3, 0.8),
+            AchievementRarity::Legendary => (1.0, 0.75, 0.2),
+        }
+    }
+
+    /// 稀有度权重（用于排序和音效选择）
+    pub fn rank(&self) -> u8 {
+        match self {
+            AchievementRarity::Common => 0,
+            AchievementRarity::Rare => 1,
+            AchievementRarity::Epic => 2,
+            AchievementRarity::Legendary => 3,
         }
     }
 }
 
 // ========== 成就定义 ==========
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AchievementDef {
+    /// 唯一标识
     pub id: &'static str,
-    /// Steamworks 后台里的成就 API 名
-    pub steam: &'static str,
-    /// 1-20，对应 assets/achievements_icon/{order}.png
+    /// 显示顺序（1-20，对应 achievements_icon/{order}.png）
     pub order: u8,
-    pub name_zh: &'static str,
-    pub name_en: &'static str,
-    pub desc_zh: &'static str,
-    pub desc_en: &'static str,
-    pub category: Category,
-    pub rarity: Rarity,
+    /// 显示名称
+    pub name: &'static str,
+    /// 描述
+    pub description: &'static str,
+    /// 分类
+    pub category: AchievementCategory,
+    /// 稀有度
+    pub rarity: AchievementRarity,
+    /// 目标值（进度达到此值即解锁）
     pub target: u64,
+    /// 图标 emoji 或符号（自定义图标加载失败时的回退）
+    pub icon: &'static str,
 }
 
-macro_rules! def {
-    ($id:literal, $steam:literal, $order:literal, $name_zh:literal, $name_en:literal, $desc_zh:literal, $desc_en:literal, $cat:ident, $rar:ident, $target:literal) => {
-        &AchievementDef {
-            id: $id,
-            steam: $steam,
-            order: $order,
-            name_zh: $name_zh,
-            name_en: $name_en,
-            desc_zh: $desc_zh,
-            desc_en: $desc_en,
-            category: Category::$cat,
-            rarity: Rarity::$rar,
-            target: $target,
-        }
-    };
-}
+// ========== 成就进度 ==========
 
-pub const ALL_ACHIEVEMENTS: &[&AchievementDef] = &[
-    // 游玩类
-    def!("first_play", "ACH_FIRST_PLAY", 16, "开门红", "Good Start", "完成第一首谱面", "Complete your first chart", Play, Common, 1),
-    def!("play_10", "ACH_PLAY_10", 17, "渐入佳境", "Getting Better", "累计完成10首谱面", "Complete 10 charts total", Play, Common, 10),
-    def!("play_50", "ACH_PLAY_50", 9, "乐此不疲", "Can't Stop Playing", "累计完成50首谱面", "Complete 50 charts total", Play, Rare, 50),
-    def!("play_100", "ACH_PLAY_100", 4, "百曲斩", "Chart Slayer", "累计完成100首谱面", "Complete 100 charts total", Play, Epic, 100),
-    // 分数类
-    def!("score_a", "ACH_SCORE_A", 18, "小试牛刀", "First Steps", "任意谱面达到A级（800000分）", "Reach Rank A (800000 points) on any chart", Score, Common, 1),
-    def!("score_s", "ACH_SCORE_S", 10, "技惊四座", "Impressive", "任意谱面达到S级（960000分）", "Reach Rank S (960000 points) on any chart", Score, Rare, 1),
-    def!("score_phi", "ACH_SCORE_PHI", 1, "φ之境界", "Realm of φ", "任意谱面达到满分（1000000分）", "Reach full score (1000000 points) on any chart", Score, Legendary, 1),
-    def!("acc_99", "ACH_ACC_99", 11, "百发百中", "Perfect Aim", "任意谱面准确率达到99%", "Reach 99% accuracy on any chart", Score, Rare, 1),
-    def!("fc_1", "ACH_FC_1", 12, "一气呵成", "Flawless", "首次达成全连", "Achieve your first Full Combo", Score, Rare, 1),
-    def!("fc_10", "ACH_FC_10", 5, "行云流水", "Smooth Flow", "累计10次全连", "Achieve 10 Full Combos total", Score, Epic, 10),
-    // 难度类
-    def!("clear_hd", "ACH_CLEAR_HD", 19, "初出茅庐", "Beginner's Luck", "完成一首HD难度谱面", "Clear an HD difficulty chart", Difficulty, Common, 1),
-    def!("clear_in", "ACH_CLEAR_IN", 13, "如鱼得水", "In the Zone", "完成一首IN难度谱面", "Clear an IN difficulty chart", Difficulty, Rare, 1),
-    def!("clear_at", "ACH_CLEAR_AT", 6, "登峰造极", "Peak Performer", "完成一首AT难度谱面", "Clear an AT difficulty chart", Difficulty, Epic, 1),
-    def!("clear_hd_10", "ACH_CLEAR_HD_10", 14, "水滴石穿", "Persistence Pays", "完成10首HD难度谱面", "Clear 10 HD difficulty charts", Difficulty, Rare, 10),
-    def!("clear_in_10", "ACH_CLEAR_IN_10", 7, "久经沙场", "Battle-Tested", "完成10首IN难度谱面", "Clear 10 IN difficulty charts", Difficulty, Epic, 10),
-    def!("clear_in_25", "ACH_CLEAR_IN_25", 8, "身经百战", "Veteran", "完成25首IN难度谱面", "Clear 25 IN difficulty charts", Difficulty, Epic, 25),
-    def!("clear_at_5", "ACH_CLEAR_AT_5", 2, "夜不能寐", "Sleepless Nights", "完成5首AT难度谱面", "Clear 5 AT difficulty charts", Difficulty, Legendary, 5),
-    // 收藏类
-    def!("fav_1", "ACH_FAV_1", 20, "心有所属", "First Favorite", "收藏第一首谱面", "Favorite your first chart", Collection, Common, 1),
-    def!("fav_10", "ACH_FAV_10", 15, "满载而归", "Collector", "收藏10首谱面", "Favorite 10 charts", Collection, Rare, 10),
-    def!("fav_50", "ACH_FAV_50", 3, "富可敌国", "Curator", "收藏50首谱面", "Favorite 50 charts", Collection, Legendary, 50),
-];
-
-pub fn definition(id: &str) -> Option<&'static AchievementDef> {
-    ALL_ACHIEVEMENTS.iter().find(|a| a.id == id).copied()
-}
-
-// ========== 进度 & 统计 ==========
-
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub struct Progress {
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AchievementProgress {
+    /// 当前进度值
     pub current: u64,
+    /// 是否已解锁
     pub unlocked: bool,
+    /// 解锁时间戳（秒）
     pub unlocked_at: Option<i64>,
 }
 
+impl Default for AchievementProgress {
+    fn default() -> Self {
+        Self {
+            current: 0,
+            unlocked: false,
+            unlocked_at: None,
+        }
+    }
+}
+
+// ========== 统计数据 ==========
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
-pub struct Stats {
+pub struct AchievementStats {
+    /// 累计完成谱面数
     pub total_plays: u64,
+    /// 达到过的最高分数
     pub best_score: u64,
+    /// 达到过的最高准确率（0.0 ~ 1.0）
     pub best_accuracy: f32,
+    /// 累计全连次数
     pub full_combos: u64,
+    /// 完成的HD难度谱面数
     pub hd_clears: u64,
+    /// 完成的IN难度谱面数
     pub in_clears: u64,
+    /// 完成的AT难度谱面数
     pub at_clears: u64,
+    /// 收藏谱面数
     pub favorites: u64,
 }
 
+// ========== 持久化数据 ==========
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(default)]
 struct AchievementData {
-    stats: Stats,
-    progress: HashMap<String, Progress>,
+    stats: AchievementStats,
+    progress: HashMap<String, AchievementProgress>,
 }
 
-// ========== 难度分类（沿用老版本的反作弊区间校验） ==========
+// ========== 难度分类（含反作弊校验） ==========
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DifficultyClass {
@@ -144,15 +182,44 @@ enum DifficultyClass {
 }
 
 impl DifficultyClass {
-    /// EZ 1-7 / HD 3-12 / IN 6-15 / AT 13-16.9；
-    /// 标签与数值必须落在同一区间，否则视为篡改不计数。
+    /// 从谱面的等级字符串（如 "AT Lv.17"、"IN Lv.15"）与数值难度中推断难度分类。
+    ///
+    /// 反作弊校验：难度可以被玩家篡改（如把低难度谱面的 info.yml 数值改成 16.9、
+    /// 或把标签改成 "AT"），因此要求**标签与数值一致**：
+    /// - 标准标签（EZ/HD/IN/AT）的数值必须落在该标签的合法区间内，否则视为被篡改，不计数；
+    /// - 无标准标签时按数值分档，超出合法区间的数值（如 91、114514）不计数。
+    ///
+    /// 合法区间：EZ 1-7、HD 3-12、IN 6-15、AT 13-16.9。
     fn classify(level: &str, difficulty: f32) -> Option<DifficultyClass> {
         let prefix = level.split_whitespace().next().unwrap_or("").to_ascii_uppercase();
         match prefix.as_str() {
-            "EZ" | "EASY" => None,
-            "HD" | "HARD" => (3. ..=12.).contains(&difficulty).then_some(DifficultyClass::Hd),
-            "IN" => (6. ..=15.).contains(&difficulty).then_some(DifficultyClass::In),
-            "AT" => (13. ..=16.9).contains(&difficulty).then_some(DifficultyClass::At),
+            // 标准标签：校验数值是否落在该标签的合法区间
+            "EZ" | "EASY" => {
+                // EZ 难度不参与成就统计；若数值异常同样不计数
+                None
+            }
+            "HD" | "HARD" => {
+                if (3. ..=12.).contains(&difficulty) {
+                    Some(DifficultyClass::Hd)
+                } else {
+                    None
+                }
+            }
+            "IN" => {
+                if (6. ..=15.).contains(&difficulty) {
+                    Some(DifficultyClass::In)
+                } else {
+                    None
+                }
+            }
+            "AT" => {
+                if (13. ..=16.9).contains(&difficulty) {
+                    Some(DifficultyClass::At)
+                } else {
+                    None
+                }
+            }
+            // 无标准标签：按数值分档
             _ => {
                 if (1. ..=7.).contains(&difficulty) {
                     None
@@ -170,48 +237,162 @@ impl DifficultyClass {
     }
 }
 
-// ========== 管理器 ==========
+// ========== 成就管理器 ==========
 
-struct Manager {
-    path: PathBuf,
+pub struct AchievementManager {
+    data_path: PathBuf,
     data: AchievementData,
 }
 
-impl Manager {
-    fn load(path: PathBuf) -> Self {
-        let data = std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default();
-        Self { path, data }
+impl AchievementManager {
+    /// 创建成就管理器，从指定数据目录加载/保存进度
+    pub fn new(data_dir: &std::path::Path) -> Result<Self> {
+        let data_path = data_dir.join("achievements.json");
+        let data = if data_path.exists() {
+            let content = std::fs::read_to_string(&data_path)
+                .context(tl!("achievement-read-fail"))?;
+            serde_json::from_str(&content).unwrap_or_default()
+        } else {
+            AchievementData::default()
+        };
+        let mut mgr = Self { data_path, data };
+        // 加载后立即按当前统计数据判定一次，
+        // 避免"条件已满足但未解锁"的成就（如版本更新新增的成就）一直保持锁定
+        let newly = mgr.check_all_unlocks();
+        if !newly.is_empty() {
+            let _ = mgr.save();
+        }
+        Ok(mgr)
     }
 
-    fn save(&self) {
-        if let Some(dir) = self.path.parent() {
-            let _ = std::fs::create_dir_all(dir);
+    /// 保存进度到磁盘
+    pub fn save(&self) -> Result<()> {
+        let content = serde_json::to_string_pretty(&self.data)?;
+        std::fs::write(&self.data_path, content)?;
+        Ok(())
+    }
+
+    /// 获取所有成就定义
+    pub fn definitions() -> Vec<&'static AchievementDef> {
+        ALL_ACHIEVEMENTS.to_vec()
+    }
+
+    /// 获取指定分类的成就定义
+    pub fn definitions_by_category(category: AchievementCategory) -> Vec<&'static AchievementDef> {
+        ALL_ACHIEVEMENTS
+            .iter()
+            .filter(|a| a.category == category)
+            .copied()
+            .collect()
+    }
+
+    /// 按 id 查找成就定义
+    pub fn definition(id: &str) -> Option<&'static AchievementDef> {
+        ALL_ACHIEVEMENTS.iter().find(|a| a.id == id).copied()
+    }
+
+    /// 获取成就进度
+    pub fn progress(&self, id: &str) -> AchievementProgress {
+        self.data
+            .progress
+            .get(id)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// 获取统计数据
+    pub fn stats(&self) -> &AchievementStats {
+        &self.data.stats
+    }
+
+    /// 已解锁成就数量
+    pub fn unlocked_count(&self) -> usize {
+        ALL_ACHIEVEMENTS
+            .iter()
+            .filter(|a| self.progress(a.id).unlocked)
+            .count()
+    }
+
+    /// 总成就数
+    pub fn total_count() -> usize {
+        ALL_ACHIEVEMENTS.len()
+    }
+
+    /// 更新统计数据并检查成就解锁
+    /// 返回新解锁的成就ID列表
+    ///
+    /// 无论是否解锁新成就都会持久化，确保游玩/收藏等统计不会丢失。
+    pub fn update_stats<F>(&mut self, update: F) -> Result<Vec<String>>
+    where
+        F: FnOnce(&mut AchievementStats),
+    {
+        update(&mut self.data.stats);
+        let newly_unlocked = self.check_all_unlocks();
+        self.save()?;
+        Ok(newly_unlocked)
+    }
+
+    /// 直接设置某个成就的进度值
+    pub fn set_progress(&mut self, id: &str, current: u64) -> Result<bool> {
+        let def = match ALL_ACHIEVEMENTS.iter().find(|a| a.id == id) {
+            Some(d) => d,
+            None => return Ok(false),
+        };
+        let prog = self
+            .data
+            .progress
+            .entry(id.to_string())
+            .or_insert_with(AchievementProgress::default);
+        prog.current = current.max(prog.current);
+        let was_unlocked = prog.unlocked;
+        if !prog.unlocked && prog.current >= def.target {
+            prog.unlocked = true;
+            prog.unlocked_at = Some(chrono::Utc::now().timestamp());
         }
-        match serde_json::to_string_pretty(&self.data) {
-            Ok(text) => {
-                if let Err(err) = std::fs::write(&self.path, text) {
-                    debug!(?err, "成就进度写入失败");
-                }
+        let newly = prog.unlocked && !was_unlocked;
+        if newly {
+            self.save()?;
+        }
+        Ok(newly)
+    }
+
+    /// 检查所有成就是否满足解锁条件
+    fn check_all_unlocks(&mut self) -> Vec<String> {
+        let mut newly = Vec::new();
+        let stats = self.data.stats.clone();
+        for def in ALL_ACHIEVEMENTS.iter() {
+            let current = Self::evaluate_progress(def, &stats);
+            let prog = self
+                .data
+                .progress
+                .entry(def.id.to_string())
+                .or_insert_with(AchievementProgress::default);
+            prog.current = current.max(prog.current);
+            if !prog.unlocked && prog.current >= def.target {
+                prog.unlocked = true;
+                prog.unlocked_at = Some(chrono::Utc::now().timestamp());
+                newly.push(def.id.to_string());
             }
-            Err(err) => debug!(?err, "成就进度序列化失败"),
         }
+        newly
     }
 
-    fn evaluate(def: &AchievementDef, stats: &Stats) -> u64 {
+    /// 根据统计数据计算成就进度
+    fn evaluate_progress(def: &AchievementDef, stats: &AchievementStats) -> u64 {
         match def.id {
+            // 游玩类
             "first_play" => stats.total_plays.min(1),
             "play_10" => stats.total_plays.min(10),
             "play_50" => stats.total_plays.min(50),
             "play_100" => stats.total_plays.min(100),
-            "score_a" => u64::from(stats.best_score >= 800_000),
-            "score_s" => u64::from(stats.best_score >= 960_000),
-            "score_phi" => u64::from(stats.best_score >= 1_000_000),
-            "acc_99" => u64::from(stats.best_accuracy >= 0.99),
+            // 分数类
+            "score_a" => if stats.best_score >= 800000 { 1 } else { 0 },
+            "score_s" => if stats.best_score >= 960000 { 1 } else { 0 },
+            "score_phi" => if stats.best_score >= 1000000 { 1 } else { 0 },
+            "acc_99" => if stats.best_accuracy >= 0.99 { 1 } else { 0 },
             "fc_1" => stats.full_combos.min(1),
             "fc_10" => stats.full_combos.min(10),
+            // 难度类
             "clear_hd" => stats.hd_clears.min(1),
             "clear_in" => stats.in_clears.min(1),
             "clear_at" => stats.at_clears.min(1),
@@ -219,6 +400,7 @@ impl Manager {
             "clear_in_10" => stats.in_clears.min(10),
             "clear_in_25" => stats.in_clears.min(25),
             "clear_at_5" => stats.at_clears.min(5),
+            // 收藏类
             "fav_1" => stats.favorites.min(1),
             "fav_10" => stats.favorites.min(10),
             "fav_50" => stats.favorites.min(50),
@@ -226,92 +408,127 @@ impl Manager {
         }
     }
 
-    fn check_all_unlocks(&mut self) -> Vec<&'static AchievementDef> {
-        let stats = self.data.stats.clone();
-        let mut newly = Vec::new();
-        for def in ALL_ACHIEVEMENTS.iter() {
-            let current = Self::evaluate(def, &stats);
-            let prog = self.data.progress.entry(def.id.to_string()).or_default();
-            prog.current = current.max(prog.current);
-            if !prog.unlocked && prog.current >= def.target {
-                prog.unlocked = true;
-                prog.unlocked_at = Some(chrono::Utc::now().timestamp());
-                newly.push(*def);
+    /// 记录一次谱面完成
+    ///
+    /// - `score`: 本次游玩分数
+    /// - `level`: 谱面等级字符串（如 "AT Lv.17"），用于判断难度分类
+    /// - `difficulty`: 谱面数值难度
+    /// - `accuracy`: 本次游玩准确率（0.0 ~ 1.0）
+    /// - `full_combo`: 是否全连
+    /// - `authority`: 服务端权威元数据 `(数值难度, 等级字符串)`（联网谱面）。
+    ///   反作弊：本地 info.yml 可能被篡改，联网谱面优先用服务端权威值判定难度，
+    ///   本地自定义谱面传 `None` 时退化为本地值 + 区间校验。
+    ///
+    /// 返回新解锁的成就ID列表
+    pub fn record_play(
+        &mut self,
+        score: u64,
+        level: &str,
+        difficulty: f32,
+        accuracy: f32,
+        full_combo: bool,
+        authority: Option<(f32, String)>,
+    ) -> Result<Vec<String>> {
+        self.update_stats(|s| {
+            s.total_plays += 1;
+            s.best_score = s.best_score.max(score);
+            s.best_accuracy = s.best_accuracy.max(accuracy);
+            if full_combo {
+                s.full_combos += 1;
             }
+            // 反作弊：优先使用服务端权威元数据判定难度，本地被篡改的 info.yml 不生效
+            let (auth_level, auth_difficulty) = match &authority {
+                Some((d, l)) => (l.as_str(), *d),
+                None => (level, difficulty),
+            };
+            match DifficultyClass::classify(auth_level, auth_difficulty) {
+                Some(DifficultyClass::Hd) => s.hd_clears += 1,
+                Some(DifficultyClass::In) => s.in_clears += 1,
+                Some(DifficultyClass::At) => s.at_clears += 1,
+                None => {}
+            }
+        })
+    }
+
+    /// 更新收藏数
+    pub fn set_favorites(&mut self, count: u64) -> Result<Vec<String>> {
+        self.update_stats(|s| {
+            s.favorites = count;
+        })
+    }
+}
+
+// ========== 全局单例 ==========
+
+static mut MANAGER: Option<Arc<Mutex<AchievementManager>>> = None;
+
+pub fn init_manager(data_dir: &std::path::Path) -> Result<()> {
+    let mgr = AchievementManager::new(data_dir)?;
+    unsafe {
+        MANAGER = Some(Arc::new(Mutex::new(mgr)));
+    }
+    Ok(())
+}
+
+pub fn manager() -> Arc<Mutex<AchievementManager>> {
+    unsafe {
+        MANAGER
+            .as_ref()
+            .expect("AchievementManager 未初始化")
+            .clone()
+    }
+}
+
+pub fn manager_opt() -> Option<Arc<Mutex<AchievementManager>>> {
+    unsafe { MANAGER.as_ref().cloned() }
+}
+
+// ========== 便捷封装 ==========
+
+/// 成就自定义图标（achievements_icon/1..20.png），按下标 order-1 存放，由页面初始化时注入
+static ACHIEVEMENT_ICONS: Mutex<Vec<Option<prpr::ext::SafeTexture>>> = Mutex::new(Vec::new());
+
+/// 多成就同时解锁时的汇总图标（achievements_icon/Many_achievements.png），由页面初始化时注入
+static MANY_ICON: Mutex<Option<prpr::ext::SafeTexture>> = Mutex::new(None);
+
+/// 注入某个顺序位的成就图标纹理（order 1-20 对应 achievements_icon/{order}.png）
+pub fn set_achievement_icon(order: u8, tex: prpr::ext::SafeTexture) {
+    if let Ok(mut guard) = ACHIEVEMENT_ICONS.lock() {
+        let idx = order.saturating_sub(1) as usize;
+        if guard.len() <= idx {
+            guard.resize(idx + 1, None);
         }
-        newly
+        guard[idx] = Some(tex);
     }
 }
 
-static MANAGER: OnceLock<Mutex<Manager>> = OnceLock::new();
-
-fn manager() -> &'static Mutex<Manager> {
-    MANAGER.get_or_init(|| {
-        let path = crate::dir::root()
-            .map(|root| PathBuf::from(root).join("achievements.json"))
-            .unwrap_or_else(|_| PathBuf::from("data/achievements.json"));
-        let mut mgr = Manager::load(path);
-        // 老玩家可能有“条件早就满足但没解锁”的成就，加载后直接判一次
-        let newly = mgr.check_all_unlocks();
-        if !newly.is_empty() {
-            mgr.save();
-        }
-        Mutex::new(mgr)
-    })
+/// 获取成就的自定义图标纹理（未加载时返回 None，调用方回退 emoji）
+pub fn achievement_icon(def: &AchievementDef) -> Option<prpr::ext::SafeTexture> {
+    ACHIEVEMENT_ICONS
+        .lock()
+        .ok()
+        .and_then(|guard| {
+            let idx = def.order.saturating_sub(1) as usize;
+            guard.get(idx).and_then(|it| it.clone())
+        })
 }
 
-/// 把已解锁的成就同步给 Steam（Steam 侧重复 set 是幂等的）。
-/// 每次进入游戏时跑一遍，之前离线期间解锁的成就也能补上。
-pub fn reconcile_steam() {
-    if !crate::steam::available() {
-        return;
-    }
-    let mgr = manager().lock().unwrap();
-    let mut count = 0;
-    for def in ALL_ACHIEVEMENTS.iter() {
-        if mgr.data.progress.get(def.id).map(|p| p.unlocked).unwrap_or(false) {
-            crate::steam::unlock(def.steam);
-            count += 1;
-        }
-    }
-    info!(count, "Steam 成就同步完成");
-}
-
-/// 解锁后：推 Steam + 弹游戏内横幅
-fn publish(newly: &[&'static AchievementDef]) {
-    if newly.is_empty() {
-        return;
-    }
-    for def in newly {
-        info!(id = def.id, steam = def.steam, "成就解锁");
-        crate::steam::unlock(def.steam);
-    }
-    let best = newly.iter().max_by_key(|d| d.rarity as u8).unwrap();
-    if newly.len() == 1 {
-        let def = newly[0];
-        prpr::scene::show_achievement_popup("🏆", None, def.name_zh.to_owned(), def.desc_zh.to_owned(), def.rarity.color());
-    } else {
-        let names: Vec<String> = newly.iter().map(|d| d.name_zh.to_owned()).collect();
-        let joined = if names.len() <= 6 {
-            names.join("、")
-        } else {
-            format!("{}、…", names[..6].join("、"))
-        };
-        prpr::scene::show_achievement_popup(
-            "🎉",
-            None,
-            format!("获得 {} 个新成就", newly.len()),
-            joined,
-            best.rarity.color(),
-        );
+/// 注入多成就汇总图标纹理（在 SharedState 初始化时调用）
+pub fn set_many_icon(tex: prpr::ext::SafeTexture) {
+    if let Ok(mut guard) = MANY_ICON.lock() {
+        *guard = Some(tex);
     }
 }
 
-// ========== 对外接口 ==========
+fn many_icon() -> Option<prpr::ext::SafeTexture> {
+    MANY_ICON.lock().ok().and_then(|guard| guard.clone())
+}
 
-/// 记录一次谱面完成。
+/// 记录一次谱面完成（全局便捷入口）。
+/// 成功解锁新成就时会自动弹出提示。
 ///
-/// `authority` 是联网谱面的服务端权威 `(数值难度, 等级字符串)`；本地谱面传 `None`。
+/// `authority` 为服务端权威元数据 `(数值难度, 等级字符串)`（联网谱面），
+/// 用于反作弊：联网谱面以服务端值为准判定难度，本地自定义谱面传 `None`。
 pub fn record_play(
     score: u64,
     level: &str,
@@ -319,77 +536,377 @@ pub fn record_play(
     accuracy: f32,
     full_combo: bool,
     authority: Option<(f32, String)>,
-) {
-    let mut mgr = manager().lock().unwrap();
-    let stats = &mut mgr.data.stats;
-    stats.total_plays += 1;
-    stats.best_score = stats.best_score.max(score);
-    stats.best_accuracy = stats.best_accuracy.max(accuracy);
-    if full_combo {
-        stats.full_combos += 1;
-    }
-    // 反作弊：联网谱面以服务端值为准
-    let (auth_level, auth_difficulty) = match &authority {
-        Some((d, l)) => (l.as_str(), *d),
-        None => (level, difficulty),
-    };
-    match DifficultyClass::classify(auth_level, auth_difficulty) {
-        Some(DifficultyClass::Hd) => stats.hd_clears += 1,
-        Some(DifficultyClass::In) => stats.in_clears += 1,
-        Some(DifficultyClass::At) => stats.at_clears += 1,
-        None => {}
-    }
-    let newly = mgr.check_all_unlocks();
-    mgr.save();
-    drop(mgr);
-    publish(&newly);
+) -> Result<()> {
+    let mgr_arc = manager();
+    let mut mgr = mgr_arc.lock().unwrap();
+    let newly = mgr.record_play(score, level, difficulty, accuracy, full_combo, authority)?;
+    notify_unlocks(&newly);
+    Ok(())
 }
 
-/// 收藏数量变化后调用。
-pub fn set_favorites_count(count: u64) {
-    let mut mgr = manager().lock().unwrap();
-    if mgr.data.stats.favorites == count {
-        return;
+/// 统计当前收藏谱面数（所有收藏夹中去重后的谱面数）。
+fn favorite_count() -> u64 {
+    // 数据尚未初始化（如 Data::init 阶段）时跳过，避免 panic
+    // SAFETY: 仅读取静态的 None 状态；成就同步路径与 set_data 单线程串行执行
+    if unsafe { (*std::ptr::addr_of!(crate::DATA)).is_none() } {
+        return 0;
     }
-    mgr.data.stats.favorites = count;
-    let newly = mgr.check_all_unlocks();
-    mgr.save();
-    drop(mgr);
-    publish(&newly);
+    let data = crate::get_data();
+    let mut seen = HashSet::new();
+    for col in data.collections() {
+        for chart in col.charts.iter() {
+            seen.insert(chart.path.clone());
+        }
+    }
+    seen.len() as u64
 }
 
-/// 按当前数据重算收藏数并同步（DATA 还没初始化时直接跳过，避免 panic）。
+/// 同步收藏成就进度（全局便捷入口）。
+/// 收藏数量变化后调用；新解锁的成就会自动弹出提示。
 pub fn sync_favorites() {
-    #[allow(static_mut_refs)]
-    if unsafe { crate::DATA.is_none() } {
-        return;
+    let Some(mgr) = manager_opt() else { return };
+    let mut mgr = mgr.lock().unwrap();
+    let count = favorite_count();
+    if let Ok(newly) = mgr.set_favorites(count) {
+        notify_unlocks(&newly);
     }
-    set_favorites_count(crate::get_data().favorite_count());
 }
 
-/// 手动重判一次（例如成就页面打开时）
-pub fn recheck() {
-    let mut mgr = manager().lock().unwrap();
+/// 为新解锁的成就弹出横幅提示并播放音效。
+/// 单个成就弹单个横幅；同时解锁多个成就时合并为一个汇总横幅，
+/// 由最高稀有度决定音效（史诗/传说播放挑战音效，其余播放普通音效）。
+pub fn notify_unlocks(newly: &[String]) {
+    if newly.is_empty() {
+        return;
+    }
+    // Steam：新解锁的成就立即推送 Steamworks（无 Steam 环境时为空实现）
+    for id in newly {
+        if let Some(api) = steam_api_name(id) {
+            crate::steam::unlock(api);
+        }
+    }
+    // 收集本次解锁的成就定义
+    let mut defs: Vec<&'static AchievementDef> = Vec::new();
+    for id in newly {
+        if let Some(def) = AchievementManager::definition(id) {
+            defs.push(def);
+        }
+    }
+    if defs.is_empty() {
+        return;
+    }
+    // 最高稀有度决定音效与主题色
+    let mut best = defs[0];
+    for def in &defs {
+        if def.rarity.rank() > best.rarity.rank() {
+            best = def;
+        }
+    }
+    match best.rarity {
+        AchievementRarity::Epic | AchievementRarity::Legendary => prpr::ui::play_sound(),
+        _ => prpr::ui::message_sound(),
+    }
+    if defs.len() == 1 {
+        let def = defs[0];
+        // 使用成就自定义图标（achievements_icon/{order}.png），未加载则回退 emoji
+        prpr::scene::show_achievement_popup(def.icon, achievement_icon(def), tl!(def.name).into_owned(), tl!(def.description).into_owned(), def.rarity.color());
+    } else {
+        // 多个成就同时解锁：合并为一个汇总横幅
+        let names: Vec<String> = defs.iter().map(|d| tl!(d.name).into_owned()).collect();
+        let joined = if names.len() <= 6 {
+            names.join("、")
+        } else {
+            format!("{}、…", names[..6].join("、"))
+        };
+        let args = prpr_l10n::fluent_args!["count" => defs.len()];
+        let title = tl!("achievement-new-multiple", &args).into_owned();
+        prpr::scene::show_achievement_popup(
+            "🎉",
+            many_icon(),
+            title,
+            joined,
+            best.rarity.color(),
+        );
+    }
+}
+
+/// 重新检测所有成就（例如打开成就页面时调用）。
+/// 对于已满足条件但尚未解锁的成就会立即判定并弹出提示。
+pub fn recheck_unlocks() {
+    let Some(mgr) = manager_opt() else { return };
+    let mgr_arc = mgr;
+    let mut mgr = mgr_arc.lock().unwrap();
     let newly = mgr.check_all_unlocks();
     if !newly.is_empty() {
-        mgr.save();
+        let _ = mgr.save();
     }
     drop(mgr);
-    publish(&newly);
+    notify_unlocks(&newly);
 }
 
-/// 当前统计快照（调试/成就页用）
-pub fn stats_snapshot() -> (u64, u64, f32, u64, u64, u64, u64, u64) {
-    let mgr = manager().lock().unwrap();
-    let s = &mgr.data.stats;
-    (
-        s.total_plays,
-        s.best_score,
-        s.best_accuracy,
-        s.full_combos,
-        s.hd_clears,
-        s.in_clears,
-        s.at_clears,
-        s.favorites,
-    )
+// ========== Steamworks 映射与兼容入口 ==========
+
+/// 成就 id → Steamworks 成就 API 名（与 Steam 后台一致，见 STEAM.md）
+pub fn steam_api_name(id: &str) -> Option<&'static str> {
+    Some(match id {
+        "first_play" => "ACH_FIRST_PLAY",
+        "play_10" => "ACH_PLAY_10",
+        "play_50" => "ACH_PLAY_50",
+        "play_100" => "ACH_PLAY_100",
+        "score_a" => "ACH_SCORE_A",
+        "score_s" => "ACH_SCORE_S",
+        "score_phi" => "ACH_SCORE_PHI",
+        "acc_99" => "ACH_ACC_99",
+        "fc_1" => "ACH_FC_1",
+        "fc_10" => "ACH_FC_10",
+        "clear_hd" => "ACH_CLEAR_HD",
+        "clear_in" => "ACH_CLEAR_IN",
+        "clear_at" => "ACH_CLEAR_AT",
+        "clear_hd_10" => "ACH_CLEAR_HD_10",
+        "clear_in_10" => "ACH_CLEAR_IN_10",
+        "clear_in_25" => "ACH_CLEAR_IN_25",
+        "clear_at_5" => "ACH_CLEAR_AT_5",
+        "fav_1" => "ACH_FAV_1",
+        "fav_10" => "ACH_FAV_10",
+        "fav_50" => "ACH_FAV_50",
+        _ => return None,
+    })
 }
+
+/// 收藏数变化入口（`Data::set_collection_info` 等调用）。
+/// 传入去重后的收藏谱面数量，新解锁的成就会弹横幅并推 Steam。
+pub fn set_favorites_count(count: u64) {
+    let Some(mgr) = manager_opt() else { return };
+    let newly = {
+        let mut guard = mgr.lock().unwrap();
+        guard.set_favorites(count).unwrap_or_default()
+    };
+    notify_unlocks(&newly);
+}
+
+/// 启动时把本地已解锁的成就补推给 Steam（Steam 端存档丢失时也能追平）
+pub fn reconcile_steam() {
+    let Some(mgr) = manager_opt() else { return };
+    let unlocked: Vec<&'static AchievementDef> = {
+        let guard = mgr.lock().unwrap();
+        ALL_ACHIEVEMENTS
+            .iter()
+            .filter(|d| guard.progress(d.id).unlocked)
+            .copied()
+            .collect()
+    };
+    for def in unlocked {
+        if let Some(api) = steam_api_name(def.id) {
+            crate::steam::unlock(api);
+        }
+    }
+}
+
+// ========== 成就定义列表 ==========
+
+pub const ALL_ACHIEVEMENTS: &[&AchievementDef] = &[
+    // ===== 游玩类 =====
+    &AchievementDef {
+        id: "first_play",
+        order: 16,
+        name: "ach-first_play-name",
+        description: "ach-first_play-desc",
+        category: AchievementCategory::Play,
+        rarity: AchievementRarity::Common,
+        target: 1,
+        icon: " ",
+    },
+    &AchievementDef {
+        id: "play_10",
+        order: 17,
+        name: "ach-play_10-name",
+        description: "ach-play_10-desc",
+        category: AchievementCategory::Play,
+        rarity: AchievementRarity::Common,
+        target: 10,
+        icon: " ",
+    },
+    &AchievementDef {
+        id: "play_50",
+        order: 9,
+        name: "ach-play_50-name",
+        description: "ach-play_50-desc",
+        category: AchievementCategory::Play,
+        rarity: AchievementRarity::Rare,
+        target: 50,
+        icon: " ",
+    },
+    &AchievementDef {
+        id: "play_100",
+        order: 4,
+        name: "ach-play_100-name",
+        description: "ach-play_100-desc",
+        category: AchievementCategory::Play,
+        rarity: AchievementRarity::Epic,
+        target: 100,
+        icon: " ",
+    },
+    // ===== 分数类 =====
+    &AchievementDef {
+        id: "score_a",
+        order: 18,
+        name: "ach-score_a-name",
+        description: "ach-score_a-desc",
+        category: AchievementCategory::Score,
+        rarity: AchievementRarity::Common,
+        target: 1,
+        icon: " ",
+    },
+    &AchievementDef {
+        id: "score_s",
+        order: 10,
+        name: "ach-score_s-name",
+        description: "ach-score_s-desc",
+        category: AchievementCategory::Score,
+        rarity: AchievementRarity::Rare,
+        target: 1,
+        icon: " ",
+    },
+    &AchievementDef {
+        id: "score_phi",
+        order: 1,
+        name: "ach-score_phi-name",
+        description: "ach-score_phi-desc",
+        category: AchievementCategory::Score,
+        rarity: AchievementRarity::Legendary,
+        target: 1,
+        icon: " ",
+    },
+    &AchievementDef {
+        id: "acc_99",
+        order: 11,
+        name: "ach-acc_99-name",
+        description: "ach-acc_99-desc",
+        category: AchievementCategory::Score,
+        rarity: AchievementRarity::Rare,
+        target: 1,
+        icon: " ",
+    },
+    &AchievementDef {
+        id: "fc_1",
+        order: 12,
+        name: "ach-fc_1-name",
+        description: "ach-fc_1-desc",
+        category: AchievementCategory::Score,
+        rarity: AchievementRarity::Rare,
+        target: 1,
+        icon: " ",
+    },
+    &AchievementDef {
+        id: "fc_10",
+        order: 5,
+        name: "ach-fc_10-name",
+        description: "ach-fc_10-desc",
+        category: AchievementCategory::Score,
+        rarity: AchievementRarity::Epic,
+        target: 10,
+        icon: " ",
+    },
+    // ===== 难度类 =====
+    &AchievementDef {
+        id: "clear_hd",
+        order: 19,
+        name: "ach-clear_hd-name",
+        description: "ach-clear_hd-desc",
+        category: AchievementCategory::Difficulty,
+        rarity: AchievementRarity::Common,
+        target: 1,
+        icon: " ",
+    },
+    &AchievementDef {
+        id: "clear_in",
+        order: 13,
+        name: "ach-clear_in-name",
+        description: "ach-clear_in-desc",
+        category: AchievementCategory::Difficulty,
+        rarity: AchievementRarity::Rare,
+        target: 1,
+        icon: " ",
+    },
+    &AchievementDef {
+        id: "clear_at",
+        order: 6,
+        name: "ach-clear_at-name",
+        description: "ach-clear_at-desc",
+        category: AchievementCategory::Difficulty,
+        rarity: AchievementRarity::Epic,
+        target: 1,
+        icon: " ",
+    },
+    &AchievementDef {
+        id: "clear_hd_10",
+        order: 14,
+        name: "ach-clear_hd_10-name",
+        description: "ach-clear_hd_10-desc",
+        category: AchievementCategory::Difficulty,
+        rarity: AchievementRarity::Rare,
+        target: 10,
+        icon: " ",
+    },
+    &AchievementDef {
+        id: "clear_in_10",
+        order: 7,
+        name: "ach-clear_in_10-name",
+        description: "ach-clear_in_10-desc",
+        category: AchievementCategory::Difficulty,
+        rarity: AchievementRarity::Epic,
+        target: 10,
+        icon: " ",
+    },
+    &AchievementDef {
+        id: "clear_in_25",
+        order: 8,
+        name: "ach-clear_in_25-name",
+        description: "ach-clear_in_25-desc",
+        category: AchievementCategory::Difficulty,
+        rarity: AchievementRarity::Epic,
+        target: 25,
+        icon: " ",
+    },
+    &AchievementDef {
+        id: "clear_at_5",
+        order: 2,
+        name: "ach-clear_at_5-name",
+        description: "ach-clear_at_5-desc",
+        category: AchievementCategory::Difficulty,
+        rarity: AchievementRarity::Legendary,
+        target: 5,
+        icon: " ",
+    },
+    // ===== 收藏类 =====
+    &AchievementDef {
+        id: "fav_1",
+        order: 20,
+        name: "ach-fav_1-name",
+        description: "ach-fav_1-desc",
+        category: AchievementCategory::Collection,
+        rarity: AchievementRarity::Common,
+        target: 1,
+        icon: " ",
+    },
+    &AchievementDef {
+        id: "fav_10",
+        order: 15,
+        name: "ach-fav_10-name",
+        description: "ach-fav_10-desc",
+        category: AchievementCategory::Collection,
+        rarity: AchievementRarity::Rare,
+        target: 10,
+        icon: " ",
+    },
+    &AchievementDef {
+        id: "fav_50",
+        order: 3,
+        name: "ach-fav_50-name",
+        description: "ach-fav_50-desc",
+        category: AchievementCategory::Collection,
+        rarity: AchievementRarity::Legendary,
+        target: 50,
+        icon: " ",
+    },
+];

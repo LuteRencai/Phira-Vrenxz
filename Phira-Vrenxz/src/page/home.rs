@@ -1,7 +1,7 @@
 prpr_l10n::tl_file!("home");
 use super::{
-    load_font_with_cksum, set_bold_font, LibraryPage, NextPage, Page, PhigrosLibraryPage, ResPackPage,
-    SFader, SettingsPage, SharedState, BOLD_FONT_CKSUM,
+    load_font_with_cksum, set_bold_font, AchievementPage, LibraryPage, NextPage, Page, PhigrosLibraryPage,
+    ResPackPage, SFader, SettingsPage, SharedState, BOLD_FONT_CKSUM,
 };
 use super::message::MessagePage;
 use crate::{
@@ -103,6 +103,7 @@ pub struct HomePage {
     btn_settings: DRectButton,
     btn_user: DRectButton,
     btn_message: DRectButton,
+    btn_achievements: DRectButton,
     btn_chapter: DRectButton,
 
     next_page: Option<NextPage>,
@@ -175,6 +176,7 @@ impl HomePage {
             btn_settings: DRectButton::new().with_delta(-0.004).with_elevation(0.),
             btn_user: DRectButton::new().with_delta(-0.003),
             btn_message: DRectButton::new().with_delta(-0.004).with_elevation(0.),
+            btn_achievements: DRectButton::new().with_delta(-0.004).with_elevation(0.),
             btn_chapter: DRectButton::new().with_delta(-0.004).with_elevation(0.),
 
             next_page: None,
@@ -317,7 +319,8 @@ impl HomePage {
         let btn = 0.088;
         let gap = 0.024;
         let row_y = r_play.bottom() + 0.042;
-        let r_msg = Rect::new(x1 - btn * 3. - gap * 2., row_y, btn, btn);
+        let r_msg = Rect::new(x1 - btn * 4. - gap * 3., row_y, btn, btn);
+        let r_ach = Rect::new(x1 - btn * 3. - gap * 2., row_y, btn, btn);
         let r_res = Rect::new(x1 - btn * 2. - gap, row_y, btn, btn);
         let r_set = Rect::new(x1 - btn, row_y, btn, btn);
         s.render_fader(ui, |ui| {
@@ -349,6 +352,9 @@ impl HomePage {
                 };
                 self.btn_message.build(ui, t, r_msg, |ui, _| {
                     draw_icon(ui, r_msg, &self.icons.msg, self.has_new, 0.46);
+                });
+                self.btn_achievements.build(ui, t, r_ach, |ui, _| {
+                    draw_icon(ui, r_ach, &self.icons.achievements, false, 0.42);
                 });
                 self.btn_respack.build(ui, t, r_res, |ui, _| {
                     draw_icon(ui, r_res, &self.icons.respack, false, 0.38);
@@ -409,6 +415,10 @@ impl Page for HomePage {
                 Arc::clone(&self.icons),
                 s.icons.clone(),
             ))));
+            return Ok(true);
+        }
+        if self.btn_achievements.touch(touch, t) {
+            self.next_page = Some(NextPage::Overlay(Box::new(AchievementPage::new()?)));
             return Ok(true);
         }
         // 章节按钮已注释（2026-10-05，插件功能改造），不再响应点击

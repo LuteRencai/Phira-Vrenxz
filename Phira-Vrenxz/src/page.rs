@@ -1,6 +1,9 @@
 mod challenge;
 pub use challenge::ChallengePage;
 
+mod achievement;
+pub use achievement::AchievementPage;
+
 /// 谱面合集 l10n 容器（合集页已移除，仅保留文案供 charts_view 占位卡片使用）
 pub mod coll;
 pub mod phigros_library;
@@ -621,6 +624,16 @@ impl SharedState {
         };
         set_bold_font(loaded);
         let icons = Resource::load_icons().await?;
+        // 注入成就自定义图标（achievements_icon/1..20.png，按顺序对应成就；加载失败则回退 emoji）
+        for order in 1..=20u8 {
+            if let Ok(tex) = macroquad::texture::load_texture(&format!("achievements_icon/{order}.png")).await {
+                crate::achievement::set_achievement_icon(order, tex.into());
+            }
+        }
+        // 注入多成就汇总图标（加载失败则回退 emoji）
+        if let Ok(tex) = macroquad::texture::load_texture("achievements_icon/Many_achievements.png").await {
+            crate::achievement::set_many_icon(tex.into());
+        }
         // 多人房间页的「最好成绩」要用同一套等级图标（见 scene::TEX_RANK_ICONS）
         crate::scene::TEX_RANK_ICONS.with(|it| *it.borrow_mut() = Some(icons.clone()));
         Ok(Self {

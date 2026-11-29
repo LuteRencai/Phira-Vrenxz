@@ -66,6 +66,7 @@ pub struct Icons {
     pub cloud_check: SafeTexture,
     pub plus: SafeTexture,
     pub select: SafeTexture,
+    pub achievements: SafeTexture,
 
     #[cfg(feature = "hykb")]
     pub hykb: SafeTexture,
@@ -104,6 +105,7 @@ impl Icons {
             cloud_check,
             plus,
             select,
+            achievements,
             abstract_tex,
         ) = join!(
             icon("icons/icon.png"),
@@ -133,6 +135,7 @@ impl Icons {
             icon("icons/cloud_check.png"),
             icon("icons/plus.png"),
             icon("icons/select.png"),
+            icon("icons/achievements.png"),
             icon("backgrounds/abstract.jpg"),
         );
 
@@ -171,6 +174,7 @@ impl Icons {
             cloud_check,
             plus,
             select,
+            achievements,
 
             #[cfg(feature = "hykb")]
             hykb,

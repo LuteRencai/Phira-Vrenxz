@@ -399,6 +399,15 @@ async fn the_main() -> Result<()> {
     };
 
     init_assets();
+    // 初始化成就系统（进度保存在 <数据目录>/achievements.json）
+    match dir::root() {
+        Ok(data_dir) => {
+            if let Err(e) = achievement::init_manager(std::path::Path::new(&data_dir)) {
+                tracing::warn!(?e, "初始化成就系统失败");
+            }
+        }
+        Err(e) => tracing::warn!(?e, "获取数据目录失败，成就系统未初始化"),
+    }
     // 老玩家的成就进度在 data/achievements.json 里，启动时直接判一次并把已解锁的同步给 Steam
     achievement::reconcile_steam();
     #[cfg(target_os = "android")]
