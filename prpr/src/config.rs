@@ -309,6 +309,9 @@ pub struct Config {
     /// 上传成绩开关（默认关闭；开启后成绩将上传至服务器，被封后果自负）
     #[serde(default)]
     pub upload_score_enabled: bool,
+    /// 本地谱面 → 服务器谱面 id 缓存（首次结算时自动把谱面提交到服务器，之后复用该 id 上传成绩）
+    #[serde(default)]
+    pub chart_server_ids: std::collections::HashMap<String, i32>,
     /// 成绩上传目标服务器。
     pub use_keyboard: bool,
     pub volume_bgm: f32,
@@ -543,6 +546,7 @@ impl Default for Config {
             touch_debug: false,
             note_debug: false,
             upload_score_enabled: false,
+            chart_server_ids: Default::default(),
             use_keyboard: false,
             volume_music: 1.,
             volume_sfx: 1.,

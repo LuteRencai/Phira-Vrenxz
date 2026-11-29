@@ -1661,13 +1661,19 @@ impl SongScene {
                 rks: it.rks,
                 historic_best: record.map_or(0, |it| it.score as u32),
             });
+            let upload_local_path = local_path.to_string();
             let upload_fn: Option<UploadFn> = if config.upload_score_enabled
                 && !config.arcaea_judgement
                 && !config.fnf_judgement
                 && !config.full_screen_judge
             {
                 Some(Arc::new(move |data: Vec<u8>| {
-                    crate::score_upload::submit_score(data, id.unwrap_or(0), chart_updated)
+                    crate::score_upload::submit_score_with_chart_registration(
+                        data,
+                        id.unwrap_or(0),
+                        chart_updated,
+                        Some(upload_local_path.clone()),
+                    )
                 }))
             } else {
                 None

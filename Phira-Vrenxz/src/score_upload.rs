@@ -217,6 +217,98 @@ pub fn submit_score(
     })
 }
 
+/// 确保本地谱面已登记到服务器，返回服务器谱面 id。
+/// 命中本地缓存直接返回；否则先 `POST /upload/chart.zip` 传谱面包，再
+/// `POST /chart/upload {file}` 登记（create=false 表示服务器已有等价谱面，仍返回其 id）。
+async fn ensure_chart_on_server(local_path: &str) -> Result<i32> {
+    if let Some(id) = get_data().config.chart_server_ids.get(local_path).copied() {
+        if id > 0 {
+            return Ok(id);
+        }
+    }
+    // 内置谱面（`:xxx`）不来自服务器，无对应 chart id
+    if local_path.starts_with(':') {
+        return Ok(0);
+    }
+    CLIENT_TOKEN
+        .load()
+        .as_ref()
+        .clone()
+        .ok_or_else(|| anyhow!("not logged in"))?;
+
+    // 自签证书兜底：与成绩上传路径保持一致
+    if !get_data().accept_invalid_cert {
+        get_data_mut().accept_invalid_cert = true;
+        let _ = save_data();
+        let _ = crate::client::set_access_token_sync(
+            crate::client::CLIENT_TOKEN.load().as_ref().clone().as_deref(),
+        );
+    }
+
+    // 1) 压包并上传文件
+    let root = format!("{}/{local_path}", crate::dir::charts()?);
+    let mut chart_bytes = Vec::new();
+    crate::scene::song::compress_folder(
+        std::path::Path::new(&root),
+        &mut std::io::Cursor::new(&mut chart_bytes),
+    )
+    .context("compress chart failed")?;
+    let resp = recv_raw(Client::post_raw(UPLOAD_BASE, "/upload/chart.zip", chart_bytes))
+        .await
+        .context("upload chart file failed")?;
+    let val: serde_json::Value = resp.json().await?;
+    let file_id = val["id"]
+        .as_str()
+        .ok_or_else(|| anyhow!("upload response missing id"))?
+        .to_string();
+
+    // 2) 登记谱面，拿服务器 chart id
+    let resp = recv_raw(Client::post_to(
+        UPLOAD_BASE,
+        "/chart/upload",
+        &serde_json::json!({ "file": file_id }),
+    ))
+    .await
+    .context("chart upload failed")?;
+    let chart: serde_json::Value = resp.json().await?;
+    let id = chart["id"]
+        .as_i64()
+        .ok_or_else(|| anyhow!("chart upload response missing id"))? as i32;
+
+    // 3) 缓存映射，后续同一谱面直接复用
+    get_data_mut()
+        .config
+        .chart_server_ids
+        .insert(local_path.to_owned(), id);
+    let _ = save_data();
+    Ok(id)
+}
+
+/// 结算页入口（带谱面登记）：本地自定义谱没有服务器 id 时，先把谱面提交到服务器，
+/// 再用服务器返回的 id 上传成绩，满足「谱面必须先存在于服务器才能存成绩」。
+pub fn submit_score_with_chart_registration(
+    data: Vec<u8>,
+    chart: i32,
+    chart_updated: Option<DateTime<Utc>>,
+    local_path: Option<String>,
+) -> Task<Result<RecordUpdateState>> {
+    Task::new(async move {
+        let mut chart_id = chart;
+        if chart_id <= 0 {
+            if let Some(path) = local_path.as_deref() {
+                chart_id = ensure_chart_on_server(path).await?;
+            }
+        }
+        let resp = upload_score(data, chart_id, chart_updated).await?;
+        Ok(RecordUpdateState {
+            best: resp.new_best,
+            improvement: resp.improvement,
+            gain_exp: resp.exp_delta as f32,
+            new_rks: Some(resp.new_rks),
+        })
+    })
+}
+
 #[allow(dead_code)]
 #[derive(Debug)]
 pub enum UploadError {

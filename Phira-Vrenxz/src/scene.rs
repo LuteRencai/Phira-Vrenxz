@@ -59,7 +59,7 @@ pub use main::{
     HOME_VIDEO_UPDATED,
 };
 
-mod song;
+pub(crate) mod song;
 pub use song::{compress_folder, Downloading, SongScene, RECORD_ID, LAST_MP_FINISH};
 #[cfg(feature = "video")]
 mod unlock;
