@@ -191,7 +191,7 @@ pub struct SettingsPage {
     /// 内嵌的登录面板（「登录其他账号」用）
     login: Option<crate::login::Login>,
     login_open: bool,
-    link_buttons: [DRectButton; 2],
+    link_buttons: [DRectButton; 3],
     /// 切页动画起点（NEG_INFINITY = 未在动画中）
     tab_anim_start: f32,
     /// 切页方向：+1 向右滑入、-1 向左滑入
@@ -820,7 +820,9 @@ pub(crate) fn render_switch(ui: &mut Ui, r: Rect, t: f32, btn: &mut DRectButton,
 }
 /// 设置页左上角返回按钮：结算页重试键同款斜切按钮 + 镜像 proceed 图标。
 pub(crate) fn settings_back_rect(ui: &Ui) -> Rect {
-    settings_back_rect_top(ui.top)
+    // HUD 自定义：返回键（可移动 / 缩放）。绘制与点击区域共用这一份矩形。
+    let base = settings_back_rect_top(ui.top);
+    prpr::hud::slot_or(ui, "settings", "back", prpr::hud::Cap(true, true, true), base)
 }
 /// 同上，但只按 top 算（触摸判定没有 Ui 时用）
 fn settings_back_rect_top(top: f32) -> Rect {
@@ -1192,7 +1194,7 @@ fn render_account(ui: &mut Ui, r: Rect, t: f32, icon: &SafeTexture, logout: &mut
     arrow_shape(ui, cr);
 }
 /// 关于页
-fn render_about_page(ui: &mut Ui, t: f32, r: Rect, links: &mut [DRectButton; 2], scroll: &mut Scroll, content_h: &mut f32) {
+fn render_about_page(ui: &mut Ui, t: f32, r: Rect, links: &mut [DRectButton; 3], scroll: &mut Scroll, content_h: &mut f32) {
     let head_h = 0.30;
     crate::splash_ui::draw_logo(ui, r.x + r.w * 0.20, r.y + 0.10, 0.80, 1.0);
     ui.fill_rect(Rect::new(r.x + r.w * 0.40, r.y + 0.03, 0.0012, 0.115), semi_white(0.25));
@@ -1208,8 +1210,12 @@ fn render_about_page(ui: &mut Ui, t: f32, r: Rect, links: &mut [DRectButton; 2],
         .size(0.30)
         .color(semi_white(0.55))
         .draw();
-    let items = [tl!("sx-watch-tutorial"), tl!("sx-open-source-licenses")];
-    let mut rows: Vec<Row> = Vec::with_capacity(2);
+    let items = [
+        tl!("sx-watch-tutorial"),
+        tl!("sx-open-source-licenses"),
+        tl!("sx-about-us"),
+    ];
+    let mut rows: Vec<Row> = Vec::with_capacity(3);
     let mut it = links.iter_mut();
     for name in items {
         if let Some(btn) = it.next() {
@@ -1250,7 +1256,7 @@ impl SettingsPage {
             switch_task: None,
             login: None,
             login_open: false,
-            link_buttons: [DRectButton::new(), DRectButton::new()],
+            link_buttons: [DRectButton::new(), DRectButton::new(), DRectButton::new()],
             tab_anim_start: f32::NEG_INFINITY,
             tab_anim_dir: 1.,
             icon,
@@ -1568,14 +1574,18 @@ impl Page for SettingsPage {
                 return Ok(false);
             }
             SettingListType::About => {
-                for i in 0..2 {
+                for i in 0..3 {
                     if self.link_buttons[i].touch(touch, t) {
                         match i {
                             0 => {
                                 self.list_general.start_tutorial();
                             }
-                            _ => {
+                            1 => {
                                 let _ = open_url("https://github.com/LuteRenxaer/PhirLie");
+                            }
+                            _ => {
+                                // 关于我们：跳转反馈/交流群
+                                let _ = open_url("https://qm.qq.com/q/wDOiQ9mk6s");
                             }
                         }
                         return Ok(true);
@@ -1759,6 +1769,8 @@ impl Page for SettingsPage {
                 fx((panel_right(top) - 0.02).min(CONTENT_X1)) - fx(CONTENT_X0),
                 fy(ui, CONTENT_Y1) - fy(ui, CONTENT_Y0),
             );
+            // HUD 自定义：设置内容区（所有设置行所在的整块，可移动 / 缩放）
+            let area = prpr::hud::slot_or(ui, "settings", "content", prpr::hud::Cap(true, true, true), area);
             // 切页动画：内容顺着切换方向滑入 + 淡入（0.22s，ease-out cubic）
             let ap = ((t - self.tab_anim_start) / 0.22).clamp(0., 1.);
             let ap = 1. - (1. - ap).powi(3);

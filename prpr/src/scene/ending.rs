@@ -267,7 +267,23 @@ impl Scene for EndingScene {
         let slope = PARALLELOGRAM_SLOPE;
         // [课题模式] 不绘制左侧大曲绘（用户要求去掉“大封面”），坐标改用占位矩形供后续面板布局
         let r = if !challenge_mode {
-            let r = draw_illustration(*self.illustration, -0.38, 0., 1., 1.2, WHITE, true);
+            // HUD 自定义：左侧大曲绘（封面，可移动 / 缩放）
+            let cover = crate::hud::slot_or(
+                ui,
+                "ending",
+                "cover",
+                crate::hud::Cap(true, true, true),
+                Rect::new(-0.38 - 0.494, -0.3192, 0.988, 0.6384),
+            );
+            let r = draw_illustration(
+                *self.illustration,
+                cover.center().x,
+                cover.center().y,
+                cover.w / 0.988,
+                cover.h / 0.6384,
+                WHITE,
+                true,
+            );
             let ratio = 0.2;
             draw_parallelogram_ex(
                 Rect::new(r.x, r.y + r.h * (1. - ratio), r.w - r.h * (1. - ratio) * slope, r.h * ratio),

@@ -346,3 +346,4 @@ sx-account-switching = กำลังสลับบัญชี…
 sx-account-switched = สลับบัญชีแล้ว
 sx-account-switch-failed = สลับบัญชีไม่สำเร็จ
 sx-account-hint = แตะบัญชีเพื่อสลับ × ลบออกจากรายการ
+sx-about-us = About Us

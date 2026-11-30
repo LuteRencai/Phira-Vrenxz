@@ -499,3 +499,4 @@ sx-account-switch-failed = 切换账号失败
 sx-account-hint = 点账号直接切换，× 从列表移除
 sx-apply = 确定
 sx-maimai-bga = 舞萌即时演算
+sx-about-us = 关于我们

@@ -546,9 +546,31 @@ impl Scene for LoadingScene {
         let a = panel_p;
 
         let vo = -top / 10.;
-        let r = draw_illustration(*self.illustration, 0.38, vo, 1., 1., fade(WHITE, cover_p));
+        // HUD 自定义：封面（默认 13:7 斜切插画，可移动 / 缩放）
+        let cover_slot = crate::hud::slot_or(
+            ui,
+            "loading",
+            "cover",
+            crate::hud::Cap(true, true, true),
+            Rect::new(0.38 - 0.494, vo - 0.266, 0.988, 0.532),
+        );
+        let r = draw_illustration(
+            *self.illustration,
+            cover_slot.center().x,
+            cover_slot.center().y,
+            cover_slot.w / 0.988,
+            cover_slot.h / 0.532,
+            fade(WHITE, cover_p),
+        );
         let h = r.h / 3.6;
-        let main = Rect::new(-0.88, vo - h / 2. - top / 10., 0.78, h);
+        // HUD 自定义：曲目信息块（曲名 / 作者 / 难度 / 谱师 / 画师，可移动 / 缩放）
+        let main = crate::hud::slot_or(
+            ui,
+            "loading",
+            "info",
+            crate::hud::Cap(true, true, true),
+            Rect::new(-0.88, vo - h / 2. - top / 10., 0.78, h),
+        );
         draw_parallelogram(main, None, fade(semi_black(0.7), a), false);
 
         let p = (main.x + main.w * 0.09, main.y + main.h * 0.36);
@@ -617,11 +639,20 @@ impl Scene for LoadingScene {
             .color(fade(WHITE, a))
             .draw();
 
+        // HUD 自定义：提示文本（tip）。没有 tip 的谱面也登记槽位，方便统一排版。
+        let tip_slot = crate::hud::slot_or(
+            ui,
+            "loading",
+            "tip",
+            crate::hud::Cap(true, true, true),
+            Rect::new(-0.91, top * 0.92 - 0.5, 1.5, 0.5),
+        );
         if let Some(tip) = &self.info.tip {
+            let k = (tip_slot.h / 0.5).clamp(0.25, 4.);
             ui.text(tip)
-                .pos(-0.91, top * 0.92)
+                .pos(tip_slot.x, tip_slot.bottom())
                 .anchor(0., 1.)
-                .size(0.47)
+                .size(0.47 * k)
                 .color(fade(WHITE, a))
                 .draw();
         }

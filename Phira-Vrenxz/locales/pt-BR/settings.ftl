@@ -353,3 +353,4 @@ sx-account-switching = Trocando de conta…
 sx-account-switched = Conta trocada
 sx-account-switch-failed = Falha ao trocar de conta
 sx-account-hint = Toque em uma conta para trocar, × remove da lista
+sx-about-us = About Us

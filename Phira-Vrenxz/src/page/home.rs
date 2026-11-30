@@ -445,6 +445,8 @@ impl HomePage {
         // ==== 游玩（主按钮）====
         let h_play = 0.135;
         let r_play = Rect::new(x0, 0.112, w, h_play);
+        // HUD 自定义：主页「游玩」主按钮（可移动 / 缩放）
+        let r_play = prpr::hud::slot_or(ui, "home", "play", prpr::hud::Cap(true, true, true), r_play);
         s.render_fader(ui, |ui| {
             ui.alpha(p, |ui| {
                 self.btn_play.build(ui, t, r_play, |ui, _| {
@@ -471,6 +473,11 @@ impl HomePage {
         let r_ach = Rect::new(x1 - btn * 3. - gap * 2., row_y, btn, btn);
         let r_res = Rect::new(x1 - btn * 2. - gap, row_y, btn, btn);
         let r_set = Rect::new(x1 - btn, row_y, btn, btn);
+        // HUD 自定义：消息 / 成就 / 资源包 / 设置 四个图标按钮
+        let r_msg = prpr::hud::slot_or(ui, "home", "msg", prpr::hud::Cap(true, true, true), r_msg);
+        let r_ach = prpr::hud::slot_or(ui, "home", "achievements", prpr::hud::Cap(true, true, true), r_ach);
+        let r_res = prpr::hud::slot_or(ui, "home", "respack", prpr::hud::Cap(true, true, true), r_res);
+        let r_set = prpr::hud::slot_or(ui, "home", "settings", prpr::hud::Cap(true, true, true), r_set);
         s.render_fader(ui, |ui| {
             ui.alpha(p, |ui| {
                 let mut draw_icon = |ui: &mut Ui, r: Rect, tex: &SafeTexture, dot: bool, frac: f32| {
@@ -515,6 +522,8 @@ impl HomePage {
                 let sub_h = 0.07;
                 let sub_w = 0.2;
                 let r_mini = Rect::new(x1 - sub_w, row_y + btn + 0.022, sub_w, sub_h);
+                // HUD 自定义：小游戏入口长条
+                let r_mini = prpr::hud::slot_or(ui, "home", "minigame", prpr::hud::Cap(true, true, true), r_mini);
                 self.btn_minigame.build(ui, t, r_mini, |ui, _| {
                     let sk = r_mini.h * MENU_SKEW;
                     fill_para(ui, r_mini, sk, Color::new(0.035, 0.037, 0.046, 0.88));

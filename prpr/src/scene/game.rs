@@ -3663,15 +3663,22 @@ impl Scene for GameScene {
         }
 
         // ===== 准度指示器（仿《冰与火之舞》：底部中央误差刻度条；HUD 自定义可移动/缩放） =====
-        if matches!(self.state, State::Playing) && !tm.paused() && self.res.config.indicator_enabled {
-            let now = self.res.time;
-            let ind = crate::hud::slot_or(
+        // 槽位**无条件登记**：暂停中 / 非演奏状态 / HUD 编辑预览时也能拖，不然一进编辑器
+        // 就看不见这个框（此前只在 Playing 且未暂停时才登记，导致「指示器调不了」）。
+        let ind = if self.res.config.indicator_enabled {
+            Some(crate::hud::slot_or(
                 ui,
                 "game",
                 "indicator",
                 crate::hud::Cap(true, true, true),
                 Rect::new(-0.3, -top - 0.16, 0.6, 0.014),
-            );
+            ))
+        } else {
+            None
+        };
+        let indicator_playing = matches!(self.state, State::Playing) && !tm.paused();
+        if let Some(ind) = ind.filter(|_| indicator_playing) {
+            let now = self.res.time;
             let slot_w = ind.w;
             let slot_h = ind.h;
             let slot_y = ind.y;
