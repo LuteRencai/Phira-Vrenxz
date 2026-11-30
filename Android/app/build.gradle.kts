@@ -12,8 +12,8 @@ android {
         applicationId = "luterencai.phiravrenxz.com"
         minSdk = 23
         targetSdk = 37
-        versionCode = 135
-        versionName = "1.3.33PRO"
+        versionCode = 136
+        versionName = "1.3.34PRO"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
