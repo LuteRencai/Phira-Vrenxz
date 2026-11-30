@@ -1505,12 +1505,22 @@ impl GameScene {
             }
 
             // 鐗堟湰姘村嵃锛堢敱 GUI 寮€鍏尘带鍒讹級
+            // 水印/帧率整块：HUD 自定义（可移动 / 缩放）
+            let (wdx, wdy, wk) = {
+                let def = Rect::new(pause_center.x + 0.08, pause_center.y - 0.12, 0.6, 0.24);
+                let s = crate::hud::slot_or(ui, "game", "watermark", crate::hud::Cap(true, true, true), def);
+                (
+                    s.x - def.x + (s.w - def.w) / 2.,
+                    s.y - def.y + (s.h - def.h) / 2.,
+                    (s.h / def.h).clamp(0.25, 4.),
+                )
+            };
             if res.config.show_watermark {
                 let wm_label = format!("Phira-Vrenxz v{}", "1.3.31PRO");
                 ui.text(&wm_label)
-                    .pos(pause_center.x + 0.08, pause_center.y)
+                    .pos(pause_center.x + 0.08 + wdx, pause_center.y + wdy)
                     .anchor(0., 0.5)
-                    .size(0.4)
+                    .size(0.4 * wk)
                     .color(semi_white(0.6))
                     .draw();
             }
@@ -1518,11 +1528,11 @@ impl GameScene {
             // 瀹炴椂甯х巼锛氭樉绀哄湪鐗堟湰姘村嵃姝ｄ笅鏂癸紙鎸囨暟骞虫粦锛岀ǔ瀹氭樉绀猴級
             if res.config.show_fps && self.fps_smooth > 0.0 {
                 let wm_label = format!("Phira-Vrenxz v{}", "1.3.31PRO");
-                let wm_h = ui.text(&wm_label).size(0.4).measure().h;
+                let wm_h = ui.text(&wm_label).size(0.4 * wk).measure().h;
                 ui.text(format!("FPS {:.0}", self.fps_smooth))
-                    .pos(pause_center.x + 0.08, pause_center.y + wm_h / 2. + 0.02)
+                    .pos(pause_center.x + 0.08 + wdx, pause_center.y + wdy + wm_h / 2. + 0.02 * wk)
                     .anchor(0., 0.)
-                    .size(0.36)
+                    .size(0.36 * wk)
                     .color(semi_white(0.85))
                     .draw();
             }
@@ -1603,12 +1613,30 @@ impl GameScene {
             let is_autoplay = res.config.autoplay();
             let autoplay_text_mode = is_autoplay && !res.config.autoplay_combo_style;
 
+            // Combo 整块（数字 + COMBO 标签）：HUD 自定义。默认矩形以原锚点为中心，
+            // 未编辑时位移/缩放都是 0/1，外观与改造前逐像素一致。
+            let combo_base = vec2(
+                res.config.combo_offset_x,
+                top + eps * 2. - (1. - p) * 0.4 + res.config.combo_offset_y,
+            );
+            let (cdx, cdy, ck) = {
+                let def = Rect::new(combo_base.x - 0.45, combo_base.y - 0.30, 0.9, 0.6);
+                let s = crate::hud::slot_or(ui, "game", "combo", crate::hud::Cap(true, true, true), def);
+                (
+                    s.center().x - def.center().x + (s.w - def.w) / 2.,
+                    s.center().y - def.center().y + (s.h - def.h) / 2.,
+                    (s.h / def.h).clamp(0.25, 4.),
+                )
+            };
+            let combo_dx = res.config.combo_offset_x + cdx;
+            let combo_dy = res.config.combo_offset_y + cdy;
+
             if (self.judge.combo() >= 3 || is_autoplay) && res.config.show_combo && !self.hp_running {
                 if legacy_aui {
-                    let combo_top = top + eps * 2. - (1. - p) * 0.4 + res.config.combo_offset_y;
+                    let combo_top = top + eps * 2. - (1. - p) * 0.4 + combo_dy;
                     let btm = self
                         .chart
-                        .with_element(ui, res, UIElement::ComboNumber, None, (res.config.combo_offset_x, combo_top + unit_h / 2.), |ui, c| {
+                        .with_element(ui, res, UIElement::ComboNumber, None, (combo_dx, combo_top + unit_h / 2.), |ui, c| {
                             if autoplay_text_mode {
                                 let text = &res.config.autoplay_display_text;
                                 let size = 0.45;
@@ -1635,9 +1663,9 @@ impl GameScene {
                     let combo_display = if combo_label.is_empty() { "COMBO" } else { combo_label };
 
                     self.chart
-                        .with_element(ui, res, UIElement::Combo, None, (res.config.combo_offset_x, combo_top + unit_h * 0.2), |ui, c| {
+                        .with_element(ui, res, UIElement::Combo, None, (combo_dx, combo_top + unit_h * 0.2), |ui, c| {
                             ui.text(if autoplay_text_mode { "" } else { combo_display })
-                                .pos(res.config.combo_offset_x, combo_top)
+                                .pos(combo_dx, combo_top)
                                 .anchor(0.5, 0.)
                                 .size(0.4)
                                 .color(c)
@@ -1646,13 +1674,13 @@ impl GameScene {
                 } else {
                     if autoplay_text_mode {
                         let text = &res.config.autoplay_display_text;
-                        let size = 0.6;
+                        let size = 0.6 * ck;
                         let color = Color::new(1.0, 0.8, 0.2, res.alpha);
                         let text_r = ui.text(text).size(size).measure();
-                        let y_pos = top + eps * 2. - (1. - p) * 0.4 + text_r.center().y + res.config.combo_offset_y;
-                        self.chart.with_element(ui, res, UIElement::ComboNumber, None, (res.config.combo_offset_x, y_pos), |ui, c| {
+                        let y_pos = top + eps * 2. - (1. - p) * 0.4 + text_r.center().y + combo_dy;
+                        self.chart.with_element(ui, res, UIElement::ComboNumber, None, (combo_dx, y_pos), |ui, c| {
                             ui.text(text)
-                                .pos(res.config.combo_offset_x, y_pos)
+                                .pos(combo_dx, y_pos)
                                 .anchor(0.5, 0.5)
                                 .size(size)
                                 .color(color)
@@ -1660,28 +1688,28 @@ impl GameScene {
                         });
                     } else {
                         let combo = format_number(self.judge.combo(), res.config.roman_numerals, res.config.chinese_numerals);
-                        let ct = ui.text(&combo).size(1.0).measure().center();
-                        let combo_y = top + eps * 2. - (1. - p) * 0.4 + ct.y + res.config.combo_offset_y;
-                        let btm = self.chart.with_element(ui, res, UIElement::ComboNumber, None, (res.config.combo_offset_x, combo_y), |ui, c| {
+                        let ct = ui.text(&combo).size(1.0 * ck).measure().center();
+                        let combo_y = top + eps * 2. - (1. - p) * 0.4 + ct.y + combo_dy;
+                        let btm = self.chart.with_element(ui, res, UIElement::ComboNumber, None, (combo_dx, combo_y), |ui, c| {
                             ui.text(&combo)
-                                .pos(res.config.combo_offset_x, combo_y)
+                                .pos(combo_dx, combo_y)
                                 .anchor(0.5, 0.5)
-                                .size(1.0)
+                                .size(1.0 * ck)
                                 .color(c)
                                 .draw_using(&PGR_FONT)
                                 .bottom()
                         });
-                        let ct = ui.text("COMBO").size(0.4).measure().center();
+                        let ct = ui.text("COMBO").size(0.4 * ck).measure().center();
                         let combo_top = btm + 0.01 + ct.y;
 
                         let combo_label = res.config.custom_combo_text();
                         let combo_display = if combo_label.is_empty() { "COMBO" } else { combo_label };
 
-                        self.chart.with_element(ui, res, UIElement::Combo, None, (res.config.combo_offset_x, combo_top), |ui, c| {
+                        self.chart.with_element(ui, res, UIElement::Combo, None, (combo_dx, combo_top), |ui, c| {
                             ui.text(combo_display)
-                                .pos(res.config.combo_offset_x, combo_top)
+                                .pos(combo_dx, combo_top)
                                 .anchor(0.5, 0.5)
-                                .size(0.4)
+                                .size(0.4 * ck)
                                 .color(c)
                                 .draw_using(&PGR_FONT);
                         });
@@ -3634,13 +3662,22 @@ impl Scene for GameScene {
             );
         }
 
-        // ===== 准度指示器（仿《冰与火之舞》：底部中央误差刻度条） =====
+        // ===== 准度指示器（仿《冰与火之舞》：底部中央误差刻度条；HUD 自定义可移动/缩放） =====
         if matches!(self.state, State::Playing) && !tm.paused() && self.res.config.indicator_enabled {
             let now = self.res.time;
-            let slot_w = 0.6;
-            let slot_h = 0.014;
-            let slot_y = -top - 0.16;
-            let slot_x = -slot_w / 2.0;
+            let ind = crate::hud::slot_or(
+                ui,
+                "game",
+                "indicator",
+                crate::hud::Cap(true, true, true),
+                Rect::new(-0.3, -top - 0.16, 0.6, 0.014),
+            );
+            let slot_w = ind.w;
+            let slot_h = ind.h;
+            let slot_y = ind.y;
+            let slot_x = ind.x;
+            // 装饰（中央基准线 / 判定参考线 / 刻度块）按槽位高度等比缩放
+            let k = (slot_h / 0.014).clamp(0.2, 8.);
             let half = slot_w / 2.0;
             let phigros = self.res.config.indicator_delay_phigros;
             let phira_color = self.res.config.indicator_color_phira;
@@ -3658,7 +3695,7 @@ impl Scene for GameScene {
             );
             // 中央 0ms 基准线
             ui.fill_rect(
-                Rect::new(-0.002, slot_y - 0.045, 0.004, 0.09),
+                Rect::new(slot_x + half - 0.002 * k, slot_y - 0.045 * k, 0.004 * k, 0.09 * k),
                 Color::new(1., 1., 1., 0.55 * alpha),
             );
             // Perfect / Good 区间分界参考线
@@ -3666,7 +3703,7 @@ impl Scene for GameScene {
             let lg = (crate::judge::LIMIT_GOOD as f32 / limit) * half;
             for x in [lp, -lp, lg, -lg] {
                 ui.fill_rect(
-                    Rect::new(x - 0.001, slot_y - 0.006, 0.002, slot_h + 0.012),
+                    Rect::new(slot_x + half + x - 0.001 * k, slot_y - 0.006 * k, 0.002 * k, slot_h + 0.012 * k),
                     Color::new(1., 1., 1., 0.28 * alpha),
                 );
             }
@@ -3697,7 +3734,7 @@ impl Scene for GameScene {
                     }
                 };
                 ui.fill_rect(
-                    Rect::new(cx - 0.006, slot_y - 0.032, 0.012, 0.064),
+                    Rect::new(cx - 0.006 * k, slot_y - 0.032 * k, 0.012 * k, 0.064 * k),
                     color,
                 );
             }
