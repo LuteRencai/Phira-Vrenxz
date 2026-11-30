@@ -14,11 +14,11 @@ use super::{
 use crate::{
     bin::BinaryReader,
     config::{Config, HpMode, JudgePreset, Mods},
-    core::{copy_fbo, internal_id, BadNote, Chart, ChartExtra, Effect, Matrix, Point, Resource, UIElement, Vector, PGR_FONT},
+    core::{copy_fbo, internal_id, BadNote, Chart, ChartExtra, Effect, Matrix, Point, Resource, UIElement, Vector, Zone, PGR_FONT},
     ext::{format_number, get_viewport, parse_time, poll_future, screen_aspect, semi_black, semi_white, draw_parallelogram, draw_parallelogram_ex, draw_text_aligned, LocalTask, RectExt, SafeTexture, ScaleType, PARALLELOGRAM_SLOPE},
     fs::{fs_from_file, load_info, FileSystem},
     info::{ChartFormat, ChartInfo},
-    judge::{icon_index, Judge},
+    judge::{icon_index, Judge, JudgeStatus},
     parse::{parse_extra, parse_pec, parse_phigros, parse_rpe},
     task::Task,
     time::TimeManager,
@@ -87,6 +87,7 @@ fn draw_life_text(ui: &mut Ui, s: &str, x: f32, y: f32, size: f32, ax: f32, ay: 
 use std::{
     any::Any,
     cell::RefCell,
+    collections::HashMap,
     fs::File,
     io::{Cursor, ErrorKind},
     ops::{Deref, DerefMut, Range},
@@ -208,6 +209,43 @@ fn notify_paused(hook: Option<&Arc<dyn Fn(bool) + Send + Sync>>, paused: bool) {
     }
 }
 
+/// [噪域模式] 鼠标指针是否还在游戏窗口里。
+/// macroquad 的 mouse_position 在指针移出窗口后会「卡」在最后位置上不再更新，
+/// 所以 Windows 下直接用 Win32 查前台窗口的客户区与真实光标位置比较。
+#[cfg(target_os = "windows")]
+fn cursor_in_game_window() -> bool {
+    use windows_sys::Win32::Foundation::{POINT, RECT};
+    use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetClientRect, GetCursorPos, GetForegroundWindow};
+
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.is_null() {
+            return false;
+        }
+        let mut rect = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        if GetClientRect(hwnd, &mut rect) == 0 {
+            return false;
+        }
+        let mut tl = POINT { x: 0, y: 0 };
+        let mut br = POINT { x: rect.right, y: rect.bottom };
+        if ClientToScreen(hwnd, &mut tl) == 0 || ClientToScreen(hwnd, &mut br) == 0 {
+            return false;
+        }
+        let mut cur = POINT { x: 0, y: 0 };
+        if GetCursorPos(&mut cur) == 0 {
+            return false;
+        }
+        cur.x >= tl.x && cur.x < br.x && cur.y >= tl.y && cur.y < br.y
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn cursor_in_game_window() -> bool {
+    let (mx, my) = mouse_position();
+    mx >= 0. && my >= 0. && mx <= screen_width() && my <= screen_height()
+}
+
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen::prelude::wasm_bindgen]
 extern "C" {
@@ -278,6 +316,13 @@ pub struct GameScene {
     life_bar_mat: Option<life_bar::LifeBarMaterial>,
     /// HP 扣血判重：上一帧判定统计
     last_counts: [u32; 4],
+    /// [噪域模式] 开关与本帧噪域快照（噪域 + 线 id + Note id，谱面坐标）
+    noise_mod: bool,
+    noise_zones: Vec<(Zone, usize, u32)>,
+    /// [噪域模式] 每个噪域上次扣血的时间（防止贴着一个噪域每帧掉血）
+    noise_damage: HashMap<(usize, u32), f64>,
+    /// [噪域模式] 已经连续多久没摸屏幕（秒），超过阈值强制暂停
+    noise_idle: f32,
     /// [HP 血量模式] 失败演出音效（HP 耗尽时播放 TrackCrash）
     crash_sfx: Option<Sfx>,
     /// [HP 血量模式] 失败演出计时：HP 耗尽后红屏→黑屏→结算；None 表示未触发
@@ -717,15 +762,28 @@ impl GameScene {
         };
         judge.set_challenge(limits, challenge.is_some());
 
+        // 调试钩子：PHIRA_NOISE_ZONE=1 时强制开启噪域模式（省得每局手动点开关）
+        if std::env::var_os("PHIRA_NOISE_ZONE").is_some() {
+            res.config.mods.insert(Mods::NOISE_ZONE);
+        }
+        if res.config.noise_zone() {
+            // 噪域绘制受全局噪域总开关控制，噪域模式必须打开它
+            res.config.noise_enabled = true;
+        }
         // [HP 血量模式] 课题里 HP 由课题页显式决定（开/关），关掉就是真的关，
         // 不能再用普通游玩的 config.hp 兜底把它顶回来；只有非课题局才走全局 mod。
         let hp_cfg = match challenge.as_ref() {
             Some(c) => c.hp,
             None => (matches!(mode, GameMode::Normal) && !preview_mode).then(|| res.config.hp_config()).flatten(),
         };
-        let (hp, hp_max, hp_lose, hp_running) = match hp_cfg {
-            Some(c) => (c.max_hp, c.max_hp, c.lose_condition, true),
-            None => (0., 0., HpLoseCondition::BadOrMiss, false),
+        let (hp, hp_max, hp_lose, hp_running) = if res.config.noise_zone() {
+            // [噪域模式] 强制 200 HP（和 HpMode::Hp200 一致），扣血只由碰噪域触发
+            (200., 200., HpLoseCondition::BadOrMiss, true)
+        } else {
+            match hp_cfg {
+                Some(c) => (c.max_hp, c.max_hp, c.lose_condition, true),
+                None => (0., 0., HpLoseCondition::BadOrMiss, false),
+            }
         };
 
         let lyrics = std::mem::take(&mut chart.extra.lyrics);
@@ -750,6 +808,10 @@ impl GameScene {
             life_flash: 0.0,
             life_bar_mat: None,
             last_counts: [0; 4],
+            noise_mod: res.config.noise_zone(),
+            noise_zones: Vec::new(),
+            noise_damage: HashMap::new(),
+            noise_idle: 0.,
             crash_sfx,
             fail_timer: None,
             retries_left: res.config.auto_retry,
@@ -1246,6 +1308,156 @@ impl GameScene {
     /// 鏆傚仠鎸夐挳锛堝乏涓婅鐨勫皬鏂瑰潡锛変腑蹇冧綅缃紝`p` 鐢?[`Self::pause_button_progress`] 缁欏嚭銆?
     fn pause_button_center(&self, p: f32) -> Point {
         pause_button_center(self.res.aspect_ratio, p)
+    }
+
+    /// [噪域模式] 每帧刷新噪域：Note 当前位置 = 判定线变换 × Note 自身变换的原点；
+    /// 指针（PC 鼠标 / 手机手指）落在噪域内扣 10 HP（同一噪域 0.6s 内不重复扣），
+    /// PC 上鼠标移出游戏窗口、手机上手指离开屏幕，都会强制暂停。
+    fn update_noise_zone(&mut self, tm: &mut TimeManager) -> Result<()> {
+        self.noise_zones.clear();
+        self.chart.mod_zones.clear();
+        if !self.noise_mod {
+            return Ok(());
+        }
+        let t = self.res.time;
+        let aspect = self.res.aspect_ratio as f64;
+        // Note 本体尺寸：宽度 = note_width，高度按贴图比例
+        let double_hint = self.res.config.double_hint;
+        let base_scale = self.res.note_width;
+        // 先取好每条线的当前变换，避免后面可变借用 lines 时冲突
+        let line_trs: Vec<Matrix> = self
+            .chart
+            .lines
+            .iter()
+            .map(|line| line.now_transform(&self.res, &self.chart.lines))
+            .collect();
+        for (line_id, line) in self.chart.lines.iter_mut().enumerate() {
+            // Note 相对判定线的纵向位置 = (note.height - 判定线当前高度) / aspect * 速度，
+            // 和 Note 渲染完全同一套公式，这样噪域才会像 Note 一样朝判定线下落
+            let line_h = line.height.now();
+            let speed_mul = line.ctrl_obj.borrow().y.now_opt().unwrap_or(1.) as f64;
+            let line_tr = line_trs[line_id];
+            for (id, note) in line.notes.iter_mut().enumerate() {
+                if !matches!(note.judge, JudgeStatus::NotJudged) {
+                    continue;
+                }
+                // 只保留已经进入画面（含刚过判定线）的 Note；太远的先不生成
+                let dt = note.time - t;
+                if dt > 8.0 || dt < -0.3 {
+                    continue;
+                }
+                note.object.set_time(t);
+                let spd = note.speed * speed_mul;
+                let base = ((note.height - line_h as f64) / aspect * spd) as f32;
+                let local = Point::new(
+                    note.object.translation.0.now(),
+                    note.object.translation.1.now() + base,
+                );
+                let p = line_tr.transform_point(&local);
+                if !p.x.is_finite() || !p.y.is_finite() {
+                    continue;
+                }
+                // 屏幕外（上方还没下来 / 下方已经过去）不生成噪域
+                let y_lim = 1. / self.res.aspect_ratio;
+                if p.y > y_lim + 0.25 || p.y < -y_lim - 0.3 {
+                    continue;
+                }
+                // 噪域朝向 = 判定线旋转 × Note 自身旋转，跟 Note 完全一致
+                let rot_m = line_tr * note.object.now_rotation();
+                let angle = f32::atan2(rot_m[(1, 0)], rot_m[(0, 0)]);
+                // 噪域大小 = Note 贴图大小再稍微放大一点，保证噪域纹理能看清
+                let tex = &self
+                    .res
+                    .res_pack
+                    .style_for(double_hint && note.multiple_hint, false)
+                    .click;
+                let widen = 1.15;
+                let half_x = base_scale * widen;
+                let half_y = (base_scale * tex.height() / tex.width().max(1.) * widen).max(0.05);
+                let zone = Zone {
+                    center: Vector::new(p.x, p.y),
+                    half: Vector::new(half_x, half_y),
+                    angle,
+                    invert: false,
+                    // 一律画成「生效中的噪域」，不能画成谱面里那种未激活虚线层
+                    active: true,
+                    ready: false,
+                    opacity: 1.,
+                };
+                self.noise_zones.push((zone.clone(), line_id, id as u32));
+                self.chart.mod_zones.push(zone);
+            }
+        }
+
+        // 手指 / 鼠标位置：屏幕 (x, y) → 谱面坐标 (x, -y)
+        let mut points: Vec<Vector> = crate::judge::Judge::get_touches()
+            .iter()
+            .map(|it| Vector::new(it.position.x, -it.position.y))
+            .collect();
+        // 桌面端：鼠标指针本身就是手指（不用按住），指针移出游戏窗口 = 松手
+        if points.is_empty() && cursor_in_game_window() {
+            let vp = get_viewport();
+            let (mx, my) = mouse_position();
+            let x = (mx - vp.0 as f32) / vp.2 as f32 * 2. - 1.;
+            let y = ((my - (screen_height() - (vp.1 + vp.3) as f32)) / vp.3 as f32 * 2. - 1.)
+                / (vp.2 as f32 / vp.3 as f32);
+            points.push(Vector::new(x, -y));
+        }
+
+        // 碰噪域扣血：把指针变换进噪域自身坐标系做矩形判定
+        const GRACE: f64 = 0.6;
+        for (zone, lid, nid) in &self.noise_zones {
+            let (s, c) = zone.angle.sin_cos();
+            let hit = points.iter().any(|p| {
+                let d = *p - zone.center;
+                let lx = d.x * c + d.y * s;
+                let ly = -d.x * s + d.y * c;
+                lx.abs() <= zone.half.x && ly.abs() <= zone.half.y
+            });
+            if !hit {
+                continue;
+            }
+            let key = (*lid, *nid);
+            if self.noise_damage.get(&key).is_some_and(|&until| t < until) {
+                continue;
+            }
+            self.noise_damage.insert(key, t + GRACE);
+            self.hp = (self.hp - 10.).max(0.);
+            self.life_flash = 0.15;
+        }
+        self.noise_damage.retain(|_, until| *until > t - 1.0);
+
+        // 离开屏幕（PC 上指鼠标移出游戏窗口）或窗口失焦 → 强制暂停
+        // 离线渲染没有真实指针，跳过这套暂停，否则会录出暂停画面
+        let no_pointer_env = std::env::var_os("PHIRA_RENDER_MODE").is_some();
+        if points.is_empty() && !self.res.config.offline_mode && !no_pointer_env {
+            self.noise_idle += get_frame_time().min(0.1);
+            // PC 上鼠标一出去就停（0.1s 缓冲防抖），手机上松手 0.4s 才停
+            let limit = if cfg!(target_os = "android") { 0.4 } else { 0.10 };
+            if self.noise_idle > limit {
+                self.noise_idle = 0.;
+                self.pause_need_blur = true;
+                self.pause(tm)?;
+            }
+        } else {
+            self.noise_idle = 0.;
+        }
+
+        // HP 耗尽：与血条模式同一套失败演出
+        if self.hp <= 0. && !self.dead {
+            self.dead = true;
+            if let Some(cfg) = &self.challenge {
+                if let Ok(mut s) = cfg.session.lock() {
+                    s.aborted = true;
+                }
+            }
+            if let Some(sfx) = &mut self.crash_sfx {
+                crate::judge::play_sfx(sfx, &self.res.config);
+            }
+            let _ = self.music.pause();
+            self.fail_timer = Some(0.0);
+        }
+        Ok(())
     }
 
     fn ui(&mut self, ui: &mut Ui, tm: &mut TimeManager) -> Result<()> {
@@ -2804,6 +3016,10 @@ impl Scene for GameScene {
             }
             self.judge.update(&mut self.res, &mut self.chart, &mut self.bad_notes);
             self.gl.quad_gl.viewport(None);
+            // [噪域模式] 用 Note 位置生成噪域：躲噪域 + 离屏暂停
+            if self.noise_mod && self.mode == GameMode::Normal {
+                self.update_noise_zone(tm)?;
+            }
             if crate::replay::is_recording() && self.judge.hit_generation() != self.replay_hit_gen {
                 self.replay_hit_gen = self.judge.hit_generation();
                 let hits: Vec<_> = self
@@ -3230,6 +3446,9 @@ impl Scene for GameScene {
                 // DisabledBlock/TouchEffect/GlowMask/EdgeMask/BlockCompose/SubtractBlockBlender/
                 // BlockSprite），失效手指触摸标记一并由 render_block_overlay 绘制
                 self.chart.render_block_overlay(res);
+
+                // [噪域模式] 本帧由 Note 生成的噪域（官方噪域 shader 同一套绘制）
+                self.chart.render_mod_noise_zones(res);
             },
         );
 

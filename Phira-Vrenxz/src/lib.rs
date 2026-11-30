@@ -44,6 +44,7 @@ mod tabs;
 mod tags;
 mod threed;
 mod uml;
+mod webview;
 mod xcsim;
 mod xcsim_theme;
 
@@ -276,7 +277,15 @@ extern "C" {
 }
 
 pub fn set_fullscreen_mode(fullscreen: bool) {
-    macroquad::window::set_fullscreen(fullscreen);
+    // Windows 上不走独占全屏，改成无边框窗口铺满屏幕：独占全屏会把窗口里的
+    // WebView 子窗口（小游戏网页）盖住，无边框窗口就是普通窗口，叠得住。
+    #[cfg(target_os = "windows")]
+    let handled = crate::webview::set_borderless_fullscreen(fullscreen);
+    #[cfg(not(target_os = "windows"))]
+    let handled = false;
+    if !handled {
+        macroquad::window::set_fullscreen(fullscreen);
+    }
     #[cfg(target_os = "windows")]
     unsafe {
         let class: Vec<u16> = "Shell_TrayWnd\0".encode_utf16().collect();
@@ -287,7 +296,7 @@ pub fn set_fullscreen_mode(fullscreen: bool) {
     }
 }
 
-mod dir {
+pub(crate) mod dir {
     use anyhow::Result;
 
     use crate::{CACHE_DIR, DATA_PATH};
@@ -625,9 +634,14 @@ async fn the_main() -> Result<()> {
 
     let mut paused = false;
 
+    // 启动一律窗口化，不自动进全屏（要全屏自己按 F11 或去设置里开）。
+    // 同时把配置里的残留状态清掉，避免下次启动又试图全屏、界面状态对不上。
     #[cfg(target_os = "windows")]
     if get_data().config.fullscreen_mode {
-        set_fullscreen_mode(true);
+        let data = get_data_mut();
+        data.config.fullscreen_mode = false;
+        drop(data);
+        let _ = save_data();
     }
 
     #[cfg(target_os = "windows")]
@@ -757,6 +771,9 @@ async fn the_main() -> Result<()> {
         // of fighting the renderer for every frame.
         let limit = if crate::render::is_rendering() {
             30.0
+        } else if crate::webview::is_open() {
+            // 网页开着时游戏画面被完全盖住，没必要还满速刷帧抢 GPU
+            30.0
         } else {
             get_data().config.fps_limit as f32
         };
@@ -793,7 +810,10 @@ fn build_global_window_conf(render_opts: Option<&render::RenderOptions>) -> Conf
             .ok()
             .and_then(|r| std::fs::read_to_string(std::path::Path::new(&r).join("data.json")).ok())
             .and_then(|s| serde_json::from_str::<Data>(&s).ok());
-        conf.fullscreen = data.as_ref().is_some_and(|d| d.config.fullscreen_mode);
+        // 窗口一律先按普通窗口建出来，全屏由 set_fullscreen_mode 里的
+        // 「无边框铺满屏幕」来做。若让 miniquad 直接建成全屏（WS_POPUP），
+        // 之后关全屏能恢复的样式就还是全屏那一套，等于被锁死在全屏。
+        conf.fullscreen = false;
         conf.platform.swap_interval = Some(
             if data.as_ref().is_some_and(|d| d.config.vsync && !d.config.eff_vsync_off()) { 1 } else { 0 },
         );

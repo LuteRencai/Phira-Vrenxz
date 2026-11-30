@@ -6,13 +6,16 @@ import android.graphics.Insets;
 import android.os.Build;
 import android.view.View;
 import android.view.WindowInsets;
-import android.widget.LinearLayout;
+import android.widget.FrameLayout;
 
 /**
- * 用于承载 {@link QuadSurface} 的布局，处理系统栏 / IME 的 insets，
+ * 用于承载 {@link QuadSurface}（以及叠在上面的内置网页 WebView）的布局，处理系统栏 / IME 的 insets，
  * 在横屏弹出键盘等场景避免内容被遮挡。
+ *
+ * <p>必须是 FrameLayout 这类层叠布局：竖排 LinearLayout 会被第一个 MATCH_PARENT 的子 View 吃满高度，
+ * 后加的 WebView 只剩 0 高，网页就看不见了。</p>
  */
-public class ResizingLayout extends LinearLayout implements View.OnApplyWindowInsetsListener {
+public class ResizingLayout extends FrameLayout implements View.OnApplyWindowInsetsListener {
 
     private boolean imeResizeEnabled = true;
 

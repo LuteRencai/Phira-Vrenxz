@@ -220,8 +220,7 @@ pub struct LibraryPage {
 }
 
 impl LibraryPage {
-    pub fn new(icons: Arc<Icons>, rank_icons: [SafeTexture; 8]) -> Result<Self> {
-        NEED_UPDATE.store(true, Ordering::Relaxed);
+    pub fn new(icons: Arc<Icons>, rank_icons: [SafeTexture; 8]) -> Result<Self> {        NEED_UPDATE.store(true, Ordering::Relaxed);
         let icon_star = icons.star.clone();
         let new_list = |ty| ChartList::new(ty, Arc::clone(&icons), rank_icons.clone());
         Ok(Self {
@@ -356,6 +355,16 @@ impl LibraryPage {
     pub fn new_course(icons: Arc<Icons>, rank_icons: [SafeTexture; 8]) -> Result<Self> {
         let mut page = Self::new(icons, rank_icons)?;
         page.enter_course_state();
+        Ok(page)
+    }
+
+    /// 以「躲避噪域」状态打开谱面库（小游戏入口用）：
+    /// 点任意谱面直接用噪域模式开打，不经过选歌页。
+    pub fn new_noise_zone(icons: Arc<Icons>, rank_icons: [SafeTexture; 8]) -> Result<Self> {
+        let mut page = Self::new(icons, rank_icons)?;
+        for list in page.tabs.iter_mut() {
+            list.view.noise_zone_mode = true;
+        }
         Ok(page)
     }
 

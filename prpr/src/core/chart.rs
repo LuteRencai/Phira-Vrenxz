@@ -55,6 +55,8 @@ pub struct Chart {
     next_block_frame: RefCell<(Option<(f64, f32, usize)>, Vec<super::rpe_next_block::Sample>)>,
     /// Chart-space positions of touches blocked by the zones this frame.
     pub blocked_touches: Vec<(u64, Vector)>,
+    /// [噪域模式] 本帧由 Note 位置生成的噪域（每帧由 GameScene 重填，仅用于绘制）。
+    pub mod_zones: Vec<Zone>,
     block_frame: RefCell<BlockFrame>,
     rpe_block_markers: Vec<usize>,
     line_transforms: Vec<Matrix>,
@@ -123,6 +125,7 @@ impl Chart {
             next_single_inversion: false,
             next_block_frame: RefCell::default(),
             blocked_touches: Vec::new(),
+            mod_zones: Vec::new(),
             block_frame: RefCell::default(),
             rpe_block_markers,
             line_transforms: Vec::new(),
@@ -479,8 +482,25 @@ impl Chart {
         }
     }
 
-    fn block_zones(&self, res: &Resource) -> std::cell::Ref<'_, [Zone]> {
-        // [谱面揭晓] Reveal 全景缩放下视野扩大 1/scale 倍，首层剔除必须使用
+    /// [噪域模式] 画本帧由 Note 位置生成的噪域（复用官方噪域 shader 与触摸标记）。
+    pub fn render_mod_noise_zones(&self, res: &mut Resource) {
+        if self.mod_zones.is_empty() {
+            return;
+        }
+        let flip_x = res.config.flip_x();
+        res.apply_model_of(
+            &Matrix::identity().append_nonuniform_scaling(&Vector::new(if flip_x { -1. } else { 1. }, -1.)),
+            |res| draw_zones_with_touches(res, res.aspect_ratio, &self.mod_zones, &self.blocked_touches, flip_x),
+        );
+        if res.config.sample_count > 1 {
+            unsafe { macroquad::window::get_internal_gl() }.flush();
+            if let Some(target) = &res.chart_target {
+                target.blit();
+            }
+        }
+    }
+
+    fn block_zones(&self, res: &Resource) -> std::cell::Ref<'_, [Zone]> {        // [谱面揭晓] Reveal 全景缩放下视野扩大 1/scale 倍，首层剔除必须使用
         // 扩大后的边界（zone_on_screen_lim），否则全景视野内但全屏 NDC 之外的
         // Zone 会被误丢弃，噪域边缘宽度缺失并随 Zone 动画在边界处频繁闪烁。
         // 第二层 scale_zones_for_render 仍按缩放后的 ±1 边界剔除，不受影响。

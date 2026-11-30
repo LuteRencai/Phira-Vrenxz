@@ -240,6 +240,10 @@ impl Note {
         if res.config.mods.contains(Mods::GHOST) {
             color.a *= 0.35;
         }
+        // [噪域模式] Note 本体不画：它已经变成那里的一团噪域
+        if res.config.noise_zone() {
+            color.a = 0.;
+        }
         let spd = self.speed * ctrl_obj.y.now_opt().unwrap_or(1.) as f64;
 
         let line_height = config.line_height / res.aspect_ratio as f64 * spd;

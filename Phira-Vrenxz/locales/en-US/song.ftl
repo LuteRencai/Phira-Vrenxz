@@ -126,6 +126,8 @@ mods-fx-scanline = Scanline
 mods-fx-scanline-sub = Retro CRT scanline effect.
 mods-fx-glitch = Glitch
 mods-fx-glitch-sub = Signal glitch / tearing effect.
+mods-noise-zone = Noise Zone
+mods-noise-zone-sub = Every note becomes a noise zone. Dodge with your finger. Touching one costs 10 HP (200 HP). Lift your finger and the game pauses.
 
 rate-failed = Rate failed.
 rate-done = Rated successfully.

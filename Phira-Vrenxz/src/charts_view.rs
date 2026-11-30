@@ -14,8 +14,8 @@ use core::f32;
 use macroquad::prelude::*;
 use prpr::{
     core::{Tweenable, BOLD_FONT},
-    ext::{semi_black, semi_white, RectExt, SafeTexture},
-    scene::{show_message, NextScene},
+    ext::{poll_future, semi_black, semi_white, LocalTask, RectExt, SafeTexture},
+    scene::{show_error, show_message, NextScene},
     ui::{button_hit, button_hit_large, DRectButton, LongTouchState, Scroll, Ui},
 };
 use std::{
@@ -111,6 +111,12 @@ pub struct ChartsView {
     pub multi_select: Option<Vec<ChartRef>>,
     /// 多选上限（课题模式为 3）；`None` 表示不限制（普通多选导出等）。
     pub selection_limit: Option<usize>,
+
+    /// [躲避噪域] 点谱面直接以噪域模式开打，不进选歌页
+    pub noise_zone_mode: bool,
+    launch_task: LocalTask<Result<NextScene>>,
+    /// 噪域模式载入完成、等着交给场景栈的场景
+    pending_scene: Option<NextScene>,
 }
 
 impl ChartsView {
@@ -143,6 +149,9 @@ impl ChartsView {
 
             multi_select: None,
             selection_limit: None,
+            noise_zone_mode: false,
+            launch_task: None,
+            pending_scene: None,
         }
     }
 
@@ -287,6 +296,33 @@ impl ChartsView {
                         }
 
                         button_hit();
+                        // [躲避噪域] 直接从谱面库开打：跳过选歌页，用噪域模式进谱
+                        if self.noise_zone_mode {
+                            let Some(path) = chart.local_path.clone() else {
+                                show_message("请先下载此谱面").warn();
+                                continue;
+                            };
+                            if self.launch_task.is_some() {
+                                continue;
+                            }
+                            self.launch_task = crate::scene::SongScene::global_launch_preview(
+                                chart.info.id,
+                                &path,
+                                prpr::config::Mods::NOISE_ZONE,
+                                prpr::config::HpMode::Off,
+                                prpr::scene::GameMode::Normal,
+                                None,
+                                None,
+                                None,
+                                false,
+                                false,
+                                false,
+                                None,
+                                false,
+                                None,
+                            )?;
+                            continue;
+                        }
                         let is_xcsim = chart.chart_type == crate::page::ChartType::XCSim;
                         let download_path = chart.info.id.map(|it| {
                             if is_xcsim {
@@ -380,6 +416,21 @@ impl ChartsView {
     }
 
     pub fn update(&mut self, t: f32) -> Result<bool> {
+        // [躲避噪域] 谱面载入完成后，把场景交给页面栈
+        if let Some(task) = &mut self.launch_task {
+            if let Some(res) = poll_future(task.as_mut()) {
+                self.launch_task = None;
+                match res {
+                    Ok(scene) => {
+                        self.pending_scene = Some(match scene {
+                            NextScene::Replace(scene) => NextScene::Overlay(scene),
+                            other => other,
+                        })
+                    }
+                    Err(err) => show_error(err),
+                }
+            }
+        }
         let refreshed = self.can_refresh && self.scroll.y_scroller.pulled;
         self.chart_menu.update(t);
         self.scroll.update(t);
@@ -669,6 +720,9 @@ impl ChartsView {
     }
 
     pub fn next_scene(&mut self) -> Option<NextScene> {
+        if let Some(scene) = self.pending_scene.take() {
+            return Some(scene);
+        }
         if let Some(transit) = &mut self.transit {
             if transit.done {
                 return transit.next_scene.take();

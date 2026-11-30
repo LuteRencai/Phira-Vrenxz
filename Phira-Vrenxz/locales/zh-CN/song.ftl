@@ -143,6 +143,8 @@ mods-fx-scanline = 扫描线
 mods-fx-scanline-sub = 复古 CRT 扫描线特效
 mods-fx-glitch = 故障
 mods-fx-glitch-sub = 信号故障 / 画面撕裂特效
+mods-noise-zone = 噪域模式
+mods-noise-zone-sub = 全部 Note 化为噪域，手指躲开；碰一下 -10 HP（200 HP），松手即暂停
 
 rate-failed = 评分失败
 rate-done = 评分成功

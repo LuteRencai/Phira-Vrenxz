@@ -343,6 +343,12 @@ impl MainScene {
         if std::env::var("PHIRA_PAGE").ok().as_deref() == Some("phigros") {
             sf.pages.push(Box::new(PhigrosLibraryPage::new()));
         }
+        // 调试：直接打开小游戏页看版式
+        if std::env::var_os("PHIRA_MINIGAME").is_some() {
+            let icons = std::sync::Arc::new(crate::icons::Icons::new().await?);
+            sf.pages
+                .push(Box::new(crate::page::MinigamePage::new(icons)));
+        }
         prpr::hud::selftest();
         Ok(sf)
     }

@@ -2155,6 +2155,8 @@ impl SongScene {
             item(tl!("mods-fx-tv"), Some(tl!("mods-fx-tv-sub")), Mods::FX_TV);
             item(tl!("mods-fx-scanline"), Some(tl!("mods-fx-scanline-sub")), Mods::FX_SCANLINE);
             item(tl!("mods-fx-glitch"), Some(tl!("mods-fx-glitch-sub")), Mods::FX_GLITCH);
+            // [噪域模式] 全部 Note 变噪域，手指躲噪域，碰一下 -10 HP，松手即暂停
+            item(tl!("mods-noise-zone"), Some(tl!("mods-noise-zone-sub")), Mods::NOISE_ZONE);
 
             // [HP 血量模式] 普通游玩 HP mod：档位循环 Off -> 1 -> 20 -> 50 -> 100 -> 200
             {

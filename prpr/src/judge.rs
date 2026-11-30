@@ -616,7 +616,7 @@ impl Judge {
     }
 
     pub fn update(&mut self, res: &mut Resource, chart: &mut Chart, bad_notes: &mut Vec<BadNote>) {
-        if res.config.autoplay() {
+        if res.config.autoplay() || res.config.noise_zone() {
             self.auto_play_update(res, chart);
             return;
         }

@@ -228,6 +228,8 @@ pub fn parse_cli() -> Option<RenderOptions> {
     if !args.iter().any(|a| a == "--render") {
         return None;
     }
+    // 让 GameScene 知道自己在离线渲染：没有真实指针，别把“鼠标离开窗口”当成暂停
+    std::env::set_var("PHIRA_RENDER_MODE", "1");
 
     let mut opts = RenderOptions::default();
     let mut input: Option<PathBuf> = None;

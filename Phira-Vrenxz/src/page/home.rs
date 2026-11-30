@@ -1,7 +1,8 @@
 prpr_l10n::tl_file!("home");
 use super::{
-    load_font_with_cksum, set_bold_font, AchievementPage, CharacterPage, LibraryPage, NextPage, Page,
-    PhigrosLibraryPage, ResPackPage, SFader, SettingsPage, SharedState, BOLD_FONT_CKSUM,
+    load_font_with_cksum, set_bold_font, AchievementPage, CharacterPage, LibraryPage, MinigamePage,
+    NextPage, Page, PhigrosLibraryPage, ResPackPage, SFader, SettingsPage, SharedState,
+    BOLD_FONT_CKSUM,
 };
 use super::message::MessagePage;
 use crate::{
@@ -105,6 +106,8 @@ pub struct HomePage {
     btn_user: DRectButton,
     btn_message: DRectButton,
     btn_achievements: DRectButton,
+    /// 小游戏入口（图标行下面的细长条）
+    btn_minigame: DRectButton,
     btn_chapter: DRectButton,
 
     next_page: Option<NextPage>,
@@ -191,6 +194,7 @@ impl HomePage {
             btn_user: DRectButton::new().with_delta(-0.003),
             btn_message: DRectButton::new().with_delta(-0.004).with_elevation(0.),
             btn_achievements: DRectButton::new().with_delta(-0.004).with_elevation(0.),
+            btn_minigame: DRectButton::new().with_delta(-0.004).with_elevation(0.),
             btn_chapter: DRectButton::new().with_delta(-0.004).with_elevation(0.),
 
             next_page: None,
@@ -506,6 +510,22 @@ impl HomePage {
                 self.btn_settings.build(ui, t, r_set, |ui, _| {
                     draw_icon(ui, r_set, &self.icons.settings, false, 0.36);
                 });
+
+                // ==== 小游戏（图标行下面的细长条，右对齐）====
+                let sub_h = 0.07;
+                let sub_w = 0.2;
+                let r_mini = Rect::new(x1 - sub_w, row_y + btn + 0.022, sub_w, sub_h);
+                self.btn_minigame.build(ui, t, r_mini, |ui, _| {
+                    let sk = r_mini.h * MENU_SKEW;
+                    fill_para(ui, r_mini, sk, Color::new(0.035, 0.037, 0.046, 0.88));
+                    stroke_para(ui, r_mini, sk, 0.0012, semi_white(0.16));
+                    ui.text("小游戏")
+                        .pos(r_mini.center().x + sk * 0.5, r_mini.center().y)
+                        .anchor(0.5, 0.5)
+                        .size(0.28)
+                        .color(semi_white(0.8))
+                        .draw();
+                });
             });
         });
         });
@@ -597,6 +617,10 @@ impl Page for HomePage {
         }
         if self.btn_achievements.touch(touch, t) {
             self.next_page = Some(NextPage::Overlay(Box::new(AchievementPage::new()?)));
+            return Ok(true);
+        }
+        if self.btn_minigame.touch(touch, t) {
+            self.next_page = Some(NextPage::Overlay(Box::new(MinigamePage::new(Arc::clone(&self.icons)))));
             return Ok(true);
         }
         // 章节按钮已注释（2026-10-05，插件功能改造），不再响应点击

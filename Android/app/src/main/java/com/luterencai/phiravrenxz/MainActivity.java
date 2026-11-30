@@ -63,6 +63,15 @@ public class MainActivity extends Activity {
     private QuadSurface view;
     private ResizingLayout layout;
 
+    /** 内置网页（小游戏里的 phiguess 等），第一次打开时才创建。 */
+    private WebViewHost webHost;
+
+    /**
+     * 当前真正在前台的 Activity。原生侧（ndk_context）里存的是最初的 Activity 引用，
+     * 模拟器 / 套壳里 Activity 可能被重建，直接往旧实例上弹窗会 BadTokenException。
+     */
+    private static volatile MainActivity current;
+
     public static MainActivity getInstance() {
         return instance;
     }
@@ -239,8 +248,12 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        current = this;
         QuadNative.activityOnResume();
         QuadNative.prprActivityOnResume();
+        if (webHost != null) {
+            webHost.onResume();
+        }
     }
 
     @Override
@@ -248,6 +261,9 @@ public class MainActivity extends Activity {
         super.onPause();
         QuadNative.activityOnPause();
         QuadNative.prprActivityOnPause();
+        if (webHost != null) {
+            webHost.onPause();
+        }
     }
 
     @Override
@@ -256,7 +272,75 @@ public class MainActivity extends Activity {
         QuadNative.activityOnDestroy();
         QuadNative.prprActivityOnDestroy();
         QuadNative.releaseContext();
+        if (webHost != null) {
+            webHost.destroy();
+            webHost = null;
+        }
         instance = null;
+    }
+
+    @Override
+    public void onBackPressed() {
+        // 网页开着时，返回键先关网页，不要退出游戏
+        if (webHost != null && webHost.isShowing()) {
+            webHost.hide();
+            return;
+        }
+        super.onBackPressed();
+    }
+
+    // ------------------------------------------------------------------
+    // 内置网页（小游戏 phiguess 等）—— 由原生侧通过 JNI 调用
+    // ------------------------------------------------------------------
+
+    /** 把网页盖到游戏画面上面。{@code injectJs} 是原生侧给的返回按钮 / Esc 处理脚本。 */
+    public void showWeb(final String url, final String injectJs) {
+        runOnUiThread(() -> {
+            MainActivity target = current;
+            if (target != null && target != this && !target.isFinishing()) {
+                // 原生侧拿到的是旧 Activity，转到当前前台实例上弹窗
+                target.showWeb(url, injectJs);
+                return;
+            }
+            if (isFinishing() || isDestroyed()) {
+                WebViewHost.setError(1, "Activity 已销毁，无法弹窗");
+                return;
+            }
+            if (webHost == null) {
+                webHost = new WebViewHost(this);
+            }
+            webHost.show(url, injectJs);
+        });
+    }
+
+    public void hideWeb() {
+        runOnUiThread(() -> {
+            if (webHost != null) {
+                webHost.hide();
+            }
+            MainActivity target = current;
+            if (target != null && target != this && target.webHost != null) {
+                target.webHost.hide();
+            }
+        });
+    }
+
+    public boolean isWebShowing() {
+        MainActivity target = current;
+        if (target != null && target != this && target.webHost != null) {
+            return target.webHost.isShowing();
+        }
+        return webHost != null && webHost.isShowing();
+    }
+
+    /** 原生侧取最后一次内置网页的错误描述（空串表示没出错）。 */
+    public String getWebLastError() {
+        return WebViewHost.getLastError();
+    }
+
+    /** 原生侧取最后一次错误代码：0 正常 / 1 Activity 销毁 / 2 窗口 token 失效 / 3 弹窗异常 / 4 加载失败。 */
+    public int getWebErrorCode() {
+        return WebViewHost.getErrorCode();
     }
 
     // ------------------------------------------------------------------

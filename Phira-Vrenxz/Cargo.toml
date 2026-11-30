@@ -122,6 +122,15 @@ sasa = { workspace = true, default-features = true }
 [target.'cfg(windows)'.dependencies]
 ipconfig = "0.3.4"
 steamworks = { version = "0.12", optional = true }
+# 内置浏览器（小游戏里的网页玩法）：用系统自带的 WebView2，嵌在游戏窗口里
+wry = { version = "0.57", default-features = false }
+raw-window-handle = "0.6"
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))'.dependencies]
 rfd = { workspace = true }
@@ -130,6 +139,14 @@ rfd = { workspace = true }
 objc2 = { workspace = true }
 objc2-foundation = { workspace = true }
 objc2-ui-kit = { workspace = true }
+objc2-web-kit = { workspace = true, features = [
+    "WKWebViewConfiguration",
+    "WKUserContentController",
+    "WKUserScript",
+    "WKWebsiteDataStore",
+    "WKScriptMessage",
+    "WKScriptMessageHandler",
+] }
 
 [build-dependencies]
 dotenv-build = "0.1"

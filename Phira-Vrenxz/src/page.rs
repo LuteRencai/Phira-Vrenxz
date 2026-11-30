@@ -38,6 +38,12 @@ pub use library::{
 mod message;
 pub use message::MessagePage;
 
+mod minigame;
+pub use minigame::MinigamePage;
+
+mod beat_tap;
+pub use beat_tap::BeatTapPage;
+
 mod offset;
 pub use offset::OffsetPage;
 

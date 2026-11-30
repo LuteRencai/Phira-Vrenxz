@@ -58,7 +58,11 @@ bitflags! {
         const FX_SCANLINE = 0x4000;
         const FX_GLITCH = 0x8000;
 
-        const UNRATED = Self::AUTOPLAY.bits() | Self::NO_SHADER.bits();
+        /// [噪域模式] 全部 Note 变成要躲的噪域：手指/鼠标不许碰到，离开屏幕自动暂停
+        const NOISE_ZONE = 0x10000;
+
+        /// [噪域模式] 判定等同 autoplay，所以一并算作不计分 mod（不写成绩、不上传）
+        const UNRATED = Self::AUTOPLAY.bits() | Self::NO_SHADER.bits() | Self::NOISE_ZONE.bits();
     }
 }
 
@@ -625,7 +629,14 @@ impl Config {
 
     #[inline]
     pub fn autoplay(&self) -> bool {
-        self.has_mod(Mods::AUTOPLAY)
+        // 噪域模式的判定也是自动演奏，UI/结算都按 autoplay 显示（并且不计分）
+        self.has_mod(Mods::AUTOPLAY) || self.has_mod(Mods::NOISE_ZONE)
+    }
+
+    /// [噪域模式] 全部 Note 变成噪域，玩家用手躲；判定交给自动演奏。
+    #[inline]
+    pub fn noise_zone(&self) -> bool {
+        self.has_mod(Mods::NOISE_ZONE)
     }
 
     #[inline]
