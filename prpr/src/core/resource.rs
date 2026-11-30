@@ -749,7 +749,14 @@ impl Resource {
         self.last_aspect = aspect_cfg;
 
         if vp_changed && (!self.no_effect || self.config.sample_count != 1) {
-            self.chart_target = Some(MSRenderTarget::new((vp.2 as u32, vp.3 as u32), self.config.sample_count));
+            // [全屏后处理 vs MSAA] 谱面带一次性/全局 shader 效果时，底图强制单采样：
+            // 效果链路是「MSAA 底图 resolve 到 output[0] → swap 出 old()/output() 交替叠后处理」，
+            // 而噪域 overlay 之后还会再做一次 MSAA→output[0] 的 blit，会把已经叠好特效的
+            // 图整个盖回未处理的底图（实测 sampleCount=4 时 two_tone 类谱面完全看不到效果，
+            // 背景纯黑）。全屏后处理本来就会重写整屏像素，4x MSAA 对底图没有意义，
+            // 因此有特效时降级为单采样，走已知正确的 1x 合成路径。
+            let samples = if self.no_effect { self.config.sample_count } else { 1 };
+            self.chart_target = Some(MSRenderTarget::new((vp.2 as u32, vp.3 as u32), samples));
         }
 
         fn viewport(aspect_ratio: f32, (x, y, w, h): (i32, i32, i32, i32)) -> (i32, i32, i32, i32) {

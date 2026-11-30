@@ -6,6 +6,7 @@ use miniquad::{gl::GLuint, RenderPass, Texture, TextureFormat};
 
 pub struct MSRenderTarget {
     dim: (u32, u32),
+    samples: u32,
     fbo: GLuint,
     rbo: GLuint,
     dummy: RenderTarget,
@@ -29,6 +30,7 @@ pub fn internal_id(target: RenderTarget) -> GLuint {
 
 impl MSRenderTarget {
     pub fn new(dim: (u32, u32), samples: u32) -> Self {
+        let samples = samples.max(1);
         let mut fbo = 0;
         let mut rbo = 0;
         unsafe {
@@ -54,6 +56,7 @@ impl MSRenderTarget {
         let dummy_render_pass = RenderPass::from_raw(gl.quad_context, fbo, texture);
         Self {
             dim,
+            samples,
             fbo,
             rbo,
             dummy: RenderTarget {
@@ -98,6 +101,15 @@ impl MSRenderTarget {
 
     pub fn input(&self) -> RenderTarget {
         self.dummy
+    }
+
+    /// 是否真的走了多重采样（创建时可能被降级为单采样）。
+    pub fn multisampled(&self) -> bool {
+        self.samples > 1
+    }
+
+    pub fn samples(&self) -> u32 {
+        self.samples
     }
 
     pub fn output(&self) -> RenderTarget {

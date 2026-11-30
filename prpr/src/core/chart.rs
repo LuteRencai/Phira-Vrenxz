@@ -337,7 +337,7 @@ impl Chart {
                 drop(guard);
 
                 res.note_buffer.borrow_mut().draw_all();
-                if res.config.sample_count > 1 {
+                if res.chart_target.as_ref().map_or(false, |t| t.multisampled()) {
                     unsafe { get_internal_gl() }.flush();
                     if let Some(target) = &res.chart_target {
                         target.blit();
@@ -474,7 +474,7 @@ impl Chart {
         // [噪域] sampleCount > 1 时谱面走 MSAA 离屏目标，`Chart::render` 在 notes 之后
         // 已经 resolve 过一次；噪域是在那之后画的，这里不再 resolve 就会被贴回屏幕时
         // 整块丢掉（此前 sampleCount=4 的机器上噪域永远不显示，即"怎么调都看不见"）。
-        if res.config.sample_count > 1 {
+        if res.chart_target.as_ref().map_or(false, |t| t.multisampled()) {
             unsafe { macroquad::window::get_internal_gl() }.flush();
             if let Some(target) = &res.chart_target {
                 target.blit();
@@ -492,7 +492,7 @@ impl Chart {
             &Matrix::identity().append_nonuniform_scaling(&Vector::new(if flip_x { -1. } else { 1. }, -1.)),
             |res| draw_zones_with_touches(res, res.aspect_ratio, &self.mod_zones, &self.blocked_touches, flip_x),
         );
-        if res.config.sample_count > 1 {
+        if res.chart_target.as_ref().map_or(false, |t| t.multisampled()) {
             unsafe { macroquad::window::get_internal_gl() }.flush();
             if let Some(target) = &res.chart_target {
                 target.blit();

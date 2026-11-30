@@ -3386,7 +3386,10 @@ impl Scene for GameScene {
             set_camera(&res.camera);
         }
 
-        let msaa = res.config.sample_count > 1;
+        let msaa = res
+            .chart_target
+            .as_ref()
+            .map_or(false, |it| it.multisampled());
 
         let chart_onto = res
             .chart_target
