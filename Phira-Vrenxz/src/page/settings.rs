@@ -1271,6 +1271,10 @@ impl SettingsPage {
             .set_options(vec![tl!("sx-adofai").to_string(), "phigros".to_string()]);
         c.indicator_color_mode_btn
             .set_options(vec![tl!("sx-adofai").to_string(), "phira".to_string()]);
+        c.indicator_shape_btn.set_options(vec![
+            tl!("sx-shape-straight").to_string(),
+            tl!("sx-shape-curved").to_string(),
+        ]);
         c.fps_pos_btn.set_options(vec![
             tl!("sx-pos-tl").to_string(),
             tl!("sx-pos-tr").to_string(),
@@ -2484,6 +2488,7 @@ struct ChartList {
     indicator_enabled_btn: DRectButton,
     indicator_delay_mode_btn: ChooseButton,
     indicator_color_mode_btn: ChooseButton,
+    indicator_shape_btn: ChooseButton,
     show_avg_fps_btn: DRectButton,
     show_fps_btn: DRectButton,
     fps_pos_btn: ChooseButton,
@@ -2544,6 +2549,12 @@ impl ChartList {
                     "phira".to_string(),
                 ])
                 .with_selected(get_data().config.indicator_color_phira as usize),
+            indicator_shape_btn: ChooseButton::new()
+                .with_options(vec![
+                    tl!("sx-shape-straight").to_string(),
+                    tl!("sx-shape-curved").to_string(),
+                ])
+                .with_selected(get_data().config.indicator_curved as usize),
             show_avg_fps_btn: DRectButton::new(),
             show_fps_btn: DRectButton::new(),
             fps_pos_btn: ChooseButton::new()
@@ -2614,6 +2625,7 @@ impl ChartList {
         self.perf_btn.top_touch(touch, t)
             || self.indicator_delay_mode_btn.top_touch(touch, t)
             || self.indicator_color_mode_btn.top_touch(touch, t)
+            || self.indicator_shape_btn.top_touch(touch, t)
             || self.judge_preset_btn.top_touch(touch, t)
             || self.fps_pos_btn.top_touch(touch, t)
     }
@@ -2627,6 +2639,9 @@ impl ChartList {
             return Ok(Some(false));
         }
         if self.indicator_color_mode_btn.touch(touch, t) {
+            return Ok(Some(false));
+        }
+        if self.indicator_shape_btn.touch(touch, t) {
             return Ok(Some(false));
         }
         if self.judge_preset_btn.touch(touch, t) {
@@ -2847,6 +2862,11 @@ impl ChartList {
             get_data_mut().config.indicator_color_phira = self.indicator_color_mode_btn.selected() == 1;
             return Ok(true);
         }
+        self.indicator_shape_btn.update(t);
+        if self.indicator_shape_btn.changed() {
+            get_data_mut().config.indicator_curved = self.indicator_shape_btn.selected() == 1;
+            return Ok(true);
+        }
         self.judge_preset_btn.update(t);
         if self.judge_preset_btn.changed() {            let data = get_data_mut();
             data.config.judge_preset = match self.judge_preset_btn.selected() {
@@ -2938,6 +2958,12 @@ impl ChartList {
             tl!("item-indicator-color"),
             Some(tl!("item-indicator-color-sub")),
             &mut self.indicator_color_mode_btn,
+            0.20,
+        ).with_group(2));
+        v.push(row_choose(
+            tl!("item-indicator-shape"),
+            Some(tl!("item-indicator-shape-sub")),
+            &mut self.indicator_shape_btn,
             0.20,
         ).with_group(2));
         v.push(row_switch(tl!("item-show-fps"), Some(tl!("item-show-fps-sub")), &mut self.show_fps_btn, config.show_fps).with_group(1));
@@ -3168,6 +3194,7 @@ impl ChartList {
         self.perf_btn.render_top(ui, t, 1.);
         self.indicator_delay_mode_btn.render_top(ui, t, 1.);
         self.indicator_color_mode_btn.render_top(ui, t, 1.);
+        self.indicator_shape_btn.render_top(ui, t, 1.);
         self.judge_preset_btn.render_top(ui, t, 1.);
         self.fps_pos_btn.render_top(ui, t, 1.);
     }

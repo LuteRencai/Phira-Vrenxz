@@ -3719,10 +3719,10 @@ impl Scene for GameScene {
             let curved = self.res.config.indicator_curved;
             let default = if curved {
                 // 弧形贴图 400×200，弧顶（0ms）在贴图中心上方 52.5px，槽位给整张贴图
-                Rect::new(-0.28, -top - 0.437, 0.56, 0.28)
+                Rect::new(-0.34, -top - 0.467, 0.68, 0.34)
             } else {
                 // 直线贴图 400×200，彩色主条就在贴图正中
-                Rect::new(-0.28, -top - 0.312, 0.56, 0.28)
+                Rect::new(-0.34, -top - 0.373, 0.68, 0.34)
             };
             Some(crate::hud::slot_or(
                 ui,

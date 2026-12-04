@@ -487,3 +487,8 @@ sx-account-switch-failed = アカウントの切り替えに失敗しました
 sx-account-hint = アカウントをタップで切替、× でリストから削除
 sx-maimai-bga = maimai リアルタイム演算
 sx-about-us = 私たちについて
+
+item-indicator-shape = インジケーター形状
+item-indicator-shape-sub = 炎と氷のダンス原版の2種類：直線 / 弧形
+sx-shape-straight = 直線
+sx-shape-curved = 弧形

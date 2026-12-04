@@ -475,3 +475,8 @@ sx-account-switch-failed = 계정 전환 실패
 sx-account-hint = 계정을 누르면 전환, × 는 목록에서 삭제
 sx-maimai-bga = maimai 실시간 연산
 sx-about-us = 우리에 대해
+
+item-indicator-shape = 인디케이터 모양
+item-indicator-shape-sub = 불과 얼음의 춤 원본 두 가지: 직선 / 곡선
+sx-shape-straight = 직선
+sx-shape-curved = 곡선

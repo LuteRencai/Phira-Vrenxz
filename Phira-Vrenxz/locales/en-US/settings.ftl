@@ -500,3 +500,8 @@ sx-account-hint = Tap an account to switch, × removes it from the list
 sx-apply = OK
 sx-maimai-bga = maimai Realtime BGA
 sx-about-us = About Us
+
+item-indicator-shape = Indicator Shape
+item-indicator-shape-sub = Both original A Dance of Fire and Ice styles: straight / curved
+sx-shape-straight = Straight
+sx-shape-curved = Curved

@@ -500,3 +500,8 @@ sx-account-hint = 点账号直接切换，× 从列表移除
 sx-apply = 确定
 sx-maimai-bga = 舞萌即时演算
 sx-about-us = 关于我们
+
+item-indicator-shape = 指示器形状
+item-indicator-shape-sub = 冰与火原版两种样式：直线 / 弧形
+sx-shape-straight = 直线
+sx-shape-curved = 弧形

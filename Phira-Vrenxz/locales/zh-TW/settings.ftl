@@ -484,3 +484,8 @@ sx-account-switch-failed = 切換帳號失敗
 sx-account-hint = 點帳號直接切換，× 從列表移除
 sx-maimai-bga = 舞萌即時演算
 sx-about-us = 關於我們
+
+item-indicator-shape = 指示器形狀
+item-indicator-shape-sub = 冰與火原版兩種樣式：直線 / 弧形
+sx-shape-straight = 直線
+sx-shape-curved = 弧形
