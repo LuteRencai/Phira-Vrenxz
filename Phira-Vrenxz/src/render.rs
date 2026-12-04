@@ -779,6 +779,10 @@ pub async fn run(mut opts: RenderOptions) -> Result<()> {
     if let Ok(v) = std::env::var("PVR_INDICATOR_CURVED") {
         config.indicator_curved = v == "1";
     }
+    // 调试：进入 HUD 编辑态渲染一帧，用来核对「编辑框里能不能看见元素本体」
+    if std::env::var("PVR_HUD_EDIT").map(|v| v == "1").unwrap_or(false) {
+        prpr::hud::set_edit(true);
+    }
     if let Ok(v) = std::env::var("PVR_SAMPLE_COUNT") {
         if let Ok(n) = v.parse::<u32>() {
             config.sample_count = n;

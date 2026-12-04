@@ -3734,11 +3734,14 @@ impl Scene for GameScene {
         } else {
             None
         };
-        let indicator_playing = matches!(self.state, State::Playing) && !tm.paused();
+        // HUD 编辑时同样要画出来：编辑框里只有虚线框、看不到实际贴图的话根本没法调大小
+        let indicator_playing = (matches!(self.state, State::Playing) && !tm.paused()) || crate::hud::edit_active();
         if let Some(ind) = ind.filter(|_| indicator_playing) {
             let now = self.res.time;
             let curved = self.res.config.indicator_curved;
             let phira_color = self.res.config.indicator_color_phira;
+            // 编辑模式下场景可能还没淡入（res.alpha=0），强制不透明，否则框里依然看不见
+            let alpha = if crate::hud::edit_active() { 1. } else { alpha };
             // 显示边界：phigros 模式固定 ±160ms，冰与火模式沿用判定上限（±LIMIT_BAD）
             let limit = if self.res.config.indicator_delay_phigros {
                 crate::judge::LIMIT_GOOD as f32 // 0.16s = ±160ms
