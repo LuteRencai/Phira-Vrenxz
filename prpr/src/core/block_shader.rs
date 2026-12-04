@@ -624,6 +624,10 @@ fn zone_rects(zones: &[Zone], aspect: f32, full: bool) -> Option<Vec<(f32, f32, 
     if full || zones.is_empty() || !aspect.is_finite() || aspect <= 0. {
         return None;
     }
+    // zone 极多时（超密谱）矩形合并会变贵，而且这时覆盖本来就接近整屏，直接画整屏
+    if zones.len() > 96 {
+        return None;
+    }
     // 外扩：EdgeMask/GlowMask 的 6 轮 3x3 膨胀（约 6 个掩码像素）+ CPU 掩码位移
     // （掩码尺寸的 7.2%）+ shader 内部再位移一次的余量，按 NDC 取 0.16。
     const PAD: f32 = 0.16;
