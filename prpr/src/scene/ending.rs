@@ -275,12 +275,15 @@ impl Scene for EndingScene {
                 crate::hud::Cap(true, true, true),
                 Rect::new(-0.38 - 0.494, -0.3192, 0.988, 0.6384),
             );
+            // draw_illustration 的 w/h 是「格数」，1 格 = 0.076*13 宽 / 0.076*7 高；
+            // 原调用是 w=1、h=1.2，所以这里必须除以格宽/格高（0.988 / 0.532），
+            // 不能除以实际绘制尺寸 0.6384，否则整页面板会按 0.833 收缩。
             let r = draw_illustration(
                 *self.illustration,
                 cover.center().x,
                 cover.center().y,
                 cover.w / 0.988,
-                cover.h / 0.6384,
+                cover.h / 0.532,
                 WHITE,
                 true,
             );
