@@ -776,6 +776,9 @@ pub async fn run(mut opts: RenderOptions) -> Result<()> {
             config.noise_demo = n;
         }
     }
+    if let Ok(v) = std::env::var("PVR_INDICATOR_CURVED") {
+        config.indicator_curved = v == "1";
+    }
     if let Ok(v) = std::env::var("PVR_SAMPLE_COUNT") {
         if let Ok(n) = v.parse::<u32>() {
             config.sample_count = n;

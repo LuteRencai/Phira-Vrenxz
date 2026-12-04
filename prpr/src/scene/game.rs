@@ -3669,10 +3669,11 @@ impl Scene for GameScene {
             let curved = self.res.config.indicator_curved;
             let default = if curved {
                 // 弧形：张角 ±24°（弦宽 = 2R·sin24°），弧高 = R(1-cos24°) ≈ 0.215·弦宽
-                Rect::new(-0.25, -top - 0.215, 0.5, 0.1)
+                // 槽位 y 让弧带下缘离屏幕底边约 0.05（原来悬在半空）
+                Rect::new(-0.27, -top - 0.108, 0.54, 0.1)
             } else {
-                // 直线形（冰与火默认形状）
-                Rect::new(-0.28, -top - 0.16, 0.56, 0.09)
+                // 直线形（冰与火默认形状）：带心离底边约 0.085，指针还留在屏内
+                Rect::new(-0.30, -top - 0.128, 0.60, 0.09)
             };
             Some(crate::hud::slot_or(
                 ui,
@@ -3767,7 +3768,7 @@ impl Scene for GameScene {
             }
 
             // ---- 几何：把 (u, off) 映射到屏幕。u∈[-1,1] 是 ±60° 位置，off 是「从色带外缘往内」的深度 ----
-            let thick = (ind.w * 0.045).clamp(0.006, 0.04); // 色带厚度（与参考图 弦宽:厚 ≈ 22:1 一致）
+            let thick = (ind.w * 0.05).clamp(0.008, 0.045); // 色带厚度（弦宽:厚 ≈ 20:1）
             let theta = 24f32.to_radians(); // 弧形张角 ±24°（参考图弦高比 ≈ 0.21）
             let radius = (ind.w.max(0.06) / 2.) / theta.sin();
             let cx = ind.center().x;
@@ -3834,16 +3835,16 @@ impl Scene for GameScene {
                 }
                 vb.commit();
             }
-            // 2) 色块分界细线
-            let sep_w = (thick * 0.09).max(0.0014);
+            // 2) 色块分界细线（白，别用绿线压在红块上）
+            let sep_w = (thick * 0.1).max(0.0014);
             for &u in &[BANDS[1], BANDS[2], BANDS[3]] {
                 for sgn in [-1f32, 1.] {
-                    bar(ui, sgn * u, -thick * 0.1, thick * 1.1, sep_w, Color::new(0.72, 1., 0.62, 0.6 * alpha));
+                    bar(ui, sgn * u, -thick * 0.12, thick * 1.12, sep_w, Color::new(1., 1., 1., 0.5 * alpha));
                 }
             }
             // 3) 中央 0ms 白刻线（比色块分界更长更亮）
-            bar(ui, 0., -thick * 0.6, thick * 1.4, (thick * 0.16).max(0.0018), Color::new(0.95, 1., 0.95, 0.95 * alpha));
-            // 4) 判定刻点：色带上竖向短划，1-t² 淡出
+            bar(ui, 0., -thick * 0.7, thick * 1.5, (thick * 0.18).max(0.0018), Color::new(1., 1., 1., 0.95 * alpha));
+            // 4) 判定刻点：从色带下缘垂下来的竖向短划（ADOFAI 也是挂在条下面，不然绿刻点压在绿块上根本看不见）
             for (i, &(ht, judgement, diff)) in ticks.iter().enumerate() {
                 let age = (now - ht) as f32;
                 if age < 0. || age > TICK_LIFE {
@@ -3852,18 +3853,18 @@ impl Scene for GameScene {
                 let fade = (1. - (age / TICK_LIFE).powi(2)).max(0.);
                 let u = angle_of(i, diff) / HALF;
                 let color = color_of(judgement, diff, fade * alpha);
-                bar(ui, u, -thick * 0.12, thick * 1.12, (thick * 0.14).max(0.0016), color);
+                bar(ui, u, thick * 0.85, thick * 1.9, (thick * 0.14).max(0.0016), color);
             }
-            // 5) 指针：色带内侧的白色「∧」，随平均角移动
+            // 5) 指针：色带下方的白色「∧」，随平均角移动
             {
                 let u = avg / HALF;
                 let gap = thick * 0.1;
-                let leg = thick * 1.0;
-                let du = 0.095;
+                let leg = thick * 1.15;
+                let du = 0.1;
                 let a = p(u, thick + gap);
                 let b = p(u - du, thick + gap + leg);
                 let c = p(u + du, thick + gap + leg);
-                let hw = (thick * 0.13).max(0.0016);
+                let hw = (thick * 0.14).max(0.0018);
                 for (s, e) in [(a, b), (a, c)] {
                     let d = e - s;
                     let len = d.length();
