@@ -83,15 +83,24 @@ impl PhiScorePage {
                     acc,
                     fc: i % 4 == 0,
                     rating: phiscore::rating_of(acc, s.diff[level]),
+                    ill: None,
                 });
             }
             plays.sort_by(|a, b| b.rating.total_cmp(&a.rating));
-            plays.truncate(30);
-            let sum: f32 = plays.iter().map(|p| p.rating * p.rating).sum();
+            plays.truncate(33);
+            let sum: f32 = plays.iter().take(30).map(|p| p.rating * p.rating).sum();
+            let mut level_counts = [0usize; 4];
+            for p in &plays {
+                level_counts[p.level.min(3)] += 1;
+            }
             this.state = State::Done(B30 {
                 nickname: "调试账号".into(),
                 rks: (sum / 30.).sqrt(),
-                total: 128,
+                total: 157,
+                level_counts,
+                clear: plays.len(),
+                fc: plays.iter().filter(|p| p.fc).count(),
+                phi: plays.iter().filter(|p| p.score >= 1_000_000).count(),
                 plays,
             });
             if std::env::var_os("PHIRA_EXPORT_TEST").is_some() {

@@ -888,6 +888,28 @@ pub extern "C" fn quad_main() {
     // Steam 要在开窗之前初始化：overlay 需要先挂钩子，成就/统计也统一走这里
     steam::init();
     let render_opts = render::parse_cli();
+    // 无界面导出成绩图：`Phira-Vrenxz-main.exe --phi-export [global]`
+    if std::env::args().any(|a| a == "--phi-export") {
+        let global = std::env::args().any(|a| a == "global");
+        let token = phiscore::load_token();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let res = rt.block_on(phiscore::fetch(&token, global));
+        let msg = match res {
+            Ok(b30) => match b30image::export(&b30) {
+                Ok(p) => format!("ok {}", p.display()),
+                Err(e) => format!("export failed: {e:#}"),
+            },
+            Err(e) => format!("query failed: {e:#}"),
+        };
+        if let Ok(root) = crate::dir::root() {
+            let _ = std::fs::write(format!("{root}/phi_export.log"), &msg);
+        }
+        eprintln!("{msg}");
+        return;
+    }
     macroquad::Window::from_config(build_global_window_conf(render_opts.as_ref()), async {
         if let Some(opts) = render_opts {
             if let Err(err) = render::run(opts).await {

@@ -1,21 +1,23 @@
 //! 把 BEST 30 画成一张可分享的 PNG。
 //!
-//! 纯 CPU 渲染（fontdue 描字形 + 自己合成 RGBA + image 存盘），
-//! 不碰 GL，也就不受视口、render target、字体图集这些影响，出图尺寸固定 1080×1540。
+//! 纯 CPU 渲染（fontdue 描字形 + 自己合成 RGBA + image 存盘），版式照 phi-plugin 的
+//! B30 图来：顶部玩家信息 + 统计表，中间 3 列卡片（曲绘模糊底、等级块、评级字母、
+//! 分数/准度/单曲 rks），30 条之后单独一段 OVER FLOW，最后是数据分析。
 
 use crate::phiscore::{self, B30};
 use anyhow::{anyhow, Result};
 use fontdue::{Font, FontSettings};
+use image::RgbaImage;
 use std::path::PathBuf;
 
-pub const W: usize = 1080;
-pub const H: usize = 1540;
+pub const W: usize = 1400;
 
 #[derive(Clone, Copy)]
 struct C(f32, f32, f32, f32);
 
-const GOLD: C = C(1.00, 0.85, 0.30, 1.);
+const GOLD: C = C(1.00, 0.84, 0.35, 1.);
 const FG: C = C(0.96, 0.96, 0.97, 1.);
+const BG0: C = C(0.055, 0.058, 0.072, 1.);
 
 fn gray(a: f32) -> C {
     C(1., 1., 1., a)
@@ -24,49 +26,76 @@ fn gray(a: f32) -> C {
 fn level_color(level: usize) -> C {
     match level {
         0 => C(0.31, 0.78, 0.35, 1.),
-        1 => C(0.06, 0.55, 1.00, 1.),
-        2 => C(1.00, 0.05, 0.08, 1.),
-        _ => C(0.16, 0.16, 0.18, 1.),
+        1 => C(0.10, 0.55, 1.00, 1.),
+        2 => C(1.00, 0.13, 0.16, 1.),
+        _ => C(0.11, 0.11, 0.13, 1.),
+    }
+}
+
+/// 分数档位：φ / V / S / A / B / C / F
+fn rank_of(score: i32) -> (&'static str, C) {
+    if score >= 1_000_000 {
+        ("φ", GOLD)
+    } else if score >= 960_000 {
+        ("V", C(0.42, 0.92, 1.00, 1.))
+    } else if score >= 920_000 {
+        ("S", C(0.40, 0.65, 1.00, 1.))
+    } else if score >= 880_000 {
+        ("A", C(0.78, 0.58, 1.00, 1.))
+    } else if score >= 820_000 {
+        ("B", C(0.48, 0.90, 0.58, 1.))
+    } else if score >= 700_000 {
+        ("C", C(0.75, 0.75, 0.78, 1.))
+    } else {
+        ("F", C(0.55, 0.55, 0.58, 1.))
     }
 }
 
 struct Canvas {
+    w: usize,
+    h: usize,
     buf: Vec<u8>,
 }
 
+#[derive(Clone, Copy)]
+enum Align {
+    Left,
+    Right,
+    Center,
+}
+
 impl Canvas {
-    fn new() -> Self {
-        let mut buf = vec![0u8; W * H * 4];
-        // 冷黑渐变背景
-        for y in 0..H {
-            let t = y as f32 / H as f32;
+    fn new(w: usize, h: usize) -> Self {
+        let mut buf = vec![0u8; w * h * 4];
+        for y in 0..h {
+            let t = y as f32 / h as f32;
             let c = C(
-                0.062 - 0.034 * t,
-                0.068 - 0.038 * t,
-                0.082 - 0.046 * t,
+                BG0.0 + 0.030 * t,
+                BG0.1 + 0.026 * t,
+                BG0.2 + 0.040 * t,
                 1.,
             );
-            for x in 0..W {
-                let i = (y * W + x) * 4;
+            for x in 0..w {
+                let i = (y * w + x) * 4;
                 buf[i] = (c.0 * 255.) as u8;
                 buf[i + 1] = (c.1 * 255.) as u8;
                 buf[i + 2] = (c.2 * 255.) as u8;
                 buf[i + 3] = 255;
             }
         }
-        Self { buf }
+        Self { w, h, buf }
     }
 
     #[inline]
     fn blend(&mut self, x: i64, y: i64, c: C, cover: f32) {
-        if x < 0 || y < 0 || x >= W as i64 || y >= H as i64 {
+        if x < 0 || y < 0 || x >= self.w as i64 || y >= self.h as i64 {
             return;
         }
         let a = (c.3 * cover).clamp(0., 1.);
         if a <= 0. {
             return;
         }
-        let i = (y as usize * W + x as usize) * 4;
+        let i = (y as usize * self.w + x as usize) * 4;
         let ia = 1. - a;
         self.buf[i] = (self.buf[i] as f32 * ia + c.0 * 255. * a) as u8;
         self.buf[i + 1] = (self.buf[i + 1] as f32 * ia + c.1 * 255. * a) as u8;
@@ -82,6 +111,10 @@ impl Canvas {
                 self.blend(xx, yy, c, 1.);
             }
         }
+    }
+
+    fn hline(&mut self, x: f32, y: f32, w: f32, c: C) {
+        self.rect(x, y, w, 1.5, c);
     }
 
     fn text_width(font: &Font, s: &str, size: f32) -> f32 {
@@ -121,13 +154,59 @@ impl Canvas {
             pen += m.advance_width;
         }
     }
-}
 
-#[derive(Clone, Copy)]
-enum Align {
-    Left,
-    Right,
-    Center,
+    /// 曲绘铺满卡片（cover 裁切）+ 从上到下的压暗
+    fn image_cover(&mut self, img: &RgbaImage, x: f32, y: f32, w: f32, h: f32, dark: f32) {
+        let sw = img.width() as f32;
+        let sh = img.height() as f32;
+        if sw <= 0. || sh <= 0. {
+            return;
+        }
+        let scale = (w / sw).max(h / sh);
+        let off_x = (sw * scale - w) / 2.;
+        let off_y = (sh * scale - h) / 2.;
+        let x0 = x.round() as i64;
+        let y0 = y.round() as i64;
+        let x1 = (x + w).round() as i64;
+        let y1 = (y + h).round() as i64;
+        for py in y0..y1 {
+            let v = (py - y0) as f32 + off_y;
+            let sy = (v / scale).clamp(0., sh - 1.);
+            let sy0 = sy.floor() as u32;
+            let sy1 = (sy0 + 1).min(sh as u32 - 1);
+            let fy = sy - sy0 as f32;
+            let shade = 1. - dark;
+            for px in x0..x1 {
+                let u = (px - x0) as f32 + off_x;
+                let sx = (u / scale).clamp(0., sw - 1.);
+                let sx0 = sx.floor() as u32;
+                let sx1 = (sx0 + 1).min(sw as u32 - 1);
+                let fx = sx - sx0 as f32;
+                let p00 = img.get_pixel(sx0, sy0);
+                let p10 = img.get_pixel(sx1, sy0);
+                let p01 = img.get_pixel(sx0, sy1);
+                let p11 = img.get_pixel(sx1, sy1);
+                let mut rgb = [0f32; 3];
+                for k in 0..3 {
+                    let a = p00[k] as f32 * (1. - fx) + p10[k] as f32 * fx;
+                    let b = p01[k] as f32 * (1. - fx) + p11[k] as f32 * fx;
+                    rgb[k] = (a * (1. - fy) + b * fy) * shade;
+                }
+                let i = (py as usize * self.w + px as usize) * 4;
+                self.buf[i] = (self.buf[i] as f32 * 0.22 + rgb[0] * 0.78) as u8;
+                self.buf[i + 1] = (self.buf[i + 1] as f32 * 0.22 + rgb[1] * 0.78) as u8;
+                self.buf[i + 2] = (self.buf[i + 2] as f32 * 0.22 + rgb[2] * 0.78) as u8;
+                self.buf[i + 3] = 255;
+            }
+        }
+        // 底部压暗，保证曲名 / 分数可读
+        let steps = 30;
+        for i in 0..steps {
+            let t = i as f32 / steps as f32;
+            let yy = y + h * (0.40 + 0.60 * t);
+            self.rect(x, yy, w, h * 0.60 / steps as f32 + 1., C(0., 0., 0., 0.03 + 0.26 * t));
+        }
+    }
 }
 
 fn fit(font: &Font, s: &str, size: f32, max_w: f32) -> String {
@@ -165,124 +244,190 @@ fn load_font() -> Result<Font> {
     ))
 }
 
+fn date_text() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let local = secs + 8 * 3600;
+    let days = local.div_euclid(86400);
+    let rem = local.rem_euclid(86400);
+    let (h, m, s) = (rem / 3600, (rem % 3600) / 60, rem % 60);
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let mth = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if mth <= 2 { y + 1 } else { y };
+    format!("{y:04}/{mth:02}/{d:02} {h:02}:{m:02}:{s:02}")
+}
+
 pub fn export(b30: &B30) -> Result<PathBuf> {
     let font = load_font()?;
-    let mut cv = Canvas::new();
 
-    // 顶部金色细线
-    cv.rect(0., 0., W as f32, 5., GOLD);
+    let pad = 30f32;
+    let gap = 16f32;
+    let card_w = (W as f32 - pad * 2. - gap * 2.) / 3.;
+    let card_h = 214f32;
+    let header_h = 208f32;
+    let main_rows = 10usize;
+    let grid_top = header_h + 18.;
+    let overflow_top = grid_top + main_rows as f32 * (card_h + gap) + 26.;
+    let analysis_top = overflow_top + 30. + card_h + 40.;
+    let total_h = (analysis_top + 500.) as usize;
+    let mut cv = Canvas::new(W, total_h);
 
-    // 标题区
-    cv.text(&font, "BEST 30", 64., 122., 78., FG, Align::Left);
-    cv.text(&font, &b30.nickname, 66., 178., 34., gray(0.62), Align::Left);
+    cv.rect(0., 0., W as f32, 4., GOLD);
+
+    // 页眉
+    cv.text(&font, &b30.nickname, pad, 74., 46., FG, Align::Left);
+    cv.text(&font, "PLAYER", pad, 100., 18., gray(0.38), Align::Left);
+    cv.text(&font, &format!("{:.4}", b30.rks), pad, 174., 76., GOLD, Align::Left);
+    cv.text(&font, "RANKING SCORE", pad + 3., 198., 18., gray(0.45), Align::Left);
+    cv.text(&font, &date_text(), W as f32 - pad, 42., 22., gray(0.55), Align::Right);
     cv.text(
         &font,
-        &format!("{:.4}", b30.rks),
-        1016.,
-        152.,
-        122.,
-        FG,
+        &format!("共 {} 条成绩 · {} 首入榜", b30.total, b30.plays.len()),
+        W as f32 - pad,
+        76.,
+        20.,
+        gray(0.40),
         Align::Right,
     );
-    cv.text(&font, "RANKING SCORE", 1016., 188., 22., gray(0.45), Align::Right);
-    cv.rect(64., 214., 952., 3., GOLD);
 
-    // 榜单：两列 × 15 行
-    let rows = 15usize;
-    let list_top = 244.;
-    let row_h = 74.;
-    let cols = [(56f32, 468f32), (556f32, 468f32)];
-
-    for (n, play) in b30.plays.iter().enumerate().take(30) {
-        let (cx, cw) = cols[(n / rows).min(1)];
-        let y = list_top + (n % rows) as f32 * row_h;
-        if n % 2 == 0 {
-            cv.rect(cx, y, cw, row_h - 4., gray(0.030));
-        }
-        let lc = level_color(play.level);
-        cv.rect(cx, y + 14., 4., 42., lc);
-
-        cv.text(&font, &format!("{}", n + 1), cx + 14., y + 33., 20., gray(0.35), Align::Left);
-        let name = fit(&font, &play.song, 28., 226.);
-        cv.text(&font, &name, cx + 44., y + 34., 28., FG, Align::Left);
-
-        let score_color = if play.score >= 1_000_000 {
-            GOLD
-        } else if play.fc {
-            C(0.45, 0.78, 1.0, 1.)
-        } else {
-            FG
-        };
+    // 统计表
+    let tx = W as f32 - pad - 280.;
+    let ty = 104.;
+    let cell_w = 66.;
+    for i in 0..4 {
+        let x = tx + i as f32 * cell_w;
+        let lc = level_color(i);
+        cv.rect(x, ty, 36., 22., lc);
         cv.text(
             &font,
-            &format!("{}", play.score),
-            cx + cw - 4.,
-            y + 34.,
-            26.,
-            score_color,
-            Align::Right,
-        );
-
-        // 第二行：难度块 / 定数 / 准度 / 单曲 rks
-        let chip_y = y + 44.;
-        cv.rect(cx + 44., chip_y, 34., 20., lc);
-        cv.text(
-            &font,
-            phiscore::level_name(play.level),
-            cx + 61.,
-            chip_y + 16.,
-            14.,
+            phiscore::level_name(i),
+            x + 18.,
+            ty + 17.,
+            15.,
             C(1., 1., 1., 1.),
             Align::Center,
         );
-        cv.text(&font, &format!("{:.1}", play.diff), cx + 88., chip_y + 17., 18., gray(0.72), Align::Left);
         cv.text(
             &font,
-            &format!("{:.2}%", play.acc * 100.),
-            cx + 146.,
-            chip_y + 17.,
-            18.,
-            gray(0.62),
+            &format!("{}", b30.level_counts[i]),
+            x + 44.,
+            ty + 17.,
+            17.,
+            gray(0.8),
             Align::Left,
         );
-        if play.score >= 1_000_000 {
-            cv.text(&font, "PHI", cx + 220., chip_y + 17., 18., GOLD, Align::Left);
-        } else if play.fc {
-            cv.text(&font, "FC", cx + 220., chip_y + 17., 18., C(0.45, 0.78, 1.0, 1.), Align::Left);
+    }
+    let stats = [("通关", b30.clear), ("FC", b30.fc), ("PHI", b30.phi)];
+    for (i, (name, v)) in stats.iter().enumerate() {
+        let x = tx + i as f32 * cell_w;
+        cv.text(&font, name, x, ty + 52., 15., gray(0.42), Align::Left);
+        cv.text(&font, &format!("{v}"), x + 36., ty + 52., 17., gray(0.85), Align::Left);
+    }
+    cv.hline(pad, header_h - 8., W as f32 - pad * 2., gray(0.10));
+
+    // 卡片
+    for (n, play) in b30.plays.iter().enumerate().take(33) {
+        let (col, row, base_y) = if n < 30 {
+            (n % 3, n / 3, grid_top)
+        } else {
+            (n - 30, 0, overflow_top + 30.)
+        };
+        let x = pad + col as f32 * (card_w + gap);
+        let y = base_y + row as f32 * (card_h + gap);
+        draw_card(&mut cv, &font, n + 1, play, x, y, card_w, card_h);
+    }
+
+    if b30.plays.len() > 30 {
+        let y = overflow_top - 10.;
+        let mid = W as f32 / 2.;
+        cv.text(&font, "OVER FLOW", mid, y + 8., 24., gray(0.6), Align::Center);
+        let tw = Canvas::text_width(&font, "OVER FLOW", 24.) / 2. + 18.;
+        cv.hline(pad, y, mid - tw - pad, gray(0.18));
+        cv.hline(mid + tw, y, W as f32 - pad - (mid + tw), gray(0.18));
+    }
+
+    // 数据分析
+    let hy = analysis_top;
+    cv.text(&font, "B30 数据分析", pad, hy + 30., 34., FG, Align::Left);
+    cv.hline(pad, hy + 46., W as f32 - pad * 2., gray(0.12));
+
+    let panel_w = (W as f32 - pad * 2. - gap) / 2.;
+    let panel_y = hy + 66.;
+    let panel_h = 340.;
+    cv.rect(pad, panel_y, panel_w, panel_h, C(1., 1., 1., 0.035));
+    cv.text(&font, "CHART PROFILE", pad + 22., panel_y + 34., 16., gray(0.38), Align::Left);
+    cv.text(&font, "谱面实力分析", pad + 22., panel_y + 70., 28., FG, Align::Left);
+    cv.text(
+        &font,
+        "维度标签要联网查曲目档案，本版先给个空的框",
+        pad + 22.,
+        panel_y + 140.,
+        20.,
+        gray(0.42),
+        Align::Left,
+    );
+
+    let px = pad + panel_w + gap;
+    cv.rect(px, panel_y, panel_w, panel_h, C(1., 1., 1., 0.035));
+    cv.text(&font, "RKS DISTRIBUTION", px + 22., panel_y + 34., 16., gray(0.38), Align::Left);
+    cv.text(&font, "等效 RKS 直方图", px + 22., panel_y + 70., 28., FG, Align::Left);
+    cv.text(
+        &font,
+        &format!("平均 RKS {:.4}", b30.rks),
+        px + panel_w - 22.,
+        panel_y + 70.,
+        22.,
+        gray(0.55),
+        Align::Right,
+    );
+    let bars = 30.min(b30.plays.len());
+    if bars > 0 {
+        let bottom = panel_y + panel_h - 40.;
+        let top = panel_y + 110.;
+        let left = px + 30.;
+        let right = px + panel_w - 22.;
+        let bw = (right - left) / bars as f32;
+        let maxr = b30
+            .plays
+            .iter()
+            .take(bars)
+            .map(|p| p.rating)
+            .fold(0f32, f32::max)
+            .max(1.);
+        for i in 0..bars {
+            let r = b30.plays[i].rating;
+            let hh = (bottom - top) * (r / maxr);
+            let x = left + i as f32 * bw;
+            let c = if i < 3 { GOLD } else { C(0.30, 0.72, 1.00, 1.) };
+            cv.rect(x + bw * 0.18, bottom - hh, bw * 0.64, hh, c);
         }
-        cv.text(
-            &font,
-            &format!("{:.2}", play.rating),
-            cx + cw - 4.,
-            chip_y + 17.,
-            20.,
-            if play.rating >= 14. { GOLD } else { gray(0.88) },
-            Align::Right,
-        );
+        cv.hline(left, bottom + 1., right - left, gray(0.20));
     }
 
     // 页脚
-    cv.rect(64., 1406., 952., 1., gray(0.12));
+    let fy = analysis_top + 440.;
+    cv.hline(pad, fy, W as f32 - pad * 2., gray(0.10));
+    cv.text(&font, "Phira-Vrenxz 1.3.31PRO", pad, fy + 34., 22., gray(0.40), Align::Left);
     cv.text(
         &font,
-        &format!("共 {} 条成绩 · 来自 Phigros 云存档", b30.total),
-        64.,
-        1442.,
-        22.,
-        gray(0.40),
-        Align::Left,
-    );
-    cv.text(
-        &font,
-        "Phira-Vrenxz 1.3.31PRO",
-        1016.,
-        1442.,
-        22.,
-        gray(0.40),
+        "数据来自 Phigros 云存档 · 曲绘来自 phi-plugin-ill",
+        W as f32 - pad,
+        fy + 34.,
+        20.,
+        gray(0.32),
         Align::Right,
     );
 
-    let img = image::RgbaImage::from_raw(W as u32, H as u32, cv.buf)
+    let img = RgbaImage::from_raw(W as u32, total_h as u32, cv.buf)
         .ok_or_else(|| anyhow!("画布尺寸不对"))?;
     let dir = PathBuf::from(crate::dir::root()?);
     let stamp = std::time::SystemTime::now()
@@ -292,4 +437,105 @@ pub fn export(b30: &B30) -> Result<PathBuf> {
     let path = dir.join(format!("phi_b30_{stamp}.png"));
     img.save(&path)?;
     Ok(path)
+}
+
+fn draw_card(
+    cv: &mut Canvas,
+    font: &Font,
+    idx: usize,
+    play: &phiscore::Play,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+) {
+    let lc = level_color(play.level);
+    match &play.ill {
+        Some(img) => cv.image_cover(img, x, y, w, h, 0.40),
+        None => {
+            cv.rect(x, y, w, h, C(lc.0 * 0.18, lc.1 * 0.18, lc.2 * 0.18, 1.));
+        }
+    }
+    // 等级色左边的竖条 + 极淡的描边
+    cv.rect(x, y, 5., h, lc);
+    cv.rect(x, y, w, 1.5, gray(0.10));
+
+    cv.text(font, &format!("#{idx}"), x + 16., y + 26., 18., gray(0.55), Align::Left);
+
+    let chip_w = 78.;
+    cv.rect(x + 16., y + 36., chip_w, 24., lc);
+    cv.text(
+        font,
+        &format!("{} {:.1}", phiscore::level_name(play.level), play.diff),
+        x + 16. + chip_w / 2.,
+        y + 54.,
+        17.,
+        C(1., 1., 1., 1.),
+        Align::Center,
+    );
+
+    cv.text(
+        font,
+        &format!("{:.2}", play.rating),
+        x + w - 16.,
+        y + 58.,
+        28.,
+        if play.rating >= 14. { GOLD } else { gray(0.88) },
+        Align::Right,
+    );
+
+    let (rank, rank_c) = rank_of(play.score);
+    cv.text(
+        font,
+        rank,
+        x + 20.,
+        y + h * 0.70,
+        62.,
+        C(rank_c.0, rank_c.1, rank_c.2, 0.92),
+        Align::Left,
+    );
+
+    let name_right = x + w - 152.;
+    let name = fit(font, &play.song, 22., name_right - (x + 16.));
+    cv.text(font, &name, x + 16., y + h - 16., 22., FG, Align::Left);
+
+    let score_c = if play.score >= 1_000_000 {
+        GOLD
+    } else if play.fc {
+        C(0.45, 0.80, 1.0, 1.)
+    } else {
+        FG
+    };
+    cv.text(
+        font,
+        &format!("{}", play.score),
+        x + w - 16.,
+        y + h - 42.,
+        34.,
+        score_c,
+        Align::Right,
+    );
+    cv.text(
+        font,
+        &format!("{:.2}%", play.acc * 100.),
+        x + w - 16.,
+        y + h - 16.,
+        20.,
+        gray(0.70),
+        Align::Right,
+    );
+
+    let mut bx = x + 16. + Canvas::text_width(font, &name, 22.) + 8.;
+    if play.score >= 1_000_000 {
+        if bx + 52. < x + w - 110. {
+            cv.rect(bx, y + h - 35., 46., 19., GOLD);
+            cv.text(font, "PHI", bx + 23., y + h - 21., 14., C(0.05, 0.05, 0.05, 1.), Align::Center);
+            bx += 52.;
+        }
+    } else if play.fc && bx + 40. < x + w - 110. {
+        cv.rect(bx, y + h - 35., 34., 19., C(0.20, 0.52, 0.95, 1.));
+        cv.text(font, "FC", bx + 17., y + h - 21., 14., C(1., 1., 1., 1.), Align::Center);
+        bx += 40.;
+    }
+    let _ = bx;
 }

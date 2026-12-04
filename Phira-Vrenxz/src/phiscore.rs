@@ -64,9 +64,12 @@ pub struct Play {
     pub level: usize,
     pub diff: f32,
     pub score: i32,
+    /// 0..1 的小数（存档里是 0..100 的百分数，解析时就归一化了）
     pub acc: f32,
     pub fc: bool,
     pub rating: f32,
+    /// 曲绘（illBlur，卡片背景用）；拿不到就是 None
+    pub ill: Option<std::sync::Arc<image::RgbaImage>>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -74,7 +77,14 @@ pub struct B30 {
     pub nickname: String,
     pub rks: f32,
     pub plays: Vec<Play>,
+    /// 全部成绩条数
     pub total: usize,
+    /// 全部成绩里 EZ/HD/IN/AT 各多少条
+    pub level_counts: [usize; 4],
+    /// 通关（≥70 万）/ FC / PHI 条数
+    pub clear: usize,
+    pub fc: usize,
+    pub phi: usize,
 }
 
 pub fn level_name(level: usize) -> &'static str {
@@ -185,7 +195,9 @@ fn parse_record(pt: &[u8]) -> Vec<Play> {
     let _count = r.varint();
     let mut out = Vec::new();
     while r.remaining() > 0 {
-        let id = r.string();
+        // 存档里的曲目 id 带 ".0" 后缀（phi-plugin 那边也是按去后缀的 id 查表）
+        let raw_id = r.string();
+        let id = raw_id.strip_suffix(".0").unwrap_or(&raw_id).to_string();
         r.skip_varint();
         let length = r.byte();
         let fc = r.byte();
@@ -195,11 +207,12 @@ fn parse_record(pt: &[u8]) -> Vec<Play> {
                 continue;
             }
             let score = r.int();
-            let acc = r.float();
+            let acc = r.float(); // 0..100
             if level >= 4 {
                 continue;
             }
             let diff = info.map(|s| s.diff[level]).unwrap_or(0.);
+            let acc = (acc / 100.).clamp(0., 1.);
             out.push(Play {
                 song: info.map(|s| s.song.clone()).unwrap_or_else(|| id.clone()),
                 id: id.clone(),
@@ -207,8 +220,9 @@ fn parse_record(pt: &[u8]) -> Vec<Play> {
                 diff,
                 score,
                 acc,
-                fc: (score == 1_000_000 && (acc - 100.).abs() < 1e-3) || fc & (1 << level) != 0,
+                fc: (score == 1_000_000 && acc >= 0.99999) || fc & (1 << level) != 0,
                 rating: rating_of(acc, diff),
+                ill: None,
             });
         }
     }
@@ -218,15 +232,33 @@ fn parse_record(pt: &[u8]) -> Vec<Play> {
 /// 从 score / acc 组出 B30，rks = sqrt(Σr²/30)
 fn build_b30(nickname: String, mut plays: Vec<Play>) -> B30 {
     plays.retain(|p| p.score > 0);
-    plays.sort_by(|a, b| b.rating.total_cmp(&a.rating));
     let total = plays.len();
+    let mut level_counts = [0usize; 4];
+    let (mut clear, mut fc, mut phi) = (0, 0, 0);
+    for p in &plays {
+        level_counts[p.level.min(3)] += 1;
+        if p.score >= 700_000 {
+            clear += 1;
+        }
+        if p.fc {
+            fc += 1;
+        }
+        if p.score >= 1_000_000 {
+            phi += 1;
+        }
+    }
+    plays.sort_by(|a, b| b.rating.total_cmp(&a.rating));
     let sum: f32 = plays.iter().take(30).map(|p| p.rating * p.rating).sum();
-    plays.truncate(30);
+    plays.truncate(33);
     B30 {
         nickname,
         rks: (sum / 30.).sqrt(),
         plays,
         total,
+        level_counts,
+        clear,
+        fc,
+        phi,
     }
 }
 
@@ -250,6 +282,11 @@ pub fn spawn(session: String, global: bool) -> mpsc::Receiver<Result<B30>> {
         let _ = tx.send(r);
     });
     rx
+}
+
+/// 命令行/无界面场景用：直接查一次
+pub async fn fetch(session: &str, global: bool) -> Result<B30> {
+    query_async(session, global).await
 }
 
 /// 去掉粘贴时常带的空白、零宽字符、换行——它们会让 LeanCloud 直接判 token 无效
@@ -374,7 +411,94 @@ async fn query_async(session: &str, global: bool) -> Result<B30> {
     if plays.is_empty() {
         bail!("存档解析出来 0 条成绩");
     }
-    Ok(build_b30(nickname, plays))
+    let mut b30 = build_b30(nickname, plays);
+    attach_illustrations(&client, &mut b30).await;
+    Ok(b30)
+}
+
+// ---------------------------------------------------------------- 曲绘
+
+/// phi-plugin 的曲绘仓库（illBlur 是模糊版，正好当成绩卡背景）
+const ILL_DIRECT: &str = "https://raw.githubusercontent.com/Catrong/phi-plugin-ill/main/illBlur";
+/// 国内直连 raw 常常不通，走项目里一直在用的 ghfast 加速
+const ILL_PROXY: &str = "https://ghfast.top/https://raw.githubusercontent.com/Catrong/phi-plugin-ill/main/illBlur";
+
+fn ill_dir() -> Option<PathBuf> {
+    crate::dir::root()
+        .ok()
+        .map(|r| PathBuf::from(r).join("phi_ill"))
+}
+
+/// 只转义会破坏 URL / 文件名的字符，中日文等直接交给服务器处理
+fn encode_path(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        let keep = b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~');
+        if keep {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+async fn load_ill(
+    client: &reqwest::Client,
+    id: &str,
+) -> Option<std::sync::Arc<image::RgbaImage>> {
+    let dir = ill_dir()?;
+    let _ = std::fs::create_dir_all(&dir);
+    let safe: String = id
+        .chars()
+        .map(|c| if "\\/:*?\"<>|".contains(c) { '_' } else { c })
+        .collect();
+    let path = dir.join(format!("{safe}.png"));
+    let bytes = match std::fs::read(&path) {
+        Ok(b) => b,
+        Err(_) => {
+            let enc = encode_path(id);
+            let mut got: Option<Vec<u8>> = None;
+            for base in [ILL_DIRECT, ILL_PROXY] {
+                let url = format!("{base}/{enc}.png");
+                if let Ok(resp) = client.get(&url).send().await {
+                    if resp.status().is_success() {
+                        if let Ok(b) = resp.bytes().await {
+                            got = Some(b.to_vec());
+                            break;
+                        }
+                    }
+                }
+            }
+            let b = got?;
+            let _ = std::fs::write(&path, &b);
+            b
+        }
+    };
+    let img = image::load_from_memory(&bytes).ok()?.into_rgba8();
+    Some(std::sync::Arc::new(img))
+}
+
+/// 给前 33 条补曲绘；失败就算了，卡片会退回纯色底
+async fn attach_illustrations(client: &reqwest::Client, b30: &mut B30) {
+    use futures_util::StreamExt;
+    let ids: Vec<String> = b30.plays.iter().map(|p| p.id.clone()).collect();
+    let found: Vec<(String, Option<std::sync::Arc<image::RgbaImage>>)> =
+        futures_util::stream::iter(ids.into_iter().map(|id| {
+            let client = client.clone();
+            async move {
+                let img = load_ill(&client, &id).await;
+                (id, img)
+            }
+        }))
+        .buffer_unordered(8)
+        .collect()
+        .await;
+    let map: HashMap<String, std::sync::Arc<image::RgbaImage>> =
+        found.into_iter().filter_map(|(k, v)| v.map(|v| (k, v))).collect();
+    for p in &mut b30.plays {
+        p.ill = map.get(&p.id).cloned();
+    }
 }
 
 // ---------------------------------------------------------------- 本地保存
