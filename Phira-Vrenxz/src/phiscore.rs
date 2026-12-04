@@ -429,6 +429,19 @@ fn ill_dir() -> Option<PathBuf> {
         .map(|r| PathBuf::from(r).join("phi_ill"))
 }
 
+/// 读本地已经缓存下来的曲绘（不联网），给调试版式和首帧兜底用
+pub fn cached_ill(id: &str) -> Option<std::sync::Arc<image::RgbaImage>> {
+    let dir = ill_dir()?;
+    let safe: String = id
+        .chars()
+        .map(|c| if "\\/:*?\"<>|".contains(c) { '_' } else { c })
+        .collect();
+    let bytes = std::fs::read(dir.join(format!("{safe}.png"))).ok()?;
+    image::load_from_memory(&bytes)
+        .ok()
+        .map(|i| std::sync::Arc::new(i.into_rgba8()))
+}
+
 /// 只转义会破坏 URL / 文件名的字符，中日文等直接交给服务器处理
 fn encode_path(s: &str) -> String {
     let mut out = String::new();
