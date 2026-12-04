@@ -99,6 +99,55 @@ use std::{
 };
 use tracing::{debug, warn};
 
+// ---------------------------------------------------------------- 性能剖析字 ----
+// 用 `PVR_PERF_LOG=1` 打开：每 60 帧打印一次各段累计耗时（微秒/帧）。
+// 仅在排查时用，不影响正常开帧（原子加开销可忽略）。
+static PF_ON: AtomicBool = AtomicBool::new(false);
+static PF_INIT: AtomicBool = AtomicBool::new(false);
+static PF_FRAMES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static PF_CHART: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static PF_BLOCK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static PF_MOD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static PF_HP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static PF_TOTAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static PF_NOISE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[inline]
+fn pf_on() -> bool {
+    if !PF_INIT.swap(true, Ordering::Relaxed) {
+        PF_ON.store(
+            std::env::var("PVR_PERF_LOG").map(|v| v == "1").unwrap_or(false),
+            Ordering::Relaxed,
+        );
+    }
+    PF_ON.load(Ordering::Relaxed)
+}
+
+#[inline]
+fn pf_add(slot: &std::sync::atomic::AtomicU64, d: Duration) {
+    slot.fetch_add(d.as_micros() as u64, Ordering::Relaxed);
+}
+
+fn pf_report() {
+    use std::sync::atomic::AtomicU64;
+    let n = PF_FRAMES.fetch_add(1, Ordering::Relaxed) + 1;
+    if n % 60 != 0 {
+        return;
+    }
+    let take = |s: &AtomicU64| s.swap(0, Ordering::Relaxed) as f64 / 60. / 1000.;
+    let (chart, block, mdl, hp, total, noise) = (
+        take(&PF_CHART),
+        take(&PF_BLOCK),
+        take(&PF_MOD),
+        take(&PF_HP),
+        take(&PF_TOTAL),
+        take(&PF_NOISE),
+    );
+    eprintln!(
+        "PERF ms/frame: total={total:.2} chart={chart:.2} block={block:.2} modzones={mdl:.2} hp={hp:.2} noise_upd={noise:.2}"
+    );
+}
+
 // ---------------------------------------------------------------- 指示器贴图 ----
 //
 // 直接用 ADOFAI 反编译工程里导出的原版贴图（ExportedProject/Assets/Texture2D）：
@@ -3096,7 +3145,11 @@ impl Scene for GameScene {
             self.gl.quad_gl.viewport(None);
             // [噪域模式] 用 Note 位置生成噪域：躲噪域 + 离屏暂停
             if self.noise_mod && self.mode == GameMode::Normal {
+                let pf_n0 = std::time::Instant::now();
                 self.update_noise_zone(tm)?;
+                if pf_on() {
+                    pf_add(&PF_NOISE, pf_n0.elapsed());
+                }
             }
             if crate::replay::is_recording() && self.judge.hit_generation() != self.replay_hit_gen {
                 self.replay_hit_gen = self.judge.hit_generation();
@@ -3410,6 +3463,8 @@ impl Scene for GameScene {
     }
 
     fn render(&mut self, tm: &mut TimeManager, ui: &mut Ui) -> Result<()> {
+        let pf_t0 = std::time::Instant::now();
+        let pf = pf_on();
         if self.res.config.show_fps || self.res.config.show_avg_fps {
             let current_time = tm.real_time();
             if matches!(self.state, State::Playing) && !tm.paused() {
@@ -3521,15 +3576,28 @@ impl Scene for GameScene {
                 if self.mode == GameMode::Reveal { 1. / REVEAL_ZOOM_OUT } else { 1. },
             )),
             |res| {
+                let pf = pf_on();
+                let t0 = std::time::Instant::now();
                 self.chart.render(ui, res);
+                if pf {
+                    pf_add(&PF_CHART, t0.elapsed());
+                }
 
                 // [噪域] 噪域区域渲染（Phigros 官方 shader 语义合成：ActiveBlock/ReadyBlock/
                 // DisabledBlock/TouchEffect/GlowMask/EdgeMask/BlockCompose/SubtractBlockBlender/
                 // BlockSprite），失效手指触摸标记一并由 render_block_overlay 绘制
+                let t1 = std::time::Instant::now();
                 self.chart.render_block_overlay(res);
+                if pf {
+                    pf_add(&PF_BLOCK, t1.elapsed());
+                }
 
                 // [噪域模式] 本帧由 Note 生成的噪域（官方噪域 shader 同一套绘制）
+                let t2 = std::time::Instant::now();
                 self.chart.render_mod_noise_zones(res);
+                if pf {
+                    pf_add(&PF_MOD, t2.elapsed());
+                }
             },
         );
 
@@ -3562,11 +3630,6 @@ impl Scene for GameScene {
                         .or(res.camera.render_target),
                     ..Default::default()
                 });
-                eprintln!(
-                    "[DBG] R2 particle p11={:.4} p22={:.4}",
-                    unsafe { get_internal_gl() }.quad_gl.get_projection_matrix().x_axis.x,
-                    unsafe { get_internal_gl() }.quad_gl.get_projection_matrix().y_axis.y
-                );
                 res.emitter.draw(dt);
                 pop_camera_state();
             } else {
@@ -3594,6 +3657,7 @@ impl Scene for GameScene {
         // 此前曾为修复不可见而解除 hp_running 门控，真实根因是离屏 render_target 覆盖，
         // 现离屏修复保留、门控恢复（普通模式未开 HP 时不再显示满条血条）。
         if self.hp_running {
+            let pf_hp0 = std::time::Instant::now();
             // [层级修复] 血条须位于 combo 连击数图层之下、其他 UI 之前：
             // 必须显式渲染到 chart_target 离屏输出（render_target=chart_target.output()），
             // 随谱面贴回后显示。严禁用 set_camera(&ui.camera())：其 render_target 为
@@ -3659,7 +3723,25 @@ impl Scene for GameScene {
                 // [2026-10-31 半透明→v14 阴影渐变] 顶点 alpha 已由 shader 末尾的
                 // 垂直渐变接管（顶部 1.0 → 底部 0.0），此处 draw_rectangle 顶点色
                 // 仅作 RGB=白色透传，alpha 0.6 不再参与混合权重。
-                draw_rectangle(x, y, w, h, Color::new(1.0, 1.0, 1.0, 0.6));
+                //
+                // [性能] 血条 shader 的可见内容被掩码带和 alpha 渐变一并钳在
+                // uv.y ∈ [0, 0.1]：片元里 `alpha = clamp(1 - uv.y*10)` 在 0.1 处归零，
+                // BackgroundMask 带也在 0~108px（=uv.y<0.1）。原来画整屏 quad 意味着
+                // 90% 的片元全在跑这套双噪声 + 距离场的重量级运算然后丢弃；
+                // 只画顶部 10% 条带，逐像素结果完全不变，片元量降到 1/10。
+                const HP_BAND: f32 = 0.1;
+                let y1 = y + h * HP_BAND;
+                let verts = [
+                    Vertex::new(x, y, 0., 0., 0., WHITE),
+                    Vertex::new(x + w, y, 0., 1., 0., WHITE),
+                    Vertex::new(x, y1, 0., 0., HP_BAND, WHITE),
+                    Vertex::new(x + w, y1, 0., 1., HP_BAND, WHITE),
+                ];
+                let mut gl = unsafe { get_internal_gl() };
+                gl.quad_gl.texture(None);
+                gl.quad_gl.draw_mode(DrawMode::Triangles);
+                gl.quad_gl.geometry(&verts, &[0u16, 1, 2, 1, 2, 3]);
+                drop(gl);
                 gl_use_default_material();
                 // [第九章 LIFE 样式] 血条上方中央：生命数字 + LIFE 标签（参考 Phigros 原版 UI，黑字红描边）
                 let life_num = self.hp.ceil().max(0.0) as i32;
@@ -3675,6 +3757,9 @@ impl Scene for GameScene {
                 draw_rectangle(x, y, w, h, Color::new(0.741, 0.0, 0.0, 1.0));
             }
             pop_camera_state();
+            if pf {
+                pf_add(&PF_HP, pf_hp0.elapsed());
+            }
             }
         self.ui(ui, tm)?;
 
@@ -4180,6 +4265,10 @@ void main() {
         }
         if self.mode == GameMode::Replay {
             self.render_replay_controls(ui);
+        }
+        if pf {
+            pf_add(&PF_TOTAL, pf_t0.elapsed());
+            pf_report();
         }
         Ok(())
     }

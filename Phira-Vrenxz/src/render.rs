@@ -788,6 +788,10 @@ pub async fn run(mut opts: RenderOptions) -> Result<()> {
             config.sample_count = n;
         }
     }
+    // 性能压测用：强制开噪域 Mod（血条/DISPLAY 随之走 HP 管线）
+    if std::env::var("PVR_NOISE_MOD").map(|v| v == "1").unwrap_or(false) {
+        config.mods = Mods::AUTOPLAY | Mods::NOISE_ZONE;
+    }
 
     // Offline render is a separate process that never calls `the_main`, so
     // `get_data()` is not initialized here.  Read the same data.json directly

@@ -4,6 +4,40 @@ use super::Zone;
 use once_cell::sync::Lazy;
 use std::collections::HashMap;
 
+// ---- 临时剖析（PVR_PERF_LOG=1）----
+static BM_N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static BM_REBUILD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static BM_DISP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static BM_RINGS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static BM_GRAY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn bm_log_rebuild() -> bool {
+    static INIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    static ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if !INIT.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        ON.store(
+            std::env::var("PVR_PERF_LOG").map(|v| v == "1").unwrap_or(false),
+            std::sync::atomic::Ordering::Relaxed,
+        );
+    }
+    ON.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+fn bm_report() {
+    let n = BM_N.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    if n % 60 != 0 {
+        return;
+    }
+    let take = |s: &std::sync::atomic::AtomicU64| s.swap(0, std::sync::atomic::Ordering::Relaxed) as f64 / 60. / 1000.;
+    eprintln!(
+        "MASK ms/frame: rebuild={:.2} disp={:.2} rings={:.2} (gray={:.2})",
+        take(&BM_REBUILD),
+        take(&BM_DISP),
+        take(&BM_RINGS),
+        take(&BM_GRAY)
+    );
+}
+
 static DISPLACE: Lazy<image::RgbImage> = Lazy::new(|| {
     let source = image::load_from_memory(include_bytes!("../../../assets/textures/BlockNoise1.png"))
         .unwrap()
@@ -100,6 +134,8 @@ impl Masks {
             return;
         }
         if self.last_dim != (ew, eh, aspect) || self.last_zones != zones {
+            let bm_t = std::time::Instant::now();
+            let bm_on = bm_log_rebuild();
             self.last_dim = (ew, eh, aspect);
             self.last_zones.clear();
             self.last_zones.extend_from_slice(zones);
@@ -308,7 +344,12 @@ impl Masks {
                 .copied()
                 .filter(|v| self.enabled_compose.iter().all(|p| p == v));
             self.aux_revision = self.aux_revision.wrapping_add(1);
+            if bm_on {
+                BM_REBUILD.fetch_add(bm_t.elapsed().as_micros() as u64, std::sync::atomic::Ordering::Relaxed);
+            }
         }
+        let bm_t2 = std::time::Instant::now();
+        let bm_on2 = bm_log_rebuild();
         self.width = ew;
         self.height = eh;
         // Only Compose/Edge/Glow evolve with noise time. Ready/Disabled camera
@@ -370,7 +411,15 @@ impl Masks {
                 }
             }
         }
+        let bm_t3 = std::time::Instant::now();
+        if bm_on2 {
+            BM_DISP.fetch_add(bm_t2.elapsed().as_micros() as u64, std::sync::atomic::Ordering::Relaxed);
+        }
         self.render_rings();
+        if bm_on2 {
+            BM_RINGS.fetch_add(bm_t3.elapsed().as_micros() as u64, std::sync::atomic::Ordering::Relaxed);
+            bm_report();
+        }
         self.last_time = Some(time);
         self.revision = self.revision.wrapping_add(1);
     }
@@ -378,7 +427,11 @@ impl Masks {
     fn render_rings(&mut self) {
         let (width, height) = (self.width, self.height);
         if self.rgba.chunks_exact(4).any(|p| p[0] != 0 && p[0] != 255) {
+            let t = std::time::Instant::now();
             self.render_gray_rings();
+            if bm_log_rebuild() {
+                BM_GRAY.fetch_add(t.elapsed().as_micros() as u64, std::sync::atomic::Ordering::Relaxed);
+            }
             return;
         }
         let stride = width.div_ceil(64);

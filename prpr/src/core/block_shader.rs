@@ -586,13 +586,95 @@ pub(crate) fn draw_layer_at(res: &mut Resource, aspect: f32, zones: &[Zone], tim
         // Keep one quad: subdividing it changes vertex interpolation at point
         // sample boundaries, moving a few spark/noise texels between frames.
         // Specialize the expensive hover path instead of changing native UVs.
-        draw_rectangle(-1., -1. / aspect, 2., 2. / aspect, WHITE);
+        match zone_rects(zones, aspect, hover) {
+            None => draw_rectangle(-1., -1. / aspect, 2., 2. / aspect, WHITE),
+            Some(rects) => {
+                // 与 draw_rectangle 同一 position 空间；UV 对 block shader 无意义。
+                // 所有矩形合进同一次 geometry → 依旧只有一个 draw call。
+                let mut verts = Vec::with_capacity(rects.len() * 4);
+                let mut indices = Vec::with_capacity(rects.len() * 6);
+                for (i, &(x0, y0, x1, y1)) in rects.iter().enumerate() {
+                    let b = (i * 4) as u16;
+                    verts.push(Vertex::new(x0, y0, 0., 0., 0., WHITE));
+                    verts.push(Vertex::new(x1, y0, 0., 1., 0., WHITE));
+                    verts.push(Vertex::new(x0, y1, 0., 0., 1., WHITE));
+                    verts.push(Vertex::new(x1, y1, 0., 1., 1., WHITE));
+                    indices.extend_from_slice(&[b, b + 1, b + 2, b + 1, b + 2, b + 3]);
+                }
+                gl.quad_gl.texture(None);
+                gl.quad_gl.draw_mode(DrawMode::Triangles);
+                gl.quad_gl.geometry(&verts, &indices);
+            }
+        }
         gl_use_default_material();
     });
 }
 
-fn apply_noise_style(m: &Material, config: &Config, disabled: bool) {
-    let (cr, cg, cb) = config.noise_color_rgb();
+/// [噪域性能] 把合成 pass 从整屏收敛到 zone 实际覆盖的矩形集合。
+///
+/// 顶点着色器里**所有** UV（fieldUV / sceneUV / displaceUV / sparkUV / noiseUV …）
+/// 要么直接由 `position` 线性推导，要么由 `gl_Position` 推导；片元里没有导数
+/// （dFdx/fwidth），也不读 gl_FragCoord。因此在同一坐标系里只画子矩形，
+/// 逐像素结果与整屏 quad 一致，但噪域 shader 每像素要采 6 张图 + 一堆噪声运算，
+/// 片元数量直接决定 GPU 耗时（噪域 mode 里 zone 往往只占屏幕一小部分）。
+///
+/// 矩形之间**不允许重叠**（重叠区域会被混合两次而变亮），所以相交的矩形先合并；
+/// 合并后总覆盖超过整屏 80% 时返回 `None`，仍然画整屏。
+fn zone_rects(zones: &[Zone], aspect: f32, full: bool) -> Option<Vec<(f32, f32, f32, f32)>> {
+    if full || zones.is_empty() || !aspect.is_finite() || aspect <= 0. {
+        return None;
+    }
+    // 外扩：EdgeMask/GlowMask 的 6 轮 3x3 膨胀（约 6 个掩码像素）+ CPU 掩码位移
+    // （掩码尺寸的 7.2%）+ shader 内部再位移一次的余量，按 NDC 取 0.16。
+    const PAD: f32 = 0.16;
+    let (fx0, fy0, fx1, fy1) = (-1.0f32, -1.0 / aspect, 1.0, 1.0 / aspect);
+    let mut rects: Vec<(f32, f32, f32, f32)> = Vec::with_capacity(zones.len());
+    for z in zones {
+        if z.opacity <= 0. {
+            continue;
+        }
+        let (sin, cos) = z.angle.sin_cos();
+        let hx = z.half.x * cos.abs() + z.half.y * sin.abs();
+        let hy = z.half.x * sin.abs() + z.half.y * cos.abs();
+        let r = (
+            (z.center.x - hx - PAD).clamp(fx0, fx1),
+            (z.center.y - hy - PAD).clamp(fy0, fy1),
+            (z.center.x + hx + PAD).clamp(fx0, fx1),
+            (z.center.y + hy + PAD).clamp(fy0, fy1),
+        );
+        if r.2 > r.0 && r.3 > r.1 {
+            rects.push(r);
+        }
+    }
+    if rects.is_empty() {
+        return None;
+    }
+    // 合并相交矩形（zone 数量很小，O(n²) 足够），保证像素只被覆盖一次
+    let mut merged = true;
+    while merged {
+        merged = false;
+        'outer: for i in 0..rects.len() {
+            for j in (i + 1)..rects.len() {
+                let a = rects[i];
+                let b = rects[j];
+                if a.0 <= b.2 && b.0 <= a.2 && a.1 <= b.3 && b.1 <= a.3 {
+                    rects[i] = (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3));
+                    rects.swap_remove(j);
+                    merged = true;
+                    break 'outer;
+                }
+            }
+        }
+    }
+    let area: f32 = rects.iter().map(|r| (r.2 - r.0) * (r.3 - r.1)).sum();
+    let full_area = (fx1 - fx0) * (fy1 - fy0);
+    if area > full_area * 0.8 {
+        return None;
+    }
+    Some(rects)
+}
+
+fn apply_noise_style(m: &Material, config: &Config, disabled: bool) {    let (cr, cg, cb) = config.noise_color_rgb();
     // 100% 严格等于官方观感（边 0.8 / 雾 0.667 / 光 0.8 / 雾强度 0.667）。
     // 100% 以上只抬“亮度”不抬 alpha：alpha 一旦超过 1，预乘混合
     // One+OneMinusSrcAlpha 会把背景整个扣掉，噪域反而压成黑块。
