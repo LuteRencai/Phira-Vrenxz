@@ -99,6 +99,56 @@ use std::{
 };
 use tracing::{debug, warn};
 
+// ---------------------------------------------------------------- 指示器贴图 ----
+//
+// 直接用 ADOFAI 反编译工程里导出的原版贴图（ExportedProject/Assets/Texture2D）：
+// StraightMeter / CurvedMeter 是彩色主条（自带分色、0ms 白刻线、深色端头），
+// Tick 是判定刻点，Hand 是中央指针。以前用手画的多边形拼，跟原版对不上。
+
+struct MeterSprite {
+    straight: Texture2D,
+    curved: Texture2D,
+    hand: Texture2D,
+    tick: Texture2D,
+}
+
+thread_local! {
+    static METER_SPRITE: RefCell<Option<MeterSprite>> = const { RefCell::new(None) };
+}
+
+fn meter_sprite() -> MeterSprite {
+    METER_SPRITE.with(|it| {
+        let mut slot = it.borrow_mut();
+        if slot.is_none() {
+            *slot = Some(MeterSprite {
+                straight: Texture2D::from_file_with_format(
+                    include_bytes!("../../assets/indicator/StraightMeter.png"),
+                    None,
+                ),
+                curved: Texture2D::from_file_with_format(
+                    include_bytes!("../../assets/indicator/CurvedMeter.png"),
+                    None,
+                ),
+                hand: Texture2D::from_file_with_format(
+                    include_bytes!("../../assets/indicator/Hand.png"),
+                    None,
+                ),
+                tick: Texture2D::from_file_with_format(
+                    include_bytes!("../../assets/indicator/Tick.png"),
+                    None,
+                ),
+            });
+        }
+        let s = slot.as_ref().unwrap();
+        MeterSprite {
+            straight: s.straight,
+            curved: s.curved,
+            hand: s.hand,
+            tick: s.tick,
+        }
+    })
+}
+
 const PAUSE_CLICK_INTERVAL: f32 = 0.7;
 
 /// [谱面揭晓] 全景缩小视角系数：Reveal 模式下视野扩大 2.5 倍（zoom out），
@@ -3668,12 +3718,11 @@ impl Scene for GameScene {
         let ind = if self.res.config.indicator_enabled {
             let curved = self.res.config.indicator_curved;
             let default = if curved {
-                // 弧形：张角 ±24°（弦宽 = 2R·sin24°），弧高 = R(1-cos24°) ≈ 0.215·弦宽
-                // 槽位 y 让弧带下缘离屏幕底边约 0.05（原来悬在半空）
-                Rect::new(-0.27, -top - 0.108, 0.54, 0.1)
+                // 弧形贴图 400×200，弧顶（0ms）在贴图中心上方 52.5px，槽位给整张贴图
+                Rect::new(-0.28, -top - 0.437, 0.56, 0.28)
             } else {
-                // 直线形（冰与火默认形状）：带心离底边约 0.085，指针还留在屏内
-                Rect::new(-0.30, -top - 0.128, 0.60, 0.09)
+                // 直线贴图 400×200，彩色主条就在贴图正中
+                Rect::new(-0.28, -top - 0.312, 0.56, 0.28)
             };
             Some(crate::hud::slot_or(
                 ui,
@@ -3698,16 +3747,6 @@ impl Scene for GameScene {
             };
             const HALF: f32 = 60.; // ADOFAI 显示区间 ±60°
             const TICK_LIFE: f32 = 3.; // 刻点寿命（ADOFAI tickLife 默认 3s）
-            // 色块分界（|u|，u∈[0,1] 对应 0~±60°）：绿 | 黄 | 橙 | 红
-            const BANDS: [f32; 5] = [0.0, 0.27, 0.47, 0.82, 1.0];
-            let band_color = |i: usize| -> (f32, f32, f32) {
-                match i {
-                    0 => (0.20, 0.85, 0.28),
-                    1 => (0.99, 0.88, 0.16),
-                    2 => (0.99, 0.55, 0.10),
-                    _ => (0.90, 0.12, 0.09),
-                }
-            };
             // 越界贴边抖动：ADOFAI 用 Random.value*3，这里按序号做确定性散列，回放可复现
             let jitter = |i: usize| ((i as u32).wrapping_mul(2654435761) % 1000) as f32 / 1000. * 3.;
             // 误差秒 → 显示角：angle = -(diff/limit) * 60，超出 ±60 贴边
@@ -3767,113 +3806,64 @@ impl Scene for GameScene {
                 }
             }
 
-            // ---- 几何：把 (u, off) 映射到屏幕。u∈[-1,1] 是 ±60° 位置，off 是「从色带外缘往内」的深度 ----
-            let thick = (ind.w * 0.05).clamp(0.008, 0.045); // 色带厚度（弦宽:厚 ≈ 20:1）
-            let theta = 24f32.to_radians(); // 弧形张角 ±24°（参考图弦高比 ≈ 0.21）
-            let radius = (ind.w.max(0.06) / 2.) / theta.sin();
+            // ---- 贴图绘制：ADOFAI 原版 StraightMeter / CurvedMeter + Tick + Hand ----
+            // 贴图 400×200，彩色主条只占中间 300×18，所以槽宽 = 贴图整体宽。
+            let tex = meter_sprite();
+            let px = ind.w / 400.; // 贴图 1px 对应的屏幕单位
+            let sw = ind.w;
+            let sh = sw * 0.5;
             let cx = ind.center().x;
-            let y0 = ind.center().y - thick / 2.; // 直线形色带垂直居中
-            let cy = ind.y + radius; // 弧形：外缘弧顶贴槽位顶边
-            let p = |u: f32, off: f32| -> Vec2 {
-                let u = u.clamp(-1.02, 1.02);
+            let bar_y = ind.center().y; // 主条中心 = 贴图正中心
+            let sprite = if curved { tex.curved } else { tex.straight };
+            // 弧形贴图的弧顶在贴图中心上方 52.5px，下移让弧顶正好落在 bar_y
+            let apex_off = if curved { 52.5 * px } else { 0. };
+            let sr = Rect::new(cx - sw / 2., bar_y - sh / 2. + apex_off, sw, sh);
+            ui.fill_rect(sr, (sprite, sr, ScaleType::Fit, Color::new(1., 1., 1., alpha)));
+
+            // ADOFAI 原版布局（对照游戏截图）：判定刻点在主条**外侧**、指针 ∧ 在主条**内侧**
+            let tick_off = 22. * px; // 刻点中心：条外侧 (条半厚 9 + 缝 3 + 半个刻点)
+            let hand_off = -76. * px; // 指针画布中心：条内侧，∧ 正好贴在条下缘
+            let (tick_w, tick_h) = (9.5 * px, 26. * px);
+            let (hand_w, hand_h) = (30. * px, 140. * px);
+            let deg = 2.5 * px; // 直线形：每度 2.5px（±60° 正好到主条两端）
+            // 弧形贴图：圆心在贴图 (200, 298)px、半径 250px，彩色弧端点约 ±51°
+            let arc_r = 250. * px;
+            let arc_phi = 51.13f32.to_radians();
+            // 角度 a（-60..60）→ 中心点 + 旋转角（弧形沿半径旋转）；d = 沿半径向外的偏移
+            let place = |a: f32, d: f32| -> (Vec2, f32) {
                 if curved {
-                    let a = u * theta; // u∈[-1,1] 线性映射到 ±θ（弧度）
-                    let r = radius - off;
-                    vec2(cx + r * a.sin(), cy - r * a.cos())
+                    let phi = (a / HALF).clamp(-1.08, 1.08) * arc_phi;
+                    let (s, c) = phi.sin_cos();
+                    let r = arc_r + d;
+                    (vec2(cx - r * s, bar_y + arc_r - r * c), -phi)
                 } else {
-                    vec2(cx + u * (ind.w / 2.), y0 + off)
+                    (vec2(cx - a * deg, bar_y - d), 0.)
                 }
             };
-            let quad = |ui: &mut Ui, q: [Vec2; 4], color: Color| {
-                let mut vb = ui.builder(color);
-                for v in q {
-                    vb.add(v.x, v.y);
-                }
-                vb.triangle(0, 1, 2);
-                vb.triangle(1, 2, 3);
-                vb.commit();
-            };
-            // 沿色带厚度方向画一条「竖线」：u 位置、off 区间、线宽（以 u 换算成屏幕宽度）
-            let bar = |ui: &mut Ui, u: f32, off0: f32, off1: f32, w_px: f32, color: Color| {
-                let du = if curved {
-                    // 弧上 ±剩下一个像素对应的角度比例，换成 u 的增量
-                    let r = (radius - (off0 + off1) / 2.).max(1e-3);
-                    (w_px / 2. / r) / theta
-                } else {
-                    w_px / 2. / (ind.w / 2.)
-                };
-                let a = p(u - du, off0);
-                let b = p(u + du, off0);
-                let c = p(u - du, off1);
-                let d = p(u + du, off1);
-                quad(ui, [a, b, c, d], color);
+            let put = |ui: &mut crate::ui::Ui, tex: Texture2D, ctr: Vec2, w: f32, h: f32, rot: f32, color: Color| {
+                let (s, c) = rot.sin_cos();
+                let (hw, hh) = (w / 2., h / 2.);
+                let pt = |lx: f32, ly: f32| vec2(ctr.x + lx * c - ly * s, ctr.y + lx * s + ly * c);
+                let quad = [pt(-hw, -hh), pt(hw, -hh), pt(-hw, hh), pt(hw, hh)];
+                ui.fill_tex_quad(tex, quad, [(0., 0.), (1., 0.), (0., 1.), (1., 1.)], color);
             };
 
-            // 1) 色块：|u| 落在 BANDS 区间内的部分逐段填充（左右各一份）
-            for i in 0..4 {
-                let (r, g, b) = band_color(i);
-                let color = Color::new(r, g, b, alpha);
-                let mut vb = ui.builder(color);
-                let mut vi: u16 = 0;
-                for sgn in [-1f32, 1.] {
-                    let (u0, u1) = (sgn * BANDS[i], sgn * BANDS[i + 1]);
-                    const SEG: usize = 5;
-                    for s in 0..SEG {
-                        let f0 = s as f32 / SEG as f32;
-                        let f1 = (s + 1) as f32 / SEG as f32;
-                        let (ua, ub) = (u0 + (u1 - u0) * f0, u0 + (u1 - u0) * f1);
-                        let (p0, p1) = (p(ua, 0.), p(ub, 0.));
-                        let (p2, p3) = (p(ua, thick), p(ub, thick));
-                        vb.add(p0.x, p0.y);
-                        vb.add(p1.x, p1.y);
-                        vb.add(p2.x, p2.y);
-                        vb.add(p3.x, p3.y);
-                        vb.triangle(vi, vi + 1, vi + 2);
-                        vb.triangle(vi + 1, vi + 2, vi + 3);
-                        vi += 4;
-                    }
-                }
-                vb.commit();
-            }
-            // 2) 色块分界细线（白，别用绿线压在红块上）
-            let sep_w = (thick * 0.1).max(0.0014);
-            for &u in &[BANDS[1], BANDS[2], BANDS[3]] {
-                for sgn in [-1f32, 1.] {
-                    bar(ui, sgn * u, -thick * 0.12, thick * 1.12, sep_w, Color::new(1., 1., 1., 0.5 * alpha));
-                }
-            }
-            // 3) 中央 0ms 白刻线（比色块分界更长更亮）
-            bar(ui, 0., -thick * 0.7, thick * 1.5, (thick * 0.18).max(0.0018), Color::new(1., 1., 1., 0.95 * alpha));
-            // 4) 判定刻点：从色带下缘垂下来的竖向短划（ADOFAI 也是挂在条下面，不然绿刻点压在绿块上根本看不见）
+            // 判定刻点：Tick.png 按判定色、按寿命淡出
             for (i, &(ht, judgement, diff)) in ticks.iter().enumerate() {
                 let age = (now - ht) as f32;
                 if age < 0. || age > TICK_LIFE {
                     continue;
                 }
                 let fade = (1. - (age / TICK_LIFE).powi(2)).max(0.);
-                let u = angle_of(i, diff) / HALF;
                 let color = color_of(judgement, diff, fade * alpha);
-                bar(ui, u, thick * 0.85, thick * 1.9, (thick * 0.14).max(0.0016), color);
+                let (p, rot) = place(angle_of(i, diff), tick_off);
+                put(ui, tex.tick, p, tick_w, tick_h, rot, color);
             }
-            // 5) 指针：色带下方的白色「∧」，随平均角移动
+
+            // 指针：Hand.png（白色 ∧，贴在主条内缘，度量平均误差）
             {
-                let u = avg / HALF;
-                let gap = thick * 0.1;
-                let leg = thick * 1.15;
-                let du = 0.1;
-                let a = p(u, thick + gap);
-                let b = p(u - du, thick + gap + leg);
-                let c = p(u + du, thick + gap + leg);
-                let hw = (thick * 0.14).max(0.0018);
-                for (s, e) in [(a, b), (a, c)] {
-                    let d = e - s;
-                    let len = d.length();
-                    if len <= 1e-6 {
-                        continue;
-                    }
-                    let nrm = vec2(-d.y, d.x) / len * hw;
-                    quad(ui, [s - nrm, s + nrm, e - nrm, e + nrm], Color::new(1., 1., 1., 0.95 * alpha));
-                }
+                let (p, rot) = place(avg, hand_off);
+                put(ui, tex.hand, p, hand_w, hand_h, rot, Color::new(1., 1., 1., 0.95 * alpha));
             }
         }
 

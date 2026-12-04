@@ -842,6 +842,31 @@ impl<'a> Ui<'a> {
         VertexBuilder::new(self.transform, shading.into_shading(), self.alpha)
     }
 
+    /// 任意四边形贴图（可旋转）：quad 顺序 = [左上, 右上, 左下, 右下]，uv 为纹理归一化坐标同序。
+    /// 用于准度指示器的 Tick / Hand 这类需要按角度旋转的原版贴图。
+    pub fn fill_tex_quad(&mut self, tex: Texture2D, quad: [Vec2; 4], uv: [(f32, f32); 4], color: Color) {
+        let alpha = self.alpha;
+        let mut verts = Vec::with_capacity(4);
+        for i in 0..4 {
+            let t = self.transform.transform_point(&Point::new(quad[i].x, quad[i].y));
+            verts.push(Vertex::new(
+                t.x,
+                t.y,
+                0.,
+                uv[i].0,
+                uv[i].1,
+                Color {
+                    a: color.a * alpha,
+                    ..color
+                },
+            ));
+        }
+        let gl = unsafe { get_internal_gl() }.quad_gl;
+        gl.texture(Some(tex));
+        gl.draw_mode(DrawMode::Triangles);
+        gl.geometry(&verts, &[0, 1, 2, 1, 2, 3]);
+    }
+
     pub fn fill_rect(&mut self, rect: Rect, shading: impl IntoShading) {
         let mut b = self.builder(shading);
         b.add(rect.x, rect.y);
