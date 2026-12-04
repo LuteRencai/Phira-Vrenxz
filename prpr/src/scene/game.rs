@@ -3662,7 +3662,7 @@ impl Scene for GameScene {
             );
         }
 
-        // ===== 准度指示器（仿《冰与火之舞》：底部中央误差刻度条；HUD 自定义可移动/缩放） =====
+        // ===== 准度指示器（仿 Phigros：底部弧形色带，中央绿色、两端转红；HUD 自定义可移动/缩放） =====
         // 槽位**无条件登记**：暂停中 / 非演奏状态 / HUD 编辑预览时也能拖，不然一进编辑器
         // 就看不见这个框（此前只在 Playing 且未暂停时才登记，导致「指示器调不了」）。
         let ind = if self.res.config.indicator_enabled {
@@ -3671,7 +3671,7 @@ impl Scene for GameScene {
                 "game",
                 "indicator",
                 crate::hud::Cap(true, true, true),
-                Rect::new(-0.3, -top - 0.16, 0.6, 0.014),
+                Rect::new(-0.28, -top - 0.205, 0.56, 0.16),
             ))
         } else {
             None
@@ -3679,50 +3679,126 @@ impl Scene for GameScene {
         let indicator_playing = matches!(self.state, State::Playing) && !tm.paused();
         if let Some(ind) = ind.filter(|_| indicator_playing) {
             let now = self.res.time;
-            let slot_w = ind.w;
-            let slot_h = ind.h;
-            let slot_y = ind.y;
-            let slot_x = ind.x;
-            // 装饰（中央基准线 / 判定参考线 / 刻度块）按槽位高度等比缩放
-            let k = (slot_h / 0.014).clamp(0.2, 8.);
-            let half = slot_w / 2.0;
             let phigros = self.res.config.indicator_delay_phigros;
             let phira_color = self.res.config.indicator_color_phira;
-            // 显示边界：phigros 模式固定 ±160ms（左右槽端），冰与火模式沿用判定上限（±LIMIT_BAD）
+            // 显示边界：phigros 模式固定 ±160ms，冰与火模式沿用判定上限（±LIMIT_BAD）
             let limit = if phigros {
                 crate::judge::LIMIT_GOOD as f32 // 0.16s = ±160ms
             } else {
                 crate::judge::LIMIT_BAD as f32 // 0.22s
             };
 
-            // 槽底
-            ui.fill_rect(
-                Rect::new(slot_x, slot_y, slot_w, slot_h),
-                Color::new(1., 1., 1., 0.22 * alpha),
-            );
-            // 中央 0ms 基准线
-            ui.fill_rect(
-                Rect::new(slot_x + half - 0.002 * k, slot_y - 0.045 * k, 0.004 * k, 0.09 * k),
-                Color::new(1., 1., 1., 0.55 * alpha),
-            );
-            // Perfect / Good 区间分界参考线
-            let lp = (crate::judge::LIMIT_PERFECT as f32 / limit) * half;
-            let lg = (crate::judge::LIMIT_GOOD as f32 / limit) * half;
-            for x in [lp, -lp, lg, -lg] {
-                ui.fill_rect(
-                    Rect::new(slot_x + half + x - 0.001 * k, slot_y - 0.006 * k, 0.002 * k, slot_h + 0.012 * k),
-                    Color::new(1., 1., 1., 0.28 * alpha),
-                );
+            // 弧形几何：张角固定 52°，半径由槽位宽度反推，槽位高减去弧高即色带厚度。
+            let theta = 52f32.to_radians();
+            let radius = (ind.w.max(0.08) / 2.) / theta.sin();
+            let sag = radius * (1. - theta.cos());
+            let thick = (ind.h - sag).clamp(radius * 0.045, radius * 0.16);
+            let cx = ind.center().x;
+            let cy = ind.y + radius; // 圆心在弧顶正下方 radius 处
+            let (r_out, r_in) = (radius, radius - thick);
+            let pt = |ang: f32, rr: f32| vec2(cx + rr * ang.sin(), cy - rr * ang.cos());
+
+            // 色带：|t|=0（0ms）居中绿色，两端转黄→橙→红，和参考图一样做硬分界
+            let bands: [(f32, f32, Color); 5] = [
+                (0.00, 0.22, Color::new(0.26, 0.86, 0.35, alpha)),
+                (0.22, 0.48, Color::new(0.60, 0.88, 0.22, alpha)),
+                (0.48, 0.70, Color::new(0.98, 0.87, 0.14, alpha)),
+                (0.70, 0.86, Color::new(0.98, 0.55, 0.13, alpha)),
+                (0.86, 1.00, Color::new(0.93, 0.13, 0.10, alpha)),
+            ];
+            for &(t0, t1, color) in &bands {
+                let mut vb = ui.builder(color);
+                let mut vi: u16 = 0;
+                for sgn in [-1f32, 1.] {
+                    let (a0, a1) = (sgn * t0 * theta, sgn * t1 * theta);
+                    const SEG: usize = 6;
+                    for s in 0..SEG {
+                        let f0 = s as f32 / SEG as f32;
+                        let f1 = (s + 1) as f32 / SEG as f32;
+                        let (g0, g1) = (a0 + (a1 - a0) * f0, a0 + (a1 - a0) * f1);
+                        let (p0, p1) = (pt(g0, r_out), pt(g1, r_out));
+                        let (p2, p3) = (pt(g0, r_in), pt(g1, r_in));
+                        vb.add(p0.x, p0.y);
+                        vb.add(p1.x, p1.y);
+                        vb.add(p2.x, p2.y);
+                        vb.add(p3.x, p3.y);
+                        vb.triangle(vi, vi + 1, vi + 2);
+                        vb.triangle(vi + 1, vi + 2, vi + 3);
+                        vi += 4;
+                    }
+                }
+                vb.commit();
             }
-            // 最近判定刻度（带残影淡出）：误差负=early 偏左、正=late 偏右；超界在边界处显示
-            for &(ht, judgement, diff) in self.judge.recent_hits().iter().rev().take(12) {
+
+            // 色带分界处的细刻度
+            for &t in &[0.22f32, 0.48, 0.70, 0.86] {
+                for sgn in [-1f32, 1.] {
+                    let ang = sgn * t * theta;
+                    let n = vec2(ang.cos(), ang.sin());
+                    let a = pt(ang, r_in - thick * 0.12);
+                    let b = pt(ang, r_out + thick * 0.12);
+                    let hw = thick * 0.09;
+                    let mut vb = ui.builder(Color::new(0.78, 1., 0.66, 0.7 * alpha));
+                    vb.add(a.x - n.x * hw, a.y - n.y * hw);
+                    vb.add(a.x + n.x * hw, a.y + n.y * hw);
+                    vb.add(b.x - n.x * hw, b.y - n.y * hw);
+                    vb.add(b.x + n.x * hw, b.y + n.y * hw);
+                    vb.triangle(0, 1, 2);
+                    vb.triangle(1, 2, 3);
+                    vb.commit();
+                }
+            }
+            // 中央 0ms 基准刻度（比色带分界更长更亮）
+            {
+                let a = pt(0., r_in - thick * 0.3);
+                let b = pt(0., r_out + thick * 0.55);
+                let hw = thick * 0.13;
+                let mut vb = ui.builder(Color::new(0.92, 1., 0.88, 0.95 * alpha));
+                vb.add(a.x - hw, a.y);
+                vb.add(a.x + hw, a.y);
+                vb.add(b.x - hw, b.y);
+                vb.add(b.x + hw, b.y);
+                vb.triangle(0, 1, 2);
+                vb.triangle(1, 2, 3);
+                vb.commit();
+            }
+
+            // 判定指针：色带内侧的小「∧」，随误差角移动（负=early 偏左，正=late 偏右）
+            let chevron = |ui: &mut Ui, ang: f32, color: Color, size: f32| {
+                let apex_r = r_in - thick * 0.35;
+                let leg = radius * 0.075 * size;
+                let da = 0.085f32;
+                let a = pt(ang, apex_r);
+                let b = pt(ang - da, apex_r - leg);
+                let c = pt(ang + da, apex_r - leg);
+                let w = radius * 0.019 * size;
+                for (p, q) in [(a, b), (a, c)] {
+                    let d = q - p;
+                    let len = d.length();
+                    if len <= 1e-6 {
+                        continue;
+                    }
+                    let nn = vec2(-d.y, d.x) / len * (w / 2.);
+                    let mut vb = ui.builder(color);
+                    vb.add(p.x - nn.x, p.y - nn.y);
+                    vb.add(p.x + nn.x, p.y + nn.y);
+                    vb.add(q.x - nn.x, q.y - nn.y);
+                    vb.add(q.x + nn.x, q.y + nn.y);
+                    vb.triangle(0, 1, 2);
+                    vb.triangle(1, 2, 3);
+                    vb.commit();
+                }
+            };
+
+            let mut recent = false;
+            for &(ht, judgement, diff) in self.judge.recent_hits().iter().rev().take(8) {
                 let age = (now - ht) as f32;
                 if age < 0.0 || age > 1.2 {
                     continue;
                 }
-                let fade = (1.0 - age / 1.2) * 0.9 * alpha;
+                recent = true;
+                let fade = (1.0 - age / 1.2) * 0.95 * alpha;
                 let frac = (diff as f32 / limit).clamp(-1.0, 1.0);
-                let cx = slot_x + half + frac * half;
                 let color = if phira_color {
                     let c = match judgement {
                         crate::judge::Judgement::Perfect => self.res.res_pack.info.color_perfect(),
@@ -3734,16 +3810,16 @@ impl Scene for GameScene {
                     Color::new(c.r, c.g, c.b, c.a * fade)
                 } else {
                     match judgement {
-                        crate::judge::Judgement::Perfect => Color::new(0.25, 0.95, 0.55, fade),
-                        crate::judge::Judgement::Good => Color::new(0.98, 0.85, 0.30, fade),
-                        crate::judge::Judgement::Bad => Color::new(0.95, 0.40, 0.35, fade),
-                        crate::judge::Judgement::Miss => Color::new(0.65, 0.65, 0.65, fade),
+                        crate::judge::Judgement::Perfect => Color::new(1., 1., 1., fade),
+                        crate::judge::Judgement::Good => Color::new(1., 0.95, 0.55, fade),
+                        crate::judge::Judgement::Bad => Color::new(0.95, 0.45, 0.4, fade),
+                        crate::judge::Judgement::Miss => Color::new(0.7, 0.7, 0.7, fade),
                     }
                 };
-                ui.fill_rect(
-                    Rect::new(cx - 0.006 * k, slot_y - 0.032 * k, 0.012 * k, 0.064 * k),
-                    color,
-                );
+                chevron(ui, frac * theta, color, 1.0 - age / 2.4);
+            }
+            if !recent {
+                chevron(ui, 0., Color::new(1., 1., 1., 0.85 * alpha), 1.);
             }
         }
 
