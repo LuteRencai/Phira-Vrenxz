@@ -235,17 +235,57 @@ fn build_b30(nickname: String, mut plays: Vec<Play>) -> B30 {
 pub fn spawn(session: String, global: bool) -> mpsc::Receiver<Result<B30>> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
-        let r = pollster::block_on(query_async(&session, global));
+        // reqwest 需要一个 tokio reactor，裸线程里必须先自己建一个
+        let rt = match tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        {
+            Ok(rt) => rt,
+            Err(e) => {
+                let _ = tx.send(Err(anyhow!("初始化网络运行时失败：{e}")));
+                return;
+            }
+        };
+        let r = rt.block_on(query_async(&session, global));
         let _ = tx.send(r);
     });
     rx
 }
 
-async fn query_async(session: &str, global: bool) -> Result<B30> {
-    let session = session.trim();
-    if session.len() < 20 {
-        bail!("sessionToken 长度不对（一般是 25 位）");
+/// 去掉粘贴时常带的空白、零宽字符、换行——它们会让 LeanCloud 直接判 token 无效
+pub fn clean_token(s: &str) -> String {
+    s.chars()
+        .filter(|c| {
+            !c.is_whitespace()
+                && !matches!(
+                    *c as u32,
+                    0x200B..=0x200D | 0xFEFF | 0x00A0 | 0x3000 | 0x0000..=0x001F
+                )
+        })
+        .collect()
+}
+
+/// 发一次 GET，非 2xx 时把 LeanCloud 的 error 字段原样带出来，别只丢一个状态码
+async fn get_json(rb: reqwest::RequestBuilder, what: &str) -> Result<Value> {
+    let resp = rb.send().await.map_err(|e| anyhow!("{what}：网络错误 {e}"))?;
+    let status = resp.status();
+    let body = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        let msg = serde_json::from_str::<Value>(&body)
+            .ok()
+            .and_then(|v| v["error"].as_str().map(|s| s.to_string()))
+            .unwrap_or_else(|| body.chars().take(120).collect());
+        bail!("{what}失败（HTTP {}）：{msg}", status.as_u16());
     }
+    serde_json::from_str(&body).map_err(|e| anyhow!("{what}：响应不是 JSON（{e}）"))
+}
+
+async fn query_async(session: &str, global: bool) -> Result<B30> {
+    let session = clean_token(session);
+    if session.len() < 20 {
+        bail!("sessionToken 长度不对（一般是 25 位，当前 {} 位）", session.len());
+    }
+    let session = session.as_str();
     let (base, lc_id, lc_key) = if global {
         (
             "https://kviehlel.cloud.ap-sg.tapapis.com/1.1",
@@ -270,13 +310,11 @@ async fn query_async(session: &str, global: bool) -> Result<B30> {
             .header("Accept", "application/json")
     };
 
-    let me: Value = auth(client.get(format!("{base}/users/me")))
-        .send()
-        .await?
-        .error_for_status()
-        .map_err(|e| anyhow!("账号校验失败：{e}（sessionToken 可能失效）"))?
-        .json()
-        .await?;
+    let me: Value = get_json(
+        auth(client.get(format!("{base}/users/me"))),
+        "校验 sessionToken",
+    )
+    .await?;
     let object_id = me["objectId"]
         .as_str()
         .ok_or_else(|| anyhow!("没有拿到 objectId，sessionToken 无效"))?
@@ -286,16 +324,15 @@ async fn query_async(session: &str, global: bool) -> Result<B30> {
     let where_json = format!(
         r#"{{"user":{{"__type":"Pointer","className":"_User","objectId":"{object_id}"}}}}"#
     );
-    let saves: Value = auth(client.get(format!("{base}/gamesaves/")).query(&[
-        ("skip", "0"),
-        ("limit", "100"),
-        ("where", where_json.as_str()),
-        ("include", "cover,gameFile"),
-    ]))
-    .send()
-    .await?
-    .error_for_status()?
-    .json()
+    let saves: Value = get_json(
+        auth(client.get(format!("{base}/gamesaves/")).query(&[
+            ("skip", "0"),
+            ("limit", "100"),
+            ("where", where_json.as_str()),
+            ("include", "cover,gameFile"),
+        ])),
+        "读取存档列表",
+    )
     .await?;
     let list = saves["results"]
         .as_array()
@@ -312,7 +349,15 @@ async fn query_async(session: &str, global: bool) -> Result<B30> {
     }
     let (_, save_url) = best.ok_or_else(|| anyhow!("没有存档，先在 Phigros 里云同步一次"))?;
 
-    let bytes = client.get(save_url).send().await?.error_for_status()?.bytes().await?;
+    let bytes = client
+        .get(save_url)
+        .send()
+        .await
+        .map_err(|e| anyhow!("下载存档失败：{e}"))?
+        .error_for_status()
+        .map_err(|e| anyhow!("下载存档失败：{e}"))?
+        .bytes()
+        .await?;
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes.to_vec()))?;
     let mut raw = Vec::new();
     {
@@ -342,13 +387,13 @@ pub fn load_token() -> String {
     token_path()
         .ok()
         .and_then(|p| std::fs::read_to_string(p).ok())
-        .map(|s| s.trim().to_string())
+        .map(|s| clean_token(&s))
         .unwrap_or_default()
 }
 
 pub fn save_token(token: &str) {
     if let Ok(p) = token_path() {
-        let _ = std::fs::write(p, token.trim());
+        let _ = std::fs::write(p, clean_token(token));
     }
 }
 

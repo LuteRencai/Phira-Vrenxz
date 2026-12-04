@@ -30,6 +30,8 @@ mod plugins;
 mod ppsr_features;
 /// Phigros 查分（BEST 30）数据链路，移植自 phi-plugin
 pub mod phiscore;
+/// BEST 30 成绩图导出
+pub mod b30image;
 mod popup;
 mod rate;
 mod recorder;

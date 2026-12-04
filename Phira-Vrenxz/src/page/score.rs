@@ -38,10 +38,13 @@ pub struct PhiScorePage {
     state: State,
     rx: Option<mpsc::Receiver<Result<B30>>>,
     login_btn: DRectButton,
+    field_btn: DRectButton,
+    export_btn: DRectButton,
     retry_btn: DRectButton,
     global_btn: DRectButton,
     back_r: Rect,
     started: Option<std::time::Instant>,
+    export_pending: bool,
 }
 
 impl PhiScorePage {
@@ -53,10 +56,13 @@ impl PhiScorePage {
             state: State::Login,
             rx: None,
             login_btn: DRectButton::new().with_delta(-0.004),
+            field_btn: DRectButton::new().with_delta(-0.003),
+            export_btn: DRectButton::new().with_delta(-0.004),
             retry_btn: DRectButton::new().with_delta(-0.004),
             global_btn: DRectButton::new().with_delta(-0.003),
             back_r: Rect::default(),
             started: None,
+            export_pending: false,
         };
         if std::env::var_os("PHIRA_FAKE_B30").is_some() {
             // 调试：不联网，伪造一份 b30 只用来核对版式
@@ -88,6 +94,9 @@ impl PhiScorePage {
                 total: 128,
                 plays,
             });
+            if std::env::var_os("PHIRA_EXPORT_TEST").is_some() {
+                this.export_pending = true;
+            }
             return this;
         }
         if !this.token.is_empty() {
@@ -133,15 +142,30 @@ impl Page for PhiScorePage {
 
     fn update(&mut self, _s: &mut SharedState) -> Result<()> {
         self.poll();
-        #[cfg(target_os = "windows")]
-        if matches!(self.state, State::Login) {
-            crate::native_edit::begin_frame();
-            crate::native_edit::edit("phi_token", &mut self.token, true, false, false);
-            let enter = crate::native_edit::enter_pressed();
-            crate::native_edit::end_frame();
-            if enter {
-                phiscore::save_token(&self.token);
-                self.query();
+
+        // 统一走引擎的输入对话框（系统 EDIT + 输入法锚点 + 焦点重试都在里面），
+        // 页面上只负责把结果接过来，不再自己养一个隐藏输入框。
+        if let Some((id, text)) = prpr::scene::take_input() {
+            if id == "phi_token" {
+                let t = phiscore::clean_token(&text);
+                if !t.is_empty() {
+                    self.token = t;
+                    phiscore::save_token(&self.token);
+                    self.query();
+                }
+            }
+        }
+        let _ = prpr::scene::take_input_cancelled();
+
+        // 导出成绩图（纯 CPU 合成，不依赖渲染管线）
+        if self.export_pending {
+            self.export_pending = false;
+            let done = if let State::Done(b) = &self.state { Some(b.clone()) } else { None };
+            if let Some(b30) = done {
+                match crate::b30image::export(&b30) {
+                    Ok(p) => show_message(format!("成绩图已保存：{}", p.display())).ok(),
+                    Err(e) => show_message(format!("导出失败：{e:#}")).warn(),
+                };
             }
         }
         Ok(())
@@ -158,9 +182,33 @@ impl Page for PhiScorePage {
         {
             return Ok(false);
         }
+        if self.field_btn.touch(touch, t) {
+            prpr::scene::request_input(
+                "phi_token",
+                inputbox::InputBox::new()
+                    .title("Phigros sessionToken")
+                    .prompt("粘贴 phi-plugin bind 用的那串 token")
+                    .default_text(&self.token),
+            );
+            return Ok(true);
+        }
         if self.login_btn.touch(touch, t) {
-            phiscore::save_token(&self.token);
-            self.query();
+            if self.token.trim().is_empty() {
+                prpr::scene::request_input(
+                    "phi_token",
+                    inputbox::InputBox::new()
+                        .title("Phigros sessionToken")
+                        .prompt("先粘贴 sessionToken 再登录")
+                        .default_text(&self.token),
+                );
+            } else {
+                phiscore::save_token(&self.token);
+                self.query();
+            }
+            return Ok(true);
+        }
+        if self.export_btn.touch(touch, t) {
+            self.export_pending = true;
             return Ok(true);
         }
         if self.retry_btn.touch(touch, t) {
@@ -256,32 +304,26 @@ impl PhiScorePage {
             .max_width(card.w - 0.09)
             .draw();
 
-        // 输入框
+        // 输入框：点开系统输入对话框，文字/选区/输入法都由系统 EDIT 处理
         let fld = Rect::new(card.x + 0.045, card.y + 0.150, card.w - 0.30, 0.080);
-        ui.fill_rect(fld, Color::new(0.09, 0.09, 0.11, 1.));
-        ui.fill_rect(Rect::new(fld.x, fld.bottom() - 0.004, fld.w, 0.004), semi_white(0.35));
-        #[cfg(target_os = "windows")]
-        let sel = crate::native_edit::selection("phi_token");
-        #[cfg(not(target_os = "windows"))]
-        let sel: Option<(usize, usize)> = None;
-        ui.scissor(fld, |ui| {
-            if self.token.is_empty() {
-                ui.text("sessionToken")
-                    .pos(fld.x + 0.018, fld.center().y)
-                    .anchor(0., 0.5)
-                    .size(0.43)
-                    .color(semi_white(0.28))
-                    .draw();
+        self.field_btn.build(ui, t, fld, |ui, path| {
+            ui.fill_path(&path, Color::new(0.09, 0.09, 0.11, 1.));
+            ui.fill_rect(Rect::new(fld.x, fld.bottom() - 0.004, fld.w, 0.004), semi_white(0.35));
+            let (label, color) = if self.token.is_empty() {
+                ("点这里粘贴 sessionToken".to_string(), semi_white(0.32))
             } else {
-                ui.text(&self.token)
+                let head: String = self.token.chars().take(6).collect();
+                (format!("{head}•••••••• 已填入 {} 位 · 点此修改", self.token.len()), WHITE)
+            };
+            ui.scissor(fld, |ui| {
+                ui.text(label)
                     .pos(fld.x + 0.018, fld.center().y)
                     .anchor(0., 0.5)
-                    .size(0.43)
-                    .color(WHITE)
+                    .size(0.38)
+                    .color(color)
+                    .max_width(fld.w - 0.036)
                     .draw();
-            }
-            #[cfg(target_os = "windows")]
-            crate::native_edit::draw_caret_and_selection(ui, fld, &self.token, false, sel, 0.18, t);
+            });
         });
 
         // 登录按钮
@@ -436,6 +478,18 @@ impl PhiScorePage {
                 .anchor(0.5, 0.5)
                 .size(0.24)
                 .color(WHITE)
+                .draw();
+        });
+
+        // 导出成绩图
+        let er = Rect::new(0.56, -top + 0.258, 0.34, 0.062);
+        self.export_btn.build(ui, t, er, |ui, path| {
+            ui.fill_path(&path, Color::new(0.93, 0.93, 0.94, 1.));
+            ui.text("导出成绩图")
+                .pos(er.center().x, er.center().y)
+                .anchor(0.5, 0.5)
+                .size(0.24)
+                .color(BLACK)
                 .draw();
         });
     }
