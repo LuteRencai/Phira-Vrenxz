@@ -32,22 +32,22 @@ fn level_color(level: usize) -> C {
     }
 }
 
-/// 分数档位：φ / V / S / A / B / C / F
-fn rank_of(score: i32) -> (&'static str, C) {
+/// 分数档位：phi / V / S / A / B / C / F
+fn rank_name(score: i32) -> &'static str {
     if score >= 1_000_000 {
-        ("φ", GOLD)
+        "phi"
     } else if score >= 960_000 {
-        ("V", C(0.42, 0.92, 1.00, 1.))
+        "V"
     } else if score >= 920_000 {
-        ("S", C(0.40, 0.65, 1.00, 1.))
+        "S"
     } else if score >= 880_000 {
-        ("A", C(0.78, 0.58, 1.00, 1.))
+        "A"
     } else if score >= 820_000 {
-        ("B", C(0.48, 0.90, 0.58, 1.))
+        "B"
     } else if score >= 700_000 {
-        ("C", C(0.75, 0.75, 0.78, 1.))
+        "C"
     } else {
-        ("F", C(0.55, 0.55, 0.58, 1.))
+        "F"
     }
 }
 
@@ -155,6 +155,51 @@ impl Canvas {
         }
     }
 
+    /// 直接贴一张带透明通道的图（等比，留边居中）
+    fn blit(&mut self, img: &RgbaImage, x: f32, y: f32, w: f32, h: f32, alpha: f32) {
+        let sw = img.width() as f32;
+        let sh = img.height() as f32;
+        if sw <= 0. || sh <= 0. {
+            return;
+        }
+        let scale = (w / sw).min(h / sh);
+        let dw = sw * scale;
+        let dh = sh * scale;
+        let ox = x + (w - dw) / 2.;
+        let oy = y + (h - dh) / 2.;
+        let x0 = ox.round() as i64;
+        let y0 = oy.round() as i64;
+        let x1 = (ox + dw).round() as i64;
+        let y1 = (oy + dh).round() as i64;
+        for py in y0..y1 {
+            let sy = ((py as f32 - oy) / scale).clamp(0., sh - 1.);
+            let sy0 = sy.floor() as u32;
+            let sy1 = (sy0 + 1).min(sh as u32 - 1);
+            let fy = sy - sy0 as f32;
+            for px in x0..x1 {
+                let sx = ((px as f32 - ox) / scale).clamp(0., sw - 1.);
+                let sx0 = sx.floor() as u32;
+                let sx1 = (sx0 + 1).min(sw as u32 - 1);
+                let fx = sx - sx0 as f32;
+                let p00 = img.get_pixel(sx0, sy0);
+                let p10 = img.get_pixel(sx1, sy0);
+                let p01 = img.get_pixel(sx0, sy1);
+                let p11 = img.get_pixel(sx1, sy1);
+                let mut acc = [0f32; 4];
+                for k in 0..4 {
+                    let a = p00[k] as f32 * (1. - fx) + p10[k] as f32 * fx;
+                    let b = p01[k] as f32 * (1. - fx) + p11[k] as f32 * fx;
+                    acc[k] = a * (1. - fy) + b * fy;
+                }
+                let a = acc[3] / 255. * alpha;
+                if a <= 0. {
+                    continue;
+                }
+                self.blend(px, py, C(acc[0] / 255., acc[1] / 255., acc[2] / 255., a), 1.);
+            }
+        }
+    }
+
     /// 曲绘铺满卡片（cover 裁切）+ 从上到下的压暗
     fn image_cover(&mut self, img: &RgbaImage, x: f32, y: f32, w: f32, h: f32, dark: f32) {
         let sw = img.width() as f32;
@@ -227,21 +272,56 @@ fn fit(font: &Font, s: &str, size: f32, max_w: f32) -> String {
     out
 }
 
-fn load_font() -> Result<Font> {
-    let mut last: Option<String> = None;
-    for p in ["data/bold.ttf", "bold.ttf"] {
-        match std::fs::read(p) {
-            Ok(bytes) => match Font::from_bytes(bytes, FontSettings::default()) {
-                Ok(f) => return Ok(f),
-                Err(e) => last = Some(format!("{p}: {e}")),
-            },
-            Err(e) => last = Some(format!("{p}: {e}")),
+/// 读游戏自带资源：先按当前目录的 assets/，再按 exe 同级 assets/
+fn read_asset(rel: &str) -> Option<Vec<u8>> {
+    let mut cands = vec![format!("assets/{rel}"), format!("../assets/{rel}")];
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            cands.push(dir.join("assets").join(rel).to_string_lossy().to_string());
+            if let Some(parent) = dir.parent() {
+                cands.push(parent.join("assets").join(rel).to_string_lossy().to_string());
+            }
         }
     }
-    Err(anyhow!(
-        "加载字体失败（{}）",
-        last.unwrap_or_else(|| "data/bold.ttf 不存在".into())
-    ))
+    cands.into_iter().find_map(|p| std::fs::read(p).ok())
+}
+
+fn load_rank_image(name: &str) -> Option<RgbaImage> {
+    read_asset(&format!("rank/{name}.png"))
+        .and_then(|b| image::load_from_memory(&b).ok())
+        .map(|i| i.into_rgba8())
+}
+
+fn load_font_file(rel: &str) -> Option<Font> {
+    let mut cands: Vec<String> = vec![format!("assets/fonts/{rel}"), format!("../assets/fonts/{rel}")];
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            cands.push(dir.join("assets/fonts").join(rel).to_string_lossy().to_string());
+            if let Some(parent) = dir.parent() {
+                cands.push(parent.join("assets/fonts").join(rel).to_string_lossy().to_string());
+            }
+        }
+    }
+    cands.into_iter().find_map(|p| {
+        std::fs::read(p)
+            .ok()
+            .and_then(|b| Font::from_bytes(b, FontSettings::default()).ok())
+    })
+}
+
+fn load_font() -> Result<Font> {
+    if let Some(f) = load_font_file("bold.ttf") {
+        return Ok(f);
+    }
+    // 老版本把字体复制到 data/ 下，兜底
+    for p in ["data/bold.ttf", "bold.ttf"] {
+        if let Ok(bytes) = std::fs::read(p) {
+            if let Ok(f) = Font::from_bytes(bytes, FontSettings::default()) {
+                return Ok(f);
+            }
+        }
+    }
+    Err(anyhow!("加载字体失败（assets/fonts/bold.ttf 缺失）"))
 }
 
 fn date_text() -> String {
@@ -268,6 +348,14 @@ fn date_text() -> String {
 
 pub fn export(b30: &B30) -> Result<PathBuf> {
     let font = load_font()?;
+    // 分数/定数用游戏里的 Phigros 字体，跟结算界面一致
+    let num = load_font_file("phigros.ttf").unwrap_or_else(|| load_font().unwrap());
+    let mut ranks: std::collections::HashMap<&'static str, RgbaImage> = Default::default();
+    for name in ["phi", "V", "S", "A", "B", "C", "F", "FC"] {
+        if let Some(img) = load_rank_image(name) {
+            ranks.insert(name, img);
+        }
+    }
 
     let pad = 30f32;
     let gap = 16f32;
@@ -286,7 +374,7 @@ pub fn export(b30: &B30) -> Result<PathBuf> {
     // 页眉
     cv.text(&font, &b30.nickname, pad, 74., 46., FG, Align::Left);
     cv.text(&font, "PLAYER", pad, 100., 18., gray(0.38), Align::Left);
-    cv.text(&font, &format!("{:.4}", b30.rks), pad, 174., 76., GOLD, Align::Left);
+    cv.text(&num, &format!("{:.4}", b30.rks), pad, 176., 80., GOLD, Align::Left);
     cv.text(&font, "RANKING SCORE", pad + 3., 198., 18., gray(0.45), Align::Left);
     cv.text(&font, &date_text(), W as f32 - pad, 42., 22., gray(0.55), Align::Right);
     cv.text(
@@ -343,7 +431,7 @@ pub fn export(b30: &B30) -> Result<PathBuf> {
         };
         let x = pad + col as f32 * (card_w + gap);
         let y = base_y + row as f32 * (card_h + gap);
-        draw_card(&mut cv, &font, n + 1, play, x, y, card_w, card_h);
+        draw_card(&mut cv, &font, &num, &ranks, n + 1, play, x, y, card_w, card_h);
     }
 
     if b30.plays.len() > 30 {
@@ -442,6 +530,8 @@ pub fn export(b30: &B30) -> Result<PathBuf> {
 fn draw_card(
     cv: &mut Canvas,
     font: &Font,
+    num: &Font,
+    ranks: &std::collections::HashMap<&'static str, RgbaImage>,
     idx: usize,
     play: &phiscore::Play,
     x: f32,
@@ -475,25 +565,23 @@ fn draw_card(
     );
 
     cv.text(
-        font,
+        num,
         &format!("{:.2}", play.rating),
         x + w - 16.,
         y + 58.,
-        28.,
+        30.,
         if play.rating >= 14. { GOLD } else { gray(0.88) },
         Align::Right,
     );
 
-    let (rank, rank_c) = rank_of(play.score);
-    cv.text(
-        font,
-        rank,
-        x + 20.,
-        y + h * 0.70,
-        62.,
-        C(rank_c.0, rank_c.1, rank_c.2, 0.92),
-        Align::Left,
-    );
+    // 评级：直接用游戏自带的 assets/rank 贴图
+    let rank = rank_name(play.score);
+    if let Some(img) = ranks.get(rank) {
+        let rh = 74.;
+        cv.blit(img, x + 16., y + h - 34. - rh, rh * 121. / 128., rh, 0.95);
+    } else {
+        cv.text(font, rank, x + 20., y + h - 46., 62., GOLD, Align::Left);
+    }
 
     let name_right = x + w - 152.;
     let name = fit(font, &play.song, 22., name_right - (x + 16.));
@@ -525,17 +613,10 @@ fn draw_card(
         Align::Right,
     );
 
-    let mut bx = x + 16. + Canvas::text_width(font, &name, 22.) + 8.;
-    if play.score >= 1_000_000 {
-        if bx + 52. < x + w - 110. {
-            cv.rect(bx, y + h - 35., 46., 19., GOLD);
-            cv.text(font, "PHI", bx + 23., y + h - 21., 14., C(0.05, 0.05, 0.05, 1.), Align::Center);
-            bx += 52.;
-        }
-    } else if play.fc && bx + 40. < x + w - 110. {
-        cv.rect(bx, y + h - 35., 34., 19., C(0.20, 0.52, 0.95, 1.));
-        cv.text(font, "FC", bx + 17., y + h - 21., 14., C(1., 1., 1., 1.), Align::Center);
-        bx += 40.;
+    // FC 徽章（φ 满分手上有 φ 评级贴图，不再重复画）
+    let bx = x + 16. + Canvas::text_width(font, &name, 22.) + 8.;
+    if play.fc && play.score < 1_000_000 && bx + 40. < x + w - 110. {
+        cv.rect(bx, y + h - 34., 32., 18., C(0.20, 0.52, 0.95, 1.));
+        cv.text(font, "FC", bx + 16., y + h - 20., 13., C(1., 1., 1., 1.), Align::Center);
     }
-    let _ = bx;
 }
