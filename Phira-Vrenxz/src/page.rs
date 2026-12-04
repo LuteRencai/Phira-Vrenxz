@@ -14,6 +14,10 @@ pub use phigros_library::PhigrosLibraryPage;
 pub mod replay_manager;
 pub use replay_manager::ReplayManager;
 
+/// 查分页（Phigros BEST 30）
+pub mod score;
+pub use score::PhiScorePage;
+
 mod data_manage;
 pub use data_manage::DataManagePage;
 

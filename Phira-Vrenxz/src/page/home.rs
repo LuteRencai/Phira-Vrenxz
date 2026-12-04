@@ -1,7 +1,7 @@
 prpr_l10n::tl_file!("home");
 use super::{
     load_font_with_cksum, set_bold_font, AchievementPage, CharacterPage, LibraryPage, MinigamePage,
-    NextPage, Page, PhigrosLibraryPage, ResPackPage, SFader, SettingsPage, SharedState,
+    NextPage, Page, PhiScorePage, PhigrosLibraryPage, ResPackPage, SFader, SettingsPage, SharedState,
     BOLD_FONT_CKSUM,
 };
 use super::message::MessagePage;
@@ -108,6 +108,8 @@ pub struct HomePage {
     btn_achievements: DRectButton,
     /// 小游戏入口（图标行下面的细长条）
     btn_minigame: DRectButton,
+    /// 查分入口（小游戏左边的细长条）
+    btn_score: DRectButton,
     btn_chapter: DRectButton,
 
     next_page: Option<NextPage>,
@@ -195,6 +197,7 @@ impl HomePage {
             btn_message: DRectButton::new().with_delta(-0.004).with_elevation(0.),
             btn_achievements: DRectButton::new().with_delta(-0.004).with_elevation(0.),
             btn_minigame: DRectButton::new().with_delta(-0.004).with_elevation(0.),
+            btn_score: DRectButton::new().with_delta(-0.004).with_elevation(0.),
             btn_chapter: DRectButton::new().with_delta(-0.004).with_elevation(0.),
 
             next_page: None,
@@ -522,6 +525,20 @@ impl HomePage {
                 let sub_h = 0.07;
                 let sub_w = 0.2;
                 let r_mini = Rect::new(x1 - sub_w, row_y + btn + 0.022, sub_w, sub_h);
+                // HUD 自定义：查分入口长条（在小游戏左边）
+                let r_score = Rect::new(x1 - sub_w - 0.142, row_y + btn + 0.022, 0.13, sub_h);
+                let r_score = prpr::hud::slot_or(ui, "home", "score", prpr::hud::Cap(true, true, true), r_score);
+                self.btn_score.build(ui, t, r_score, |ui, _| {
+                    let sk = r_score.h * MENU_SKEW;
+                    fill_para(ui, r_score, sk, Color::new(0.035, 0.037, 0.046, 0.88));
+                    stroke_para(ui, r_score, sk, 0.0012, semi_white(0.16));
+                    ui.text("查分")
+                        .pos(r_score.center().x + sk * 0.5, r_score.center().y)
+                        .anchor(0.5, 0.5)
+                        .size(0.28)
+                        .color(semi_white(0.8))
+                        .draw();
+                });
                 // HUD 自定义：小游戏入口长条
                 let r_mini = prpr::hud::slot_or(ui, "home", "minigame", prpr::hud::Cap(true, true, true), r_mini);
                 self.btn_minigame.build(ui, t, r_mini, |ui, _| {
@@ -630,6 +647,10 @@ impl Page for HomePage {
         }
         if self.btn_minigame.touch(touch, t) {
             self.next_page = Some(NextPage::Overlay(Box::new(MinigamePage::new(Arc::clone(&self.icons)))));
+            return Ok(true);
+        }
+        if self.btn_score.touch(touch, t) {
+            self.next_page = Some(NextPage::Overlay(Box::new(PhiScorePage::new())));
             return Ok(true);
         }
         // 章节按钮已注释（2026-10-05，插件功能改造），不再响应点击

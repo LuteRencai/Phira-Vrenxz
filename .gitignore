@@ -69,3 +69,6 @@ mp-local*
 
 # 本地备份（设置页等改动前快照）
 /.ai-backup/
+
+# phi-plugin 参考源码（不随游戏发布）
+third_party/

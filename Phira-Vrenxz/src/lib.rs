@@ -28,6 +28,8 @@ mod page;
 mod plugin;
 mod plugins;
 mod ppsr_features;
+/// Phigros 查分（BEST 30）数据链路，移植自 phi-plugin
+pub mod phiscore;
 mod popup;
 mod rate;
 mod recorder;
