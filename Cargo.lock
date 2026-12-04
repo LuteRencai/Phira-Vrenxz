@@ -25,6 +25,7 @@ dependencies = [
  "fastblur",
  "fluent",
  "fluent-syntax",
+ "fontdue",
  "futures-util",
  "glam 0.30.10",
  "hex",
