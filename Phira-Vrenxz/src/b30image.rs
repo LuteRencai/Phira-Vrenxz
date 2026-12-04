@@ -200,6 +200,65 @@ impl Canvas {
         }
     }
 
+    /// 整张图的背景：随机曲绘 → 低分辨率 → 多次盒式模糊（近似高斯）→ 压暗铺满
+    fn background(&mut self, img: &RgbaImage) {
+        const LW: usize = 96;
+        let lh = ((LW as f64 * self.h as f64 / self.w as f64).round() as usize).max(1);
+        let iw = img.width().max(1);
+        let ih = img.height().max(1);
+        let (sw, sh) = (iw as f32, ih as f32);
+        let scale = (LW as f32 / sw).max(lh as f32 / sh);
+        let ox = (sw * scale - LW as f32) / 2.;
+        let oy = (sh * scale - lh as f32) / 2.;
+        let mut low = vec![0f32; LW * lh * 3];
+        for y in 0..lh {
+            for x in 0..LW {
+                let sx = ((((x as f32 + 0.5) + ox) / scale) as u32).min(iw - 1);
+                let sy = ((((y as f32 + 0.5) + oy) / scale) as u32).min(ih - 1);
+                let p = img.get_pixel(sx, sy);
+                let i = (y * LW + x) * 3;
+                for k in 0..3 {
+                    low[i + k] = p[k] as f32 / 255.;
+                }
+            }
+        }
+        let mut tmp = vec![0f32; low.len()];
+        for _ in 0..3 {
+            blur_h(&low, &mut tmp, LW, lh, 9);
+            blur_v(&tmp, &mut low, LW, lh, 9);
+        }
+        for y in 0..self.h {
+            let fy = (y as f32 + 0.5) / self.h as f32 * (lh as f32 - 1.);
+            let y0 = fy.floor() as usize;
+            let y1 = (y0 + 1).min(lh - 1);
+            let ty = fy - y0 as f32;
+            let vy = y as f32 / self.h as f32;
+            for x in 0..self.w {
+                let fx = (x as f32 + 0.5) / self.w as f32 * (LW as f32 - 1.);
+                let x0 = fx.floor() as usize;
+                let x1 = (x0 + 1).min(LW - 1);
+                let tx = fx - x0 as f32;
+                let vx = (x as f32 / self.w as f32 - 0.5).abs() * 2.;
+                let mut c = [0f32; 3];
+                for k in 0..3 {
+                    let a = low[(y0 * LW + x0) * 3 + k] * (1. - tx) + low[(y0 * LW + x1) * 3 + k] * tx;
+                    let b = low[(y1 * LW + x0) * 3 + k] * (1. - tx) + low[(y1 * LW + x1) * 3 + k] * tx;
+                    c[k] = a * (1. - ty) + b * ty;
+                }
+                // 压暗 + 渐晕，保证文字压得住
+                let mid = 1. - (vy - 0.42).abs() * 0.9;
+                let shade = 0.62 * (1. - 0.35 * vx * vx) * mid.clamp(0.45, 1.);
+                let i = (y * self.w + x) * 4;
+                let base = [BG0.0, BG0.1, BG0.2];
+                for k in 0..3 {
+                    let v = base[k] * (1. - shade) + c[k] * shade;
+                    self.buf[i + k] = (v.clamp(0., 1.) * 255.) as u8;
+                }
+                self.buf[i + 3] = 255;
+            }
+        }
+    }
+
     /// 曲绘铺满卡片（cover 裁切）+ 从上到下的压暗
     fn image_cover(&mut self, img: &RgbaImage, x: f32, y: f32, w: f32, h: f32, dark: f32) {
         let sw = img.width() as f32;
@@ -254,8 +313,58 @@ impl Canvas {
     }
 }
 
-fn fit(font: &Font, s: &str, size: f32, max_w: f32) -> String {
-    if Canvas::text_width(font, s, size) <= max_w {
+/// 水平方向的滑动窗口均值（盒式模糊的一遍）
+fn blur_h(src: &[f32], dst: &mut [f32], w: usize, h: usize, r: usize) {
+    let win = (r * 2 + 1) as f32;
+    for y in 0..h {
+        let row = y * w * 3;
+        for k in 0..3 {
+            let mut acc = 0f32;
+            for i in 0..=r {
+                acc += src[row + i.min(w - 1) * 3 + k];
+            }
+            for x in 0..w {
+                dst[row + x * 3 + k] = acc / win;
+                acc += src[row + (x + r + 1).min(w - 1) * 3 + k];
+                acc -= src[row + x.saturating_sub(r) * 3 + k];
+            }
+        }
+    }
+}
+
+/// 垂直方向同理
+fn blur_v(src: &[f32], dst: &mut [f32], w: usize, h: usize, r: usize) {
+    let win = (r * 2 + 1) as f32;
+    for x in 0..w {
+        for k in 0..3 {
+            let mut acc = 0f32;
+            for i in 0..=r {
+                acc += src[(i.min(h - 1) * w + x) * 3 + k];
+            }
+            for y in 0..h {
+                dst[(y * w + x) * 3 + k] = acc / win;
+                acc += src[((y + r + 1).min(h - 1) * w + x) * 3 + k];
+                acc -= src[(y.saturating_sub(r) * w + x) * 3 + k];
+            }
+        }
+    }
+}
+
+/// 用时间戳凑一个够随机的下标
+fn rand_index(len: usize) -> usize {
+    if len == 0 {
+        return 0;
+    }
+    let d = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    let seed = (d.as_secs() as usize) ^ ((d.subsec_nanos() as usize) << 7) ^ (len << 3);
+    let mut x = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+    x ^= x >> 33;
+    x % len
+}
+
+fn fit(font: &Font, s: &str, size: f32, max_w: f32) -> String {    if Canvas::text_width(font, s, size) <= max_w {
         return s.to_string();
     }
     let mut out = String::new();
@@ -368,6 +477,13 @@ pub fn export(b30: &B30) -> Result<PathBuf> {
     let analysis_top = overflow_top + 30. + card_h + 40.;
     let total_h = (analysis_top + 500.) as usize;
     let mut cv = Canvas::new(W, total_h);
+
+    // 背景：随机一张曲绘，模糊压暗当底
+    let covers: Vec<&RgbaImage> = b30.plays.iter().filter_map(|p| p.ill.as_deref()).collect();
+    if !covers.is_empty() {
+        let pick = covers[rand_index(covers.len())];
+        cv.background(pick);
+    }
 
     cv.rect(0., 0., W as f32, 4., GOLD);
 
@@ -503,15 +619,16 @@ pub fn export(b30: &B30) -> Result<PathBuf> {
 
     // 页脚
     let fy = analysis_top + 440.;
+    cv.rect(0., fy - 46., W as f32, total_h as f32 - (fy - 46.), C(0., 0., 0., 0.34));
     cv.hline(pad, fy, W as f32 - pad * 2., gray(0.10));
-    cv.text(&font, "Phira-Vrenxz 1.3.31PRO", pad, fy + 34., 22., gray(0.40), Align::Left);
+    cv.text(&font, "Phira-Vrenxz 1.3.31PRO", pad, fy + 34., 22., gray(0.62), Align::Left);
     cv.text(
         &font,
         "数据来自 Phigros 云存档 · 曲绘来自 phi-plugin-ill",
         W as f32 - pad,
         fy + 34.,
         20.,
-        gray(0.32),
+        gray(0.50),
         Align::Right,
     );
 
@@ -540,8 +657,9 @@ fn draw_card(
     h: f32,
 ) {
     let lc = level_color(play.level);
+    cv.rect(x, y, w, h, C(0.03, 0.03, 0.036, 1.));
     match &play.ill {
-        Some(img) => cv.image_cover(img, x, y, w, h, 0.40),
+        Some(img) => cv.image_cover(img, x, y, w, h, 0.52),
         None => {
             cv.rect(x, y, w, h, C(lc.0 * 0.18, lc.1 * 0.18, lc.2 * 0.18, 1.));
         }

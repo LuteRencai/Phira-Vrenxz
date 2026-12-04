@@ -8,6 +8,7 @@ use crate::{phiscore, phiscore::B30};
 use anyhow::Result;
 use macroquad::prelude::*;
 use prpr::{
+    core::{BOLD_FONT, PGR_FONT},
     ext::semi_white,
     scene::show_message,
     ui::{DRectButton, Ui},
@@ -235,38 +236,71 @@ impl Page for PhiScorePage {
         let t = s.t;
         self.back_r = ui.back_rect();
         let top = ui.top;
-        ui.fill_rect(Rect::new(-1., -top, 2., 2. * top), Color::new(0.02, 0.02, 0.025, 0.93));
-
-        // 顶部：BEST 30 + RKS
-        ui.text("BEST 30")
-            .pos(-0.90, -top + 0.105)
-            .anchor(0., 0.5)
-            .size(0.63)
-            .color(WHITE)
-            .draw();
-        ui.fill_rect(Rect::new(-0.905, -top + 0.160, 0.34, 0.006), PHI_GOLD);
+        ui.fill_rect(Rect::new(-1., -top, 2., 2. * top), Color::new(0.035, 0.036, 0.045, 0.94));
+        // 顶部金条，跟成绩图同一个调子
+        ui.fill_rect(Rect::new(-1., -top, 2., 0.006), PHI_GOLD);
 
         let done = if let State::Done(b) = &self.state { Some(b.clone()) } else { None };
         if let Some(b30) = done {
             ui.text(&b30.nickname)
-                .pos(-0.90, -top + 0.215)
+                .pos(-0.90, -top + 0.082)
                 .anchor(0., 0.5)
-                .size(0.39)
-                .color(semi_white(0.72))
-                .max_width(1.0)
+                .size(0.52)
+                .color(WHITE)
+                .max_width(0.85)
+                .draw_using(&BOLD_FONT);
+            ui.text("PLAYER")
+                .pos(-0.898, -top + 0.126)
+                .anchor(0., 0.5)
+                .size(0.19)
+                .color(semi_white(0.36))
                 .draw();
             ui.text(format!("{:.4}", b30.rks))
-                .pos(0.90, -top + 0.120)
-                .anchor(1., 0.5)
-                .size(1.13)
-                .color(WHITE)
-                .draw();
+                .pos(-0.90, -top + 0.243)
+                .anchor(0., 0.5)
+                .size(1.06)
+                .color(PHI_GOLD)
+                .draw_using(&PGR_FONT);
             ui.text("RANKING SCORE")
-                .pos(0.905, -top + 0.190)
-                .anchor(1., 0.5)
-                .size(0.27)
-                .color(semi_white(0.45))
+                .pos(-0.888, -top + 0.288)
+                .anchor(0., 0.5)
+                .size(0.19)
+                .color(semi_white(0.44))
                 .draw();
+
+            // 右上：难度分布 + 通关/FC/PHI
+            for i in 0..4usize {
+                let cx = 0.30 + i as f32 * 0.155;
+                ui.fill_rect(Rect::new(cx, -top + 0.048, 0.056, 0.030), level_color(i));
+                ui.text(phiscore::level_name(i))
+                    .pos(cx + 0.028, -top + 0.063)
+                    .anchor(0.5, 0.5)
+                    .size(0.18)
+                    .draw_using(&BOLD_FONT);
+                ui.text(format!("{}", b30.level_counts[i]))
+                    .pos(cx + 0.066, -top + 0.064)
+                    .anchor(0., 0.5)
+                    .size(0.24)
+                    .color(semi_white(0.82))
+                    .draw_using(&PGR_FONT);
+            }
+            let stats = [("通关", b30.clear), ("FC", b30.fc), ("PHI", b30.phi)];
+            for (i, (label, v)) in stats.iter().enumerate() {
+                let cx = 0.30 + i as f32 * 0.215;
+                ui.text(*label)
+                    .pos(cx, -top + 0.112)
+                    .anchor(0., 0.5)
+                    .size(0.20)
+                    .color(semi_white(0.40))
+                    .draw();
+                ui.text(format!("{v}"))
+                    .pos(cx + 0.072, -top + 0.112)
+                    .anchor(0., 0.5)
+                    .size(0.26)
+                    .color(semi_white(0.85))
+                    .draw_using(&PGR_FONT);
+            }
+
             self.render_list(ui, t, &b30);
             return Ok(());
         }
@@ -378,56 +412,70 @@ impl PhiScorePage {
 
     fn render_list(&mut self, ui: &mut Ui, t: f32, b30: &B30) {
         let top = ui.top;
-        let list_top = -top + 0.335;
-        let list_bottom = top - 0.055;
-        let row_h = (list_bottom - list_top) / 15.;
-        let cols = [(-0.96f32, 0.94f32), (0.02, 0.94)];
+        let list_top = -top + 0.345;
+        let list_bottom = top - 0.050;
+        let rows = 15usize;
+        let gap = 0.008f32;
+        let row_h = (list_bottom - list_top - gap * (rows - 1) as f32) / rows as f32;
+        let col_w = 0.94f32;
 
-        for (n, play) in b30.plays.iter().enumerate() {
-            let col = n / 15;
-            let row = n % 15;
-            if col >= 2 {
-                break;
-            }
-            let (cx, cw) = cols[col];
-            let r = Rect::new(cx, list_top + row as f32 * row_h, cw, row_h);
-            if n % 2 == 0 {
-                ui.fill_rect(r, Color::new(1., 1., 1., 0.025));
-            }
+        for (n, play) in b30.plays.iter().enumerate().take(rows * 2) {
+            let col = n / rows;
+            let row = n % rows;
+            let x = if col == 0 { -0.96 } else { 0.02 };
+            let y = list_top + row as f32 * (row_h + gap);
+            let r = Rect::new(x, y, col_w, row_h);
             let cy = r.center().y;
             let lc = level_color(play.level);
-            ui.fill_rect(Rect::new(r.x, r.y + row_h * 0.18, 0.008, row_h * 0.64), lc);
+
+            ui.fill_rect(r, Color::new(1., 1., 1., 0.035));
+            ui.fill_rect(Rect::new(x, y, 0.004, row_h), lc);
+
+            // 评级字母：和成绩图同一套档位
+            let (rank, rank_c) = match play.score {
+                s if s >= 1_000_000 => ("PHI", PHI_GOLD),
+                s if s >= 960_000 => ("V", WHITE),
+                s if s >= 920_000 => ("S", WHITE),
+                s if s >= 880_000 => ("A", semi_white(0.92)),
+                s if s >= 820_000 => ("B", semi_white(0.78)),
+                s if s >= 700_000 => ("C", semi_white(0.62)),
+                _ => ("F", semi_white(0.55)),
+            };
+            ui.text(rank)
+                .pos(x + 0.012, cy)
+                .anchor(0., 0.5)
+                .size(if rank == "PHI" { 0.30 } else { 0.42 })
+                .color(rank_c)
+                .draw_using(&BOLD_FONT);
 
             ui.text(format!("{}", n + 1))
-                .pos(r.x + 0.015, cy)
+                .pos(x + 0.078, cy)
                 .anchor(0., 0.5)
-                .size(0.24)
-                .color(semi_white(0.35))
-                .draw();
+                .size(0.22)
+                .color(semi_white(0.30))
+                .draw_using(&PGR_FONT);
 
             ui.text(&play.song)
-                .pos(r.x + 0.055, cy)
+                .pos(x + 0.115, cy)
                 .anchor(0., 0.5)
-                .size(0.34)
+                .size(0.32)
                 .color(WHITE)
-                .max_width(0.285)
-                .draw();
+                .max_width(0.240)
+                .draw_using(&BOLD_FONT);
 
-            // 难度块
-            let chip = Rect::new(r.x + 0.350, cy - row_h * 0.31, 0.055, row_h * 0.62);
+            let chip = Rect::new(x + 0.362, cy - row_h * 0.30, 0.050, row_h * 0.60);
             ui.fill_rect(chip, lc);
             ui.text(phiscore::level_name(play.level))
                 .pos(chip.center().x, chip.center().y)
                 .anchor(0.5, 0.5)
-                .size(0.23)
-                .color(WHITE)
-                .draw();
+                .size(0.21)
+                .draw_using(&BOLD_FONT);
             ui.text(format!("{:.1}", play.diff))
-                .pos(r.x + 0.412, cy)
+                .pos(chip.right() + 0.010, cy)
                 .anchor(0., 0.5)
-                .size(0.28)
-                .color(semi_white(0.85))
-                .draw();
+                .size(0.26)
+                .color(semi_white(0.82))
+                .draw_using(&PGR_FONT);
 
             let score_color = if play.score >= 1_000_000 {
                 PHI_GOLD
@@ -437,40 +485,39 @@ impl PhiScorePage {
                 WHITE
             };
             ui.text(format!("{}", play.score))
-                .pos(r.x + 0.612, cy)
+                .pos(x + 0.655, cy)
                 .anchor(1., 0.5)
                 .size(0.30)
                 .color(score_color)
-                .draw();
+                .draw_using(&PGR_FONT);
             if play.score >= 1_000_000 {
                 ui.text("PHI")
-                    .pos(r.x + 0.620, cy)
+                    .pos(x + 0.663, cy)
                     .anchor(0., 0.5)
-                    .size(0.20)
+                    .size(0.18)
                     .color(PHI_GOLD)
-                    .draw();
+                    .draw_using(&BOLD_FONT);
             } else if play.fc {
                 ui.text("FC")
-                    .pos(r.x + 0.620, cy)
+                    .pos(x + 0.663, cy)
                     .anchor(0., 0.5)
-                    .size(0.20)
+                    .size(0.18)
                     .color(Color::new(0.45, 0.78, 1.0, 1.))
-                    .draw();
+                    .draw_using(&BOLD_FONT);
             }
             ui.text(format!("{:.2}%", play.acc * 100.))
-                .pos(r.x + 0.800, cy)
+                .pos(x + 0.812, cy)
                 .anchor(1., 0.5)
-                .size(0.26)
-                .color(semi_white(0.65))
-                .draw();
+                .size(0.23)
+                .color(semi_white(0.62))
+                .draw_using(&PGR_FONT);
             ui.text(format!("{:.2}", play.rating))
-                .pos(r.right() - 0.010, cy)
+                .pos(r.right() - 0.008, cy)
                 .anchor(1., 0.5)
                 .size(0.30)
-                .color(if play.rating >= 14. { PHI_GOLD } else { semi_white(0.9) })
-                .draw();
+                .color(if play.rating >= 14. { PHI_GOLD } else { semi_white(0.92) })
+                .draw_using(&PGR_FONT);
         }
-
         ui.text(format!("共 {} 条成绩 · 来自 Phigros 云存档", b30.total))
             .pos(-0.90, top - 0.022)
             .anchor(0., 0.5)
@@ -478,8 +525,8 @@ impl PhiScorePage {
             .color(semi_white(0.32))
             .draw();
 
-        // 右上刷新
-        let rr = Rect::new(-0.90, -top + 0.258, 0.26, 0.062);
+        // 刷新
+        let rr = Rect::new(0.44, -top + 0.196, 0.175, 0.058);
         self.retry_btn.build(ui, t, rr, |ui, path| {
             ui.fill_path(&path, Color::new(0.16, 0.16, 0.18, 1.));
             ui.text("刷新")
@@ -491,7 +538,7 @@ impl PhiScorePage {
         });
 
         // 导出成绩图
-        let er = Rect::new(0.56, -top + 0.258, 0.34, 0.062);
+        let er = Rect::new(0.635, -top + 0.196, 0.285, 0.058);
         self.export_btn.build(ui, t, er, |ui, path| {
             ui.fill_path(&path, Color::new(0.93, 0.93, 0.94, 1.));
             ui.text("导出成绩图")
