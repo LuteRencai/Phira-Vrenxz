@@ -85,6 +85,8 @@ pub struct B30 {
     pub clear: usize,
     pub fc: usize,
     pub phi: usize,
+    /// true = Phira 查分（数据来自 Phira OpenAPI，页脚文案不同）
+    pub phira: bool,
 }
 
 pub fn level_name(level: usize) -> &'static str {
@@ -259,6 +261,7 @@ fn build_b30(nickname: String, mut plays: Vec<Play>) -> B30 {
         clear,
         fc,
         phi,
+        phira: false,
     }
 }
 
@@ -443,7 +446,7 @@ pub fn cached_ill(id: &str) -> Option<std::sync::Arc<image::RgbaImage>> {
 }
 
 /// 只转义会破坏 URL / 文件名的字符，中日文等直接交给服务器处理
-fn encode_path(s: &str) -> String {
+pub(crate) fn encode_path(s: &str) -> String {
     let mut out = String::new();
     for b in s.bytes() {
         let keep = b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~');

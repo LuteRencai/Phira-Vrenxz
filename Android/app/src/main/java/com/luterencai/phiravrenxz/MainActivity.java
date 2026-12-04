@@ -3,14 +3,17 @@ package com.luterencai.phiravrenxz;
 import android.app.Activity;
 import android.content.ClipData;
 import android.content.ClipboardManager;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
 import android.os.ParcelFileDescriptor;
 import android.provider.DocumentsContract;
+import android.provider.MediaStore;
 import android.util.Log;
 import android.view.View;
 import android.view.Window;
@@ -18,6 +21,7 @@ import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.view.inputmethod.InputMethodManager;
+import android.widget.Toast;
 
 import java.io.File;
 import java.io.FileInputStream;
@@ -849,5 +853,89 @@ public class MainActivity extends Activity {
                     == PackageManager.PERMISSION_GRANTED;
         }
         return true;
+    }
+
+    // ------------------------------------------------------------------
+    // 成绩图直接进相册（原生侧 b30image 出图后经 JNI 调这里）
+    // ------------------------------------------------------------------
+
+    /**
+     * 把原生侧刚生成的 PNG 写进系统相册：{@code Pictures/Phira-Vrenxz}。
+     *
+     * <p>Android 10+ 走 MediaStore（不需要存储权限）；Android 9 及以下退回公共 Pictures
+     * 目录 + 媒体扫描，需要 WRITE_EXTERNAL_STORAGE（清单里已按 maxSdkVersion=28 声明）。</p>
+     */
+    public void saveImageToGallery(final String path) {
+        final Activity self = this;
+        runOnUiThread(() -> {
+            File src = new File(path);
+            if (!src.exists()) {
+                Toast.makeText(self, "成绩图不见了：" + path, Toast.LENGTH_LONG).show();
+                return;
+            }
+            String name = src.getName();
+            if (!name.toLowerCase().endsWith(".png")) {
+                name = name + ".png";
+            }
+            try {
+                if (Build.VERSION.SDK_INT >= 29) {
+                    ContentValues values = new ContentValues();
+                    values.put(MediaStore.Images.Media.DISPLAY_NAME, name);
+                    values.put(MediaStore.Images.Media.MIME_TYPE, "image/png");
+                    values.put(MediaStore.Images.Media.RELATIVE_PATH,
+                            Environment.DIRECTORY_PICTURES + "/Phira-Vrenxz");
+                    values.put(MediaStore.Images.Media.IS_PENDING, 1);
+                    Uri uri = getContentResolver()
+                            .insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values);
+                    if (uri == null) {
+                        throw new IOException("MediaStore 插入失败");
+                    }
+                    try (InputStream in = new FileInputStream(src);
+                         OutputStream out = getContentResolver().openOutputStream(uri)) {
+                        if (out == null) {
+                            throw new IOException("打不开相册条目输出流");
+                        }
+                        copyStream(in, out);
+                    }
+                    ContentValues done = new ContentValues();
+                    done.put(MediaStore.Images.Media.IS_PENDING, 0);
+                    getContentResolver().update(uri, done, null, null);
+                } else {
+                    if (Build.VERSION.SDK_INT >= 23
+                            && checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                            != PackageManager.PERMISSION_GRANTED) {
+                        requestPermissions(
+                                new String[]{android.Manifest.permission.WRITE_EXTERNAL_STORAGE}, 1008);
+                        Toast.makeText(self, "给个存储权限，再点一次保存", Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    File dir = new File(
+                            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),
+                            "Phira-Vrenxz");
+                    if (!dir.exists() && !dir.mkdirs()) {
+                        throw new IOException("建目录失败：" + dir);
+                    }
+                    File dst = new File(dir, name);
+                    try (InputStream in = new FileInputStream(src);
+                         OutputStream out = new FileOutputStream(dst)) {
+                        copyStream(in, out);
+                    }
+                    sendBroadcast(new Intent(Intent.ACTION_MEDIA_SCANNER_SCAN_FILE, Uri.fromFile(dst)));
+                }
+                Toast.makeText(self, "成绩图已存进相册：Pictures/Phira-Vrenxz", Toast.LENGTH_SHORT).show();
+            } catch (Exception e) {
+                Log.e(TAG, "saveImageToGallery failed: " + path, e);
+                Toast.makeText(self, "保存到相册失败：" + e.getMessage(), Toast.LENGTH_LONG).show();
+            }
+        });
+    }
+
+    private static void copyStream(InputStream in, OutputStream out) throws IOException {
+        byte[] buf = new byte[64 * 1024];
+        int n;
+        while ((n = in.read(buf)) > 0) {
+            out.write(buf, 0, n);
+        }
+        out.flush();
     }
 }

@@ -30,6 +30,10 @@ mod plugins;
 mod ppsr_features;
 /// Phigros 查分（BEST 30）数据链路，移植自 phi-plugin
 pub mod phiscore;
+/// Phira 查分（官方 API，Best 池）
+pub mod phirascore;
+/// 成绩图导出后的平台落地（安卓存相册 / iOS 系统分享）
+pub mod share;
 /// BEST 30 成绩图导出
 pub mod b30image;
 mod popup;
@@ -888,6 +892,30 @@ pub extern "C" fn quad_main() {
     // Steam 要在开窗之前初始化：overlay 需要先挂钩子，成就/统计也统一走这里
     steam::init();
     let render_opts = render::parse_cli();
+    // 无界面导出 Phira 成绩图：`Phira-Vrenxz-main.exe --phira-export <用户 ID/用户名>`
+    if let Some(pos) = std::env::args().position(|a| a == "--phira-export") {
+        let user = std::env::args()
+            .nth(pos + 1)
+            .filter(|s| !s.starts_with("--"))
+            .unwrap_or_else(phirascore::load_user);
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let res = rt.block_on(phirascore::fetch(&user));
+        let msg = match res {
+            Ok(b30) => match b30image::export(&b30) {
+                Ok(p) => format!("ok {}", p.display()),
+                Err(e) => format!("export failed: {e:#}"),
+            },
+            Err(e) => format!("query failed: {e:#}"),
+        };
+        if let Ok(root) = crate::dir::root() {
+            let _ = std::fs::write(format!("{root}/phira_export.log"), &msg);
+        }
+        eprintln!("{msg}");
+        return;
+    }
     // 无界面导出成绩图：`Phira-Vrenxz-main.exe --phi-export [global]`
     if std::env::args().any(|a| a == "--phi-export") {
         let global = std::env::args().any(|a| a == "global");

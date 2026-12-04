@@ -471,10 +471,17 @@ pub fn export(b30: &B30) -> Result<PathBuf> {
     let card_w = (W as f32 - pad * 2. - gap * 2.) / 3.;
     let card_h = 214f32;
     let header_h = 208f32;
-    let main_rows = 10usize;
     let grid_top = header_h + 18.;
+    // Phira 的 Best 池只有 20 条，格子行数跟着实际条数走，别留一大片空黑
+    let shown = b30.plays.len().min(33);
+    let main_rows = shown.min(30).div_ceil(3).max(1);
+    let has_overflow = shown > 30;
     let overflow_top = grid_top + main_rows as f32 * (card_h + gap) + 26.;
-    let analysis_top = overflow_top + 30. + card_h + 40.;
+    let analysis_top = if has_overflow {
+        overflow_top + 30. + card_h + 40.
+    } else {
+        grid_top + main_rows as f32 * (card_h + gap) + 40.
+    };
     let total_h = (analysis_top + 500.) as usize;
     let mut cv = Canvas::new(W, total_h);
 
@@ -624,7 +631,11 @@ pub fn export(b30: &B30) -> Result<PathBuf> {
     cv.text(&font, "Phira-Vrenxz 1.3.31PRO", pad, fy + 34., 22., gray(0.62), Align::Left);
     cv.text(
         &font,
-        "数据来自 Phigros 云存档 · 曲绘来自 phi-plugin-ill",
+        if b30.phira {
+            "数据来自 Phira OpenAPI · 曲绘来自 Phira"
+        } else {
+            "数据来自 Phigros 云存档 · 曲绘来自 phi-plugin-ill"
+        },
         W as f32 - pad,
         fy + 34.,
         20.,
@@ -639,7 +650,8 @@ pub fn export(b30: &B30) -> Result<PathBuf> {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    let path = dir.join(format!("phi_b30_{stamp}.png"));
+    let prefix = if b30.phira { "phira_b30" } else { "phi_b30" };
+    let path = dir.join(format!("{prefix}_{stamp}.png"));
     img.save(&path)?;
     Ok(path)
 }

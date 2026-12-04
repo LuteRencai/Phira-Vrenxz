@@ -33,9 +33,19 @@ enum State {
     Failed(String),
 }
 
+/// 查哪个服的成绩：Phigros 云存档 / Phira 官方 API
+#[derive(Clone, Copy, PartialEq)]
+enum Source {
+    Phigros,
+    Phira,
+}
+
 pub struct PhiScorePage {
+    source: Source,
     token: String,
     global: bool,
+    /// Phira 查的用户（ID 或用户名）
+    phira_user: String,
     state: State,
     rx: Option<mpsc::Receiver<Result<B30>>>,
     /// 每条成绩的曲绘（和 b30.plays 同序，缺曲绘的为 None）
@@ -45,6 +55,8 @@ pub struct PhiScorePage {
     export_btn: DRectButton,
     retry_btn: DRectButton,
     global_btn: DRectButton,
+    tab_phi_btn: DRectButton,
+    tab_phira_btn: DRectButton,
     back_r: Rect,
     started: Option<std::time::Instant>,
     export_pending: bool,
@@ -53,9 +65,12 @@ pub struct PhiScorePage {
 impl PhiScorePage {
     pub fn new() -> Self {
         let token = phiscore::load_token();
+        let phira_user = crate::phirascore::load_user();
         let mut this = Self {
+            source: Source::Phigros,
             token,
             global: false,
+            phira_user,
             state: State::Login,
             rx: None,
             thumbs: Vec::new(),
@@ -64,6 +79,8 @@ impl PhiScorePage {
             export_btn: DRectButton::new().with_delta(-0.004),
             retry_btn: DRectButton::new().with_delta(-0.004),
             global_btn: DRectButton::new().with_delta(-0.003),
+            tab_phi_btn: DRectButton::new().with_delta(-0.003),
+            tab_phira_btn: DRectButton::new().with_delta(-0.003),
             back_r: Rect::default(),
             started: None,
             export_pending: false,
@@ -105,6 +122,7 @@ impl PhiScorePage {
                 clear: plays.len(),
                 fc: plays.iter().filter(|p| p.fc).count(),
                 phi: plays.iter().filter(|p| p.score >= 1_000_000).count(),
+                phira: false,
                 plays,
             });
             this.build_thumbs();
@@ -113,7 +131,14 @@ impl PhiScorePage {
             }
             return this;
         }
-        if !this.token.is_empty() {
+        // 调试/直达：`PHIRA_SOURCE=phira` 直接落在 Phira 那一栏
+        if std::env::var_os("PHIRA_SOURCE")
+            .map(|v| v.to_string_lossy().eq_ignore_ascii_case("phira"))
+            .unwrap_or(false)
+        {
+            this.source = Source::Phira;
+        }
+        if this.has_credential() {
             this.query();
         }
         this
@@ -133,11 +158,44 @@ impl PhiScorePage {
         }
     }
 
-    fn query(&mut self) {        if self.token.trim().is_empty() {
-            show_message("先粘贴 sessionToken").warn();
+    fn has_credential(&self) -> bool {
+        match self.source {
+            Source::Phigros => !self.token.trim().is_empty(),
+            Source::Phira => !self.phira_user.trim().is_empty(),
+        }
+    }
+
+    /// 切换数据源：丢掉上一份结果，有凭据就立刻重查
+    fn switch_source(&mut self, source: Source) {
+        if self.source == source {
             return;
         }
-        self.rx = Some(phiscore::spawn(self.token.clone(), self.global));
+        self.source = source;
+        self.rx = None;
+        self.thumbs.clear();
+        self.state = State::Login;
+        if self.has_credential() {
+            self.query();
+        }
+    }
+
+    fn query(&mut self) {
+        match self.source {
+            Source::Phigros => {
+                if self.token.trim().is_empty() {
+                    show_message("先粘贴 sessionToken").warn();
+                    return;
+                }
+                self.rx = Some(phiscore::spawn(self.token.clone(), self.global));
+            }
+            Source::Phira => {
+                if self.phira_user.trim().is_empty() {
+                    show_message("先填 Phira 用户 ID 或用户名").warn();
+                    return;
+                }
+                self.rx = Some(crate::phirascore::spawn(self.phira_user.clone()));
+            }
+        }
         self.state = State::Loading;
         self.started = Some(std::time::Instant::now());
     }
@@ -181,6 +239,13 @@ impl Page for PhiScorePage {
                     phiscore::save_token(&self.token);
                     self.query();
                 }
+            } else if id == "phira_user" {
+                let t = crate::phirascore::clean_query(&text);
+                if !t.is_empty() {
+                    self.phira_user = t;
+                    crate::phirascore::save_user(&self.phira_user);
+                    self.query();
+                }
             }
         }
         let _ = prpr::scene::take_input_cancelled();
@@ -191,8 +256,21 @@ impl Page for PhiScorePage {
             let done = if let State::Done(b) = &self.state { Some(b.clone()) } else { None };
             if let Some(b30) = done {
                 match crate::b30image::export(&b30) {
-                    Ok(p) => show_message(format!("成绩图已保存：{}", p.display())).ok(),
-                    Err(e) => show_message(format!("导出失败：{e:#}")).warn(),
+                    Ok(p) => {
+                        // 安卓直接进相册、iOS 弹系统分享窗，桌面端文件就落在 data/ 里
+                        if let Err(e) = crate::share::deliver_image(&p) {
+                            show_message(format!("成绩图已生成，但交给系统失败：{e:#}")).warn();
+                        } else if cfg!(target_os = "android") {
+                            show_message("成绩图已保存到相册（Pictures/Phira-Vrenxz）").ok();
+                        } else if cfg!(target_os = "ios") {
+                            show_message("成绩图已生成，选个地方分享吧").ok();
+                        } else {
+                            show_message(format!("成绩图已保存：{}", p.display())).ok();
+                        }
+                    }
+                    Err(e) => {
+                        show_message(format!("导出失败：{e:#}")).warn();
+                    }
                 };
             }
         }
@@ -210,27 +288,56 @@ impl Page for PhiScorePage {
         {
             return Ok(false);
         }
-        if self.field_btn.touch(touch, t) {
-            prpr::scene::request_input(
-                "phi_token",
-                inputbox::InputBox::new()
-                    .title("Phigros sessionToken")
-                    .prompt("粘贴 phi-plugin bind 用的那串 token")
-                    .default_text(&self.token),
-            );
+        if self.tab_phi_btn.touch(touch, t) {
+            self.switch_source(Source::Phigros);
             return Ok(true);
         }
-        if self.login_btn.touch(touch, t) {
-            if self.token.trim().is_empty() {
-                prpr::scene::request_input(
+        if self.tab_phira_btn.touch(touch, t) {
+            self.switch_source(Source::Phira);
+            return Ok(true);
+        }
+        if self.field_btn.touch(touch, t) {
+            match self.source {
+                Source::Phigros => prpr::scene::request_input(
                     "phi_token",
                     inputbox::InputBox::new()
                         .title("Phigros sessionToken")
-                        .prompt("先粘贴 sessionToken 再登录")
+                        .prompt("粘贴 phi-plugin bind 用的那串 token")
                         .default_text(&self.token),
-                );
+                ),
+                Source::Phira => prpr::scene::request_input(
+                    "phira_user",
+                    inputbox::InputBox::new()
+                        .title("Phira 用户 ID / 用户名")
+                        .prompt("填数字 ID 最准，也可以填用户名")
+                        .default_text(&self.phira_user),
+                ),
+            }
+            return Ok(true);
+        }
+        if self.login_btn.touch(touch, t) {
+            if !self.has_credential() {
+                match self.source {
+                    Source::Phigros => prpr::scene::request_input(
+                        "phi_token",
+                        inputbox::InputBox::new()
+                            .title("Phigros sessionToken")
+                            .prompt("先粘贴 sessionToken 再登录")
+                            .default_text(&self.token),
+                    ),
+                    Source::Phira => prpr::scene::request_input(
+                        "phira_user",
+                        inputbox::InputBox::new()
+                            .title("Phira 用户 ID / 用户名")
+                            .prompt("先填要查的 Phira 账号")
+                            .default_text(&self.phira_user),
+                    ),
+                }
             } else {
-                phiscore::save_token(&self.token);
+                match self.source {
+                    Source::Phigros => phiscore::save_token(&self.token),
+                    Source::Phira => crate::phirascore::save_user(&self.phira_user),
+                }
                 self.query();
             }
             return Ok(true);
@@ -243,7 +350,7 @@ impl Page for PhiScorePage {
             self.query();
             return Ok(true);
         }
-        if self.global_btn.touch(touch, t) {
+        if self.source == Source::Phigros && self.global_btn.touch(touch, t) {
             self.global = !self.global;
             return Ok(true);
         }
@@ -268,6 +375,39 @@ impl PhiScorePage {
         // 顶部金条，跟成绩图同一个调子
         ui.fill_rect(Rect::new(-1., -top, 2., 0.006), PHI_GOLD);
 
+        // 数据源切换：Phigros 云存档 / Phira 官方 API
+        {
+            let ty = -top + 0.248;
+            let segs: [(Source, Rect, &str); 2] = [
+                (Source::Phigros, Rect::new(0.055, ty, 0.145, 0.058), "Phigros"),
+                (Source::Phira, Rect::new(0.205, ty, 0.145, 0.058), "Phira"),
+            ];
+            for (src, r, name) in segs {
+                let on = self.source == src;
+                let btn = if src == Source::Phigros {
+                    &mut self.tab_phi_btn
+                } else {
+                    &mut self.tab_phira_btn
+                };
+                btn.build(ui, t, r, |ui, path| {
+                    ui.fill_path(
+                        &path,
+                        if on {
+                            Color::new(0.93, 0.93, 0.94, 1.)
+                        } else {
+                            Color::new(0.13, 0.13, 0.15, 1.)
+                        },
+                    );
+                    ui.text(name)
+                        .pos(r.center().x, r.center().y)
+                        .anchor(0.5, 0.5)
+                        .size(0.24)
+                        .color(if on { BLACK } else { semi_white(0.72) })
+                        .draw();
+                });
+            }
+        }
+
         let done = if let State::Done(b) = &self.state { Some(b.clone()) } else { None };
         if let Some(b30) = done {
             ui.text(&b30.nickname)
@@ -275,7 +415,7 @@ impl PhiScorePage {
                 .anchor(0., 0.5)
                 .size(0.52)
                 .color(WHITE)
-                .max_width(0.85)
+                .max_width(0.80)
                 .draw_using(&BOLD_FONT);
             ui.text("PLAYER")
                 .pos(-0.898, -top + 0.300)
@@ -336,7 +476,12 @@ impl PhiScorePage {
         match &self.state {
             State::Loading => {
                 let secs = self.started.map(|s| s.elapsed().as_secs_f32()).unwrap_or(0.);
-                ui.text(format!("正在查询云存档… {secs:.1}s"))
+                let what = if self.source == Source::Phira {
+                    "正在查 Phira 成绩"
+                } else {
+                    "正在查询云存档"
+                };
+                ui.text(format!("{what}… {secs:.1}s"))
                     .pos(0., 0.)
                     .anchor(0.5, 0.5)
                     .size(0.55)
@@ -356,30 +501,41 @@ impl PhiScorePage {
 
 impl PhiScorePage {
     fn render_login(&mut self, ui: &mut Ui, t: f32, error: Option<&str>) {
+        let phira = self.source == Source::Phira;
         let card = Rect::new(-0.52, -0.20, 1.04, 0.40);
         ui.fill_rect(card, Color::new(0.05, 0.05, 0.06, 0.97));
         ui.fill_rect(Rect::new(card.x, card.y, card.w, 0.006), PHI_GOLD);
 
-        ui.text("登录 Phigros")
+        ui.text(if phira { "查询 Phira 成绩" } else { "登录 Phigros" })
             .pos(card.x + 0.045, card.y + 0.062)
             .anchor(0., 0.5)
             .size(0.55)
             .color(WHITE)
             .draw();
-        ui.text("粘贴 sessionToken（抓包得到的那串，phi-plugin 的 bind 用的也是它）")
-            .pos(card.x + 0.045, card.y + 0.115)
-            .anchor(0., 0.5)
-            .size(0.29)
-            .color(semi_white(0.5))
-            .max_width(card.w - 0.09)
-            .draw();
+        ui.text(if phira {
+            "填 Phira 用户 ID（数字最准）或用户名，数据来自 Phira 官方 API"
+        } else {
+            "粘贴 sessionToken（抓包得到的那串，phi-plugin 的 bind 用的也是它）"
+        })
+        .pos(card.x + 0.045, card.y + 0.115)
+        .anchor(0., 0.5)
+        .size(0.29)
+        .color(semi_white(0.5))
+        .max_width(card.w - 0.09)
+        .draw();
 
         // 输入框：点开系统输入对话框，文字/选区/输入法都由系统 EDIT 处理
         let fld = Rect::new(card.x + 0.045, card.y + 0.150, card.w - 0.30, 0.080);
         self.field_btn.build(ui, t, fld, |ui, path| {
             ui.fill_path(&path, Color::new(0.09, 0.09, 0.11, 1.));
             ui.fill_rect(Rect::new(fld.x, fld.bottom() - 0.004, fld.w, 0.004), semi_white(0.35));
-            let (label, color) = if self.token.is_empty() {
+            let (label, color) = if phira {
+                if self.phira_user.is_empty() {
+                    ("点这里填 Phira 用户 ID 或用户名".to_string(), semi_white(0.32))
+                } else {
+                    (format!("{} · 点此修改", self.phira_user), WHITE)
+                }
+            } else if self.token.is_empty() {
                 ("点这里粘贴 sessionToken".to_string(), semi_white(0.32))
             } else {
                 let head: String = self.token.chars().take(6).collect();
@@ -396,11 +552,11 @@ impl PhiScorePage {
             });
         });
 
-        // 登录按钮
+        // 登录 / 查询按钮
         let br = Rect::new(card.right() - 0.235, card.y + 0.150, 0.19, 0.080);
         self.login_btn.build(ui, t, br, |ui, path| {
             ui.fill_path(&path, Color::new(0.93, 0.93, 0.94, 1.));
-            ui.text("登录")
+            ui.text(if phira { "查询" } else { "登录" })
                 .pos(br.center().x, br.center().y)
                 .anchor(0.5, 0.5)
                 .size(0.47)
@@ -408,23 +564,33 @@ impl PhiScorePage {
                 .draw();
         });
 
-        // 国服 / 国际服
-        let gr = Rect::new(card.x + 0.045, card.y + 0.262, 0.24, 0.068);
-        self.global_btn.build(ui, t, gr, |ui, path| {
-            ui.fill_path(&path, if self.global { Color::new(0.06, 0.55, 1.0, 1.) } else { Color::new(0.13, 0.13, 0.15, 1.) });
-            ui.text(if self.global { "国际服" } else { "国服" })
-                .pos(gr.center().x, gr.center().y)
-                .anchor(0.5, 0.5)
-                .size(0.37)
-                .color(WHITE)
+        if phira {
+            ui.text("Phira 的 rks 和 Best 池是公开的，不用登录、不用 token")
+                .pos(card.x + 0.045, card.y + 0.295)
+                .anchor(0., 0.5)
+                .size(0.27)
+                .color(semi_white(0.4))
+                .max_width(card.w - 0.09)
                 .draw();
-        });
-        ui.text("点一下切服务器")
-            .pos(gr.right() + 0.03, gr.center().y)
-            .anchor(0., 0.5)
-            .size(0.27)
-            .color(semi_white(0.4))
-            .draw();
+        } else {
+            // 国服 / 国际服
+            let gr = Rect::new(card.x + 0.045, card.y + 0.262, 0.24, 0.068);
+            self.global_btn.build(ui, t, gr, |ui, path| {
+                ui.fill_path(&path, if self.global { Color::new(0.06, 0.55, 1.0, 1.) } else { Color::new(0.13, 0.13, 0.15, 1.) });
+                ui.text(if self.global { "国际服" } else { "国服" })
+                    .pos(gr.center().x, gr.center().y)
+                    .anchor(0.5, 0.5)
+                    .size(0.37)
+                    .color(WHITE)
+                    .draw();
+            });
+            ui.text("点一下切服务器")
+                .pos(gr.right() + 0.03, gr.center().y)
+                .anchor(0., 0.5)
+                .size(0.27)
+                .color(semi_white(0.4))
+                .draw();
+        }
 
         if let Some(err) = error {
             ui.text(err)
@@ -441,7 +607,9 @@ impl PhiScorePage {
         let top = ui.top;
         let list_top = -top + 0.492;
         let list_bottom = top - 0.076;
-        let rows = 15usize;
+        // 满 30 条时两列各 15 行；Phira 的 Best 池只有 20 条，按实际条数均分两列，别留半屏空
+        let shown = b30.plays.len().min(30).max(1);
+        let rows = shown.div_ceil(2).clamp(1, 15);
         let gap = 0.008f32;
         let row_h = (list_bottom - list_top - gap * (rows - 1) as f32) / rows as f32;
         let col_w = 0.94f32;
@@ -459,7 +627,7 @@ impl PhiScorePage {
             ui.fill_rect(Rect::new(x, y, 0.004, row_h), lc);
 
             // 曲绘缩略图（缺图就用难度色压一层）
-            let th = (row_h * 0.80).min(0.052);
+            let th = (row_h * 0.80).min(0.062);
             let tr = Rect::new(x + 0.008, cy - th / 2., th, th);
             match self.thumbs.get(n).and_then(|t| t.as_ref()) {
                 Some(tex) => ui.fill_rect(tr, (**tex, tr, ScaleType::CropCenter)),
@@ -531,7 +699,11 @@ impl PhiScorePage {
                 .color(if play.rating >= 14. { PHI_GOLD } else { semi_white(0.92) })
                 .draw_using(&PGR_FONT);
         }
-        ui.text(format!("共 {} 条成绩 · 来自 Phigros 云存档", b30.total))
+        ui.text(format!(
+            "共 {} 条成绩 · 来自 {}",
+            b30.total,
+            if b30.phira { "Phira OpenAPI" } else { "Phigros 云存档" }
+        ))
             .pos(-0.90, top - 0.022)
             .anchor(0., 0.5)
             .size(0.27)
@@ -554,7 +726,7 @@ impl PhiScorePage {
         let er = Rect::new(0.615, -top + 0.248, 0.295, 0.058);
         self.export_btn.build(ui, t, er, |ui, path| {
             ui.fill_path(&path, Color::new(0.93, 0.93, 0.94, 1.));
-            ui.text("导出成绩图")
+            ui.text(crate::share::deliver_label())
                 .pos(er.center().x, er.center().y)
                 .anchor(0.5, 0.5)
                 .size(0.24)
