@@ -976,6 +976,8 @@ impl Editor {
         let scene_total = scene_labels.len() as f32 * sw + (scene_labels.len() as f32 - 1.) * sg;
         let mut sx = -scene_total / 2.;
         let sy = y2 + h + 0.008;
+        // 第三行之后的附加行（参数行 / 分页行）一律排在场景行下方，别再和它重叠。
+        let below_scene = sy + sh + 0.014;
         for (i, label) in scene_labels.into_iter().enumerate() {
             let r = Rect::new(sx, sy, sw, sh);
             let active = cur_page() == scene_pages[i];
@@ -1018,7 +1020,7 @@ impl Editor {
             let (bw, bh, bg) = (0.2, 0.07, 0.012);
             let total = items.len() as f32 * bw + (items.len() as f32 - 1.) * bg;
             let mut bx = -total / 2.;
-            let by = y2 + h + 0.03;
+            let by = below_scene;
             ui.text(readout)
                 .pos(0., by + bh + 0.014)
                 .anchor(0.5, 0.)
@@ -1051,7 +1053,7 @@ impl Editor {
             let (bw, bh, bg) = (0.14, 0.07, 0.01);
             let total = tab_count as f32 * bw + (tab_count as f32 - 1.) * bg;
             let mut bx = -total / 2.;
-            let by = y2 + h + 0.03;
+            let by = below_scene;
             for i in 0..tab_count {
                 let r = Rect::new(bx, by, bw, bh);
                 let active = i == tab_sel;
