@@ -150,6 +150,18 @@ fn put_text(h: Handle, s: &str) {
     }
 }
 
+/// 把系统框的光标挪到文本末尾。
+///
+/// `SetWindowTextW` 之后 Windows 一律把插入点丢回第 0 个字符，游戏又把
+/// `EM_GETSEL` 的位置当自己的光标画，于是每次弹输入框光标都在第一个字前面。
+fn caret_to_end(h: Handle, text: &str) {
+    // EM_SETSEL 的位置按字符算，多行框里一个 \r\n 只算一个位置
+    let n = text.chars().count().saturating_sub(text.matches("\r\n").count());
+    unsafe {
+        SendMessageW(h, EM_SETSEL, n, n as isize);
+    }
+}
+
 fn create_edit(parent: Handle, instance: Handle, password: bool, font: Handle, multiline: bool) -> Handle {
     let mut style = WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL;
     if password {
@@ -338,6 +350,7 @@ pub fn edit(id: &'static str, text: &mut String, focus: bool, masked: bool, mult
         let s = if multiline { text.replace('\n', "\r\n") } else { text.clone() };
         put_text(slot.h, &s);
         slot.cache = text.clone();
+        caret_to_end(slot.h, &s);
     }
     if !inp.used.contains(&id) {
         inp.used.push(id);
@@ -369,6 +382,10 @@ fn end_frame_unguarded() {
             if on != slot.shown {
                 unsafe { ShowWindow(slot.h, if on { SW_SHOW } else { SW_HIDE }) };
                 slot.shown = on;
+                // 输入框第一次露面：光标给到末尾，别停在第一个字前面
+                if on {
+                    caret_to_end(slot.h, &slot.cache);
+                }
             }
             if on {
                 unsafe {

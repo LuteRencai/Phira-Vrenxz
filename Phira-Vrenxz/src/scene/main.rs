@@ -353,6 +353,22 @@ impl MainScene {
             sf.pages
                 .push(Box::new(crate::page::MinigamePage::new(icons)));
         }
+        // 调试：直接弹一个多行输入框，检查折行 / 光标位置
+        if let Ok(v) = std::env::var("PHIRA_INPUT_TEST") {
+            use inputbox::InputMode;
+            let text = if v.is_empty() {
+                "本人上传，全部合作谱师已同意投稿\n@Lepoi#1637（合作谱师）\n第三行：这一段故意写得很长很长，用来确认超出宽度的中文会自动折到下一行继续显示，而不是被裁掉看不见。\n第四行：再来一行。\n第五行：应该还能看见。\n第六行：这一行看情况。".to_string()
+            } else {
+                v
+            };
+            prpr::scene::request_input(
+                "char_intro",
+                inputbox::InputBox::new()
+                    .title("输入")
+                    .mode(InputMode::Multiline)
+                    .default_text(&text),
+            );
+        }
         prpr::hud::selftest();
         Ok(sf)
     }

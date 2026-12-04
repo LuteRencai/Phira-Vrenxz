@@ -412,6 +412,14 @@ pub struct InputDialog {
     opened_at: f64,
 }
 
+/// 一段文本在指定字号下的像素宽度（多行折行排版、光标定位用）
+fn str_w(ui: &mut Ui, s: &str, size: f32) -> f32 {
+    if s.is_empty() {
+        return 0.;
+    }
+    ui.text(s).size(size).no_baseline().measure().w
+}
+
 impl InputDialog {
     fn new(id: String, config: InputBox) -> Self {
         let password = matches!(config.mode, inputbox::InputMode::Password);
@@ -812,7 +820,7 @@ impl InputDialog {
         ui.fill_rect(ui.screen_rect(), semi_black(0.55 * ease));
 
         let w = 0.9;
-        let h = if self.multiline { 0.58 } else { 0.42 };
+        let h = if self.multiline { 0.80 } else { 0.42 };
         let scale = 0.92 + 0.08 * ease;
         let wr = Rect::new(-w * scale / 2., -h * scale / 2., w * scale, h * scale);
         let l = wr.h * PARALLELOGRAM_SLOPE;
@@ -853,7 +861,22 @@ impl InputDialog {
             y = r.bottom() + 0.03;
         }
 
-        let input_h = if self.multiline { 0.2 } else { 0.075 };
+        // 底部按钮先算：多行输入框要把中间的空档吃满，顶到快捷键那一行上面
+        let bh = 0.065;
+        let bw = 0.16;
+        let gap = 0.025;
+        let by = wr.bottom() - bh - pad;
+        let right_edge = wr.right() - l - pad;
+        let ok_r = Rect::new(right_edge - bw, by, bw, bh);
+        let cancel_r = Rect::new(ok_r.x - gap - bw, by, bw, bh);
+        let sb_h = 0.055;
+        let sb_y = by - sb_h - 0.006;
+
+        let input_h = if self.multiline {
+            (sb_y - y - 0.012).max(0.15)
+        } else {
+            0.075
+        };
         let input_r = Rect::new(cx, y, cw, input_h);
         let il = input_r.h * PARALLELOGRAM_SLOPE;
         // 输入框：平行四边形暗底 + 蓝色细描边
@@ -890,88 +913,181 @@ impl InputDialog {
         let text_x0 = input_r.x + il + 0.015;
         let text_y = input_r.center().y;
         let text_max_w = (input_r.w - il - 0.06).max(0.02);
-        let before_w = ui.text(&before_cursor).size(text_size).measure().w;
-        // 单行输入横向滚动：光标跑到框外时让文本跟着左移，光标始终留在框内。
-        let scroll = if self.multiline {
-            0.
-        } else {
-            (before_w - text_max_w + text_size * 0.6).max(0.)
-        };
-        let text_x = text_x0 - scroll;
+        let placeholder = !self.prompt.is_empty() && self.text.is_empty();
 
-        ui.scissor(input_r, |ui| {
-            if let Some((s, e)) = self.selection {
-                if s < e {
-                    let before_sel: String = if self.password {
-                        self.text[..s].chars().map(|_| '*').collect()
-                    } else {
-                        self.text[..s].to_string()
-                    };
-                    let sel_text: String = if self.password {
-                        self.text[s..e].chars().map(|_| '*').collect()
-                    } else {
-                        self.text[s..e].to_string()
-                    };
-                    let off_x = ui.text(&before_sel).size(text_size).measure().w;
-                    let sel_w = ui.text(&sel_text).size(text_size).measure().w;
-                    ui.fill_rect(
-                        Rect::new(text_x + off_x, input_r.y + 0.01, sel_w, input_r.h - 0.02),
-                        Color::new(0.2, 0.4, 0.8, 0.5 * ease),
-                    );
+        if self.multiline {
+            // ---- 多行：自己按宽度折行，一行一行画；行数放不下时跟着光标纵向滚动 ----
+            // 输入框是平行四边形，右边线越往下越往左收，折行宽度按最窄处（底部）算，免得文字戳出框外
+            let wrap_w = (cw - il - 0.045).max(0.06);
+            let chars: Vec<char> = display.chars().collect();
+            let widths: Vec<f32> = chars
+                .iter()
+                .map(|c| str_w(ui, &c.to_string(), text_size))
+                .collect();
+            let line_h = ui
+                .text("国Ag")
+                .size(text_size)
+                .no_baseline()
+                .measure()
+                .h
+                .max(0.001)
+                * 1.5;
+            let mut lines: Vec<(usize, usize)> = Vec::new();
+            let mut start = 0usize;
+            let mut w = 0f32;
+            for (i, c) in chars.iter().enumerate() {
+                if *c == '\n' {
+                    lines.push((start, i));
+                    start = i + 1;
+                    w = 0.;
+                    continue;
+                }
+                if i > start && w + widths[i] > wrap_w {
+                    lines.push((start, i));
+                    start = i;
+                    w = 0.;
+                }
+                w += widths[i];
+            }
+            lines.push((start, chars.len()));
+            if lines.is_empty() {
+                lines.push((0, 0));
+            }
+
+            let caret_chars = self.text[..self.cursor.min(self.text.len())].chars().count();
+            let mut caret_line = 0usize;
+            for (li, (_, e)) in lines.iter().enumerate() {
+                caret_line = li;
+                if caret_chars <= *e {
+                    break;
                 }
             }
+            let rows = ((input_r.h - 0.02) / line_h).floor().max(1.) as usize;
+            let scroll_lines = if caret_line + 1 > rows { caret_line + 1 - rows } else { 0 };
+            let line_top = input_r.y + 0.01;
+            let center_of = |li: usize| line_top + (li - scroll_lines) as f32 * line_h + line_h * 0.5;
 
-            let placeholder = !self.prompt.is_empty() && self.text.is_empty();
-            if placeholder {
-                ui.text(&self.prompt)
-                    .pos(text_x, text_y)
-                    .anchor(0., 0.5)
-                    .max_width(text_max_w)
-                    .size(text_size)
-                    .color(semi_white(0.35 * ease))
-                    .draw();
-            } else if self.multiline {
-                ui.text(&display)
-                    .pos(text_x, text_y)
-                    .anchor(0., 0.5)
-                    .max_width(text_max_w)
-                    .size(text_size)
-                    .color(Color::new(1., 1., 1., ease))
-                    .draw();
-            } else {
-                // 不设 max_width：超长文本由 scissor 裁掉，配合上面的横向滚动。
-                ui.text(&display)
-                    .pos(text_x, text_y)
-                    .anchor(0., 0.5)
-                    .size(text_size)
-                    .color(Color::new(1., 1., 1., ease))
-                    .draw();
-            }
+            ui.scissor(input_r, |ui| {
+                if placeholder {
+                    ui.text(&self.prompt)
+                        .pos(text_x0, center_of(0))
+                        .anchor(0., 0.5)
+                        .max_width(wrap_w)
+                        .size(text_size)
+                        .color(semi_white(0.35 * ease))
+                        .draw();
+                }
+                // 选区：跨行的话每行各画一段
+                if let Some((s, e)) = self.selection {
+                    if s < e {
+                        let sc = self.text[..s].chars().count();
+                        let ec = self.text[..e].chars().count();
+                        for (li, (ls, le)) in lines.iter().enumerate() {
+                            if li < scroll_lines || li >= scroll_lines + rows {
+                                continue;
+                            }
+                            let a = sc.max(*ls);
+                            let b = ec.min(*le);
+                            if a >= b {
+                                continue;
+                            }
+                            let pre: String = chars[*ls..a].iter().collect();
+                            let full: String = chars[*ls..b].iter().collect();
+                            let x0 = text_x0 + str_w(ui, &pre, text_size);
+                            let x1 = text_x0 + str_w(ui, &full, text_size);
+                            let cy = center_of(li);
+                            ui.fill_rect(
+                                Rect::new(x0, cy - line_h * 0.44, (x1 - x0).max(0.002), line_h * 0.86),
+                                Color::new(0.2, 0.4, 0.8, 0.5 * ease),
+                            );
+                        }
+                    }
+                }
+                for (li, (ls, le)) in lines.iter().enumerate().skip(scroll_lines).take(rows) {
+                    if ls == le {
+                        continue;
+                    }
+                    let s: String = chars[*ls..*le].iter().collect();
+                    ui.text(&s)
+                        .pos(text_x0, center_of(li))
+                        .anchor(0., 0.5)
+                        .size(text_size)
+                        .color(Color::new(1., 1., 1., ease))
+                        .draw();
+                }
+                if !placeholder && (self.cursor_timer % 1.0) < 0.5 {
+                    let cl = caret_line.min(lines.len() - 1);
+                    let (ls, le) = lines[cl];
+                    let col = caret_chars.saturating_sub(ls).min(le - ls);
+                    let pre: String = chars[ls..ls + col].iter().collect();
+                    let cx = text_x0 + str_w(ui, &pre, text_size);
+                    let cy = center_of(cl);
+                    ui.fill_rect(
+                        Rect::new(cx, cy - line_h * 0.42, 0.0025, line_h * 0.84),
+                        Color::new(0.4, 0.6, 1., ease),
+                    );
+                }
+            });
+        } else {
+            let before_w = ui.text(&before_cursor).size(text_size).measure().w;
+            // 单行输入横向滚动：光标跑到框外时让文本跟着左移，光标始终留在框内。
+            let scroll = (before_w - text_max_w + text_size * 0.6).max(0.);
+            let text_x = text_x0 - scroll;
 
-            if !placeholder && (self.cursor_timer % 1.0) < 0.5 {
-                let cursor_x = text_x + before_w;
-                ui.fill_rect(
-                    Rect::new(cursor_x, input_r.y + 0.012, 0.0025, input_r.h - 0.024),
-                    Color::new(0.4, 0.6, 1., ease),
-                );
-            }
-        });
+            ui.scissor(input_r, |ui| {
+                if let Some((s, e)) = self.selection {
+                    if s < e {
+                        let before_sel: String = if self.password {
+                            self.text[..s].chars().map(|_| '*').collect()
+                        } else {
+                            self.text[..s].to_string()
+                        };
+                        let sel_text: String = if self.password {
+                            self.text[s..e].chars().map(|_| '*').collect()
+                        } else {
+                            self.text[s..e].to_string()
+                        };
+                        let off_x = ui.text(&before_sel).size(text_size).measure().w;
+                        let sel_w = ui.text(&sel_text).size(text_size).measure().w;
+                        ui.fill_rect(
+                            Rect::new(text_x + off_x, input_r.y + 0.01, sel_w, input_r.h - 0.02),
+                            Color::new(0.2, 0.4, 0.8, 0.5 * ease),
+                        );
+                    }
+                }
 
-        let bh = 0.065;
-        let bw = 0.16;
-        let gap = 0.025;
-        let by = wr.bottom() - bh - pad;
-        let right_edge = wr.right() - l - pad;
-        let ok_r = Rect::new(right_edge - bw, by, bw, bh);
-        let cancel_r = Rect::new(ok_r.x - gap - bw, by, bw, bh);
+                if placeholder {
+                    ui.text(&self.prompt)
+                        .pos(text_x, text_y)
+                        .anchor(0., 0.5)
+                        .max_width(text_max_w)
+                        .size(text_size)
+                        .color(semi_white(0.35 * ease))
+                        .draw();
+                } else {
+                    // 不设 max_width：超长文本由 scissor 裁掉，配合上面的横向滚动。
+                    ui.text(&display)
+                        .pos(text_x, text_y)
+                        .anchor(0., 0.5)
+                        .size(text_size)
+                        .color(Color::new(1., 1., 1., ease))
+                        .draw();
+                }
+
+                if !placeholder && (self.cursor_timer % 1.0) < 0.5 {
+                    let cursor_x = text_x + before_w;
+                    ui.fill_rect(
+                        Rect::new(cursor_x, input_r.y + 0.012, 0.0025, input_r.h - 0.024),
+                        Color::new(0.4, 0.6, 1., ease),
+                    );
+                }
+            });
+        }
 
         // 文本快捷键按钮（键盘/IME 拦截 Ctrl 时也能用鼠标完成复制粘贴）
         let sb_h = 0.055;
         let sb_w = 0.16;
         let sb_gap = 0.02;
-        let sb_y = (input_r.bottom() + 0.012)
-            .min(by - sb_h - 0.006)
-            .max(wr.y + pad);
         let mut draw_small = |ui: &mut Ui, btn: &mut DRectButton, r: Rect, label: &str| {
             btn.inner.set(ui, r);
             let v = if btn.inner.touching() { 0.30 } else { 0.16 };
