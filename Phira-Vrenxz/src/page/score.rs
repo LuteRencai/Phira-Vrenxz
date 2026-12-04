@@ -54,6 +54,8 @@ pub struct PhiScorePage {
     field_btn: DRectButton,
     export_btn: DRectButton,
     retry_btn: DRectButton,
+    /// 结果页右下角的「切换查询用户」
+    switch_btn: DRectButton,
     global_btn: DRectButton,
     tab_phi_btn: DRectButton,
     tab_phira_btn: DRectButton,
@@ -78,6 +80,7 @@ impl PhiScorePage {
             field_btn: DRectButton::new().with_delta(-0.003),
             export_btn: DRectButton::new().with_delta(-0.004),
             retry_btn: DRectButton::new().with_delta(-0.004),
+            switch_btn: DRectButton::new().with_delta(-0.004),
             global_btn: DRectButton::new().with_delta(-0.003),
             tab_phi_btn: DRectButton::new().with_delta(-0.003),
             tab_phira_btn: DRectButton::new().with_delta(-0.003),
@@ -162,6 +165,27 @@ impl PhiScorePage {
         match self.source {
             Source::Phigros => !self.token.trim().is_empty(),
             Source::Phira => !self.phira_user.trim().is_empty(),
+        }
+    }
+
+    /// 统一走引擎输入对话框：
+    /// 填了新的 `phi_user`（Phira）或 `phi_token`（Phigros）后由 `update()` 接着查
+    fn ask_credential(&self) {
+        match self.source {
+            Source::Phigros => prpr::scene::request_input(
+                "phi_token",
+                inputbox::InputBox::new()
+                    .title("Phigros sessionToken")
+                    .prompt("粘贴 phi-plugin bind 用的那串 token")
+                    .default_text(&self.token),
+            ),
+            Source::Phira => prpr::scene::request_input(
+                "phira_user",
+                inputbox::InputBox::new()
+                    .title("Phira 用户 ID / 用户名")
+                    .prompt("填数字 ID 最准，也可以填用户名")
+                    .default_text(&self.phira_user),
+            ),
         }
     }
 
@@ -297,42 +321,12 @@ impl Page for PhiScorePage {
             return Ok(true);
         }
         if self.field_btn.touch(touch, t) {
-            match self.source {
-                Source::Phigros => prpr::scene::request_input(
-                    "phi_token",
-                    inputbox::InputBox::new()
-                        .title("Phigros sessionToken")
-                        .prompt("粘贴 phi-plugin bind 用的那串 token")
-                        .default_text(&self.token),
-                ),
-                Source::Phira => prpr::scene::request_input(
-                    "phira_user",
-                    inputbox::InputBox::new()
-                        .title("Phira 用户 ID / 用户名")
-                        .prompt("填数字 ID 最准，也可以填用户名")
-                        .default_text(&self.phira_user),
-                ),
-            }
+            self.ask_credential();
             return Ok(true);
         }
         if self.login_btn.touch(touch, t) {
             if !self.has_credential() {
-                match self.source {
-                    Source::Phigros => prpr::scene::request_input(
-                        "phi_token",
-                        inputbox::InputBox::new()
-                            .title("Phigros sessionToken")
-                            .prompt("先粘贴 sessionToken 再登录")
-                            .default_text(&self.token),
-                    ),
-                    Source::Phira => prpr::scene::request_input(
-                        "phira_user",
-                        inputbox::InputBox::new()
-                            .title("Phira 用户 ID / 用户名")
-                            .prompt("先填要查的 Phira 账号")
-                            .default_text(&self.phira_user),
-                    ),
-                }
+                self.ask_credential();
             } else {
                 match self.source {
                     Source::Phigros => phiscore::save_token(&self.token),
@@ -340,6 +334,11 @@ impl Page for PhiScorePage {
                 }
                 self.query();
             }
+            return Ok(true);
+        }
+        // 成绩都出来了还想换个人查：直接开输入框，填完自动重查
+        if self.switch_btn.touch(touch, t) {
+            self.ask_credential();
             return Ok(true);
         }
         if self.export_btn.touch(touch, t) {
@@ -709,6 +708,18 @@ impl PhiScorePage {
             .size(0.27)
             .color(semi_white(0.32))
             .draw();
+
+        // 切换查询用户（成绩出来以后才出现，点开输入框换个人/换个号）
+        let sr = Rect::new(0.60, top - 0.072, 0.36, 0.048);
+        self.switch_btn.build(ui, t, sr, |ui, path| {
+            ui.fill_path(&path, Color::new(1., 1., 1., 0.06));
+            ui.text(if b30.phira { "切换查询用户" } else { "切换查询账号" })
+                .pos(sr.center().x, sr.center().y)
+                .anchor(0.5, 0.5)
+                .size(0.24)
+                .color(semi_white(0.80))
+                .draw();
+        });
 
         // 刷新
         let rr = Rect::new(0.42, -top + 0.248, 0.175, 0.058);
