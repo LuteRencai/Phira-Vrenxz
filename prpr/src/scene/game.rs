@@ -3662,16 +3662,24 @@ impl Scene for GameScene {
             );
         }
 
-        // ===== 准度指示器（仿 Phigros：底部弧形色带，中央绿色、两端转红；HUD 自定义可移动/缩放） =====
+        // ===== 准度指示器（照 ADOFAI scrHitErrorMeter：±60° 归一化区间 / 刻点 1-t² 淡出 / 指针 lerp 0.2） =====
         // 槽位**无条件登记**：暂停中 / 非演奏状态 / HUD 编辑预览时也能拖，不然一进编辑器
         // 就看不见这个框（此前只在 Playing 且未暂停时才登记，导致「指示器调不了」）。
         let ind = if self.res.config.indicator_enabled {
+            let curved = self.res.config.indicator_curved;
+            let default = if curved {
+                // 弧形：弦宽 = 2R·sin60° → R = w/1.732，弧高 = R(1-cos60°) = 0.5R
+                Rect::new(-0.25, -top - 0.21, 0.5, 0.2)
+            } else {
+                // 直线形（冰与火默认形状）：细长条
+                Rect::new(-0.28, -top - 0.06, 0.56, 0.09)
+            };
             Some(crate::hud::slot_or(
                 ui,
                 "game",
                 "indicator",
                 crate::hud::Cap(true, true, true),
-                Rect::new(-0.28, -top - 0.205, 0.56, 0.16),
+                default,
             ))
         } else {
             None
@@ -3679,127 +3687,32 @@ impl Scene for GameScene {
         let indicator_playing = matches!(self.state, State::Playing) && !tm.paused();
         if let Some(ind) = ind.filter(|_| indicator_playing) {
             let now = self.res.time;
-            let phigros = self.res.config.indicator_delay_phigros;
+            let curved = self.res.config.indicator_curved;
             let phira_color = self.res.config.indicator_color_phira;
             // 显示边界：phigros 模式固定 ±160ms，冰与火模式沿用判定上限（±LIMIT_BAD）
-            let limit = if phigros {
+            let limit = if self.res.config.indicator_delay_phigros {
                 crate::judge::LIMIT_GOOD as f32 // 0.16s = ±160ms
             } else {
                 crate::judge::LIMIT_BAD as f32 // 0.22s
             };
-
-            // 弧形几何：张角固定 52°，半径由槽位宽度反推，槽位高减去弧高即色带厚度。
-            let theta = 52f32.to_radians();
-            let radius = (ind.w.max(0.08) / 2.) / theta.sin();
-            let sag = radius * (1. - theta.cos());
-            let thick = (ind.h - sag).clamp(radius * 0.045, radius * 0.16);
-            let cx = ind.center().x;
-            let cy = ind.y + radius; // 圆心在弧顶正下方 radius 处
-            let (r_out, r_in) = (radius, radius - thick);
-            let pt = |ang: f32, rr: f32| vec2(cx + rr * ang.sin(), cy - rr * ang.cos());
-
-            // 色带：|t|=0（0ms）居中绿色，两端转黄→橙→红，和参考图一样做硬分界
-            let bands: [(f32, f32, Color); 5] = [
-                (0.00, 0.22, Color::new(0.26, 0.86, 0.35, alpha)),
-                (0.22, 0.48, Color::new(0.60, 0.88, 0.22, alpha)),
-                (0.48, 0.70, Color::new(0.98, 0.87, 0.14, alpha)),
-                (0.70, 0.86, Color::new(0.98, 0.55, 0.13, alpha)),
-                (0.86, 1.00, Color::new(0.93, 0.13, 0.10, alpha)),
-            ];
-            for &(t0, t1, color) in &bands {
-                let mut vb = ui.builder(color);
-                let mut vi: u16 = 0;
-                for sgn in [-1f32, 1.] {
-                    let (a0, a1) = (sgn * t0 * theta, sgn * t1 * theta);
-                    const SEG: usize = 6;
-                    for s in 0..SEG {
-                        let f0 = s as f32 / SEG as f32;
-                        let f1 = (s + 1) as f32 / SEG as f32;
-                        let (g0, g1) = (a0 + (a1 - a0) * f0, a0 + (a1 - a0) * f1);
-                        let (p0, p1) = (pt(g0, r_out), pt(g1, r_out));
-                        let (p2, p3) = (pt(g0, r_in), pt(g1, r_in));
-                        vb.add(p0.x, p0.y);
-                        vb.add(p1.x, p1.y);
-                        vb.add(p2.x, p2.y);
-                        vb.add(p3.x, p3.y);
-                        vb.triangle(vi, vi + 1, vi + 2);
-                        vb.triangle(vi + 1, vi + 2, vi + 3);
-                        vi += 4;
-                    }
-                }
-                vb.commit();
-            }
-
-            // 色带分界处的细刻度
-            for &t in &[0.22f32, 0.48, 0.70, 0.86] {
-                for sgn in [-1f32, 1.] {
-                    let ang = sgn * t * theta;
-                    let n = vec2(ang.cos(), ang.sin());
-                    let a = pt(ang, r_in - thick * 0.12);
-                    let b = pt(ang, r_out + thick * 0.12);
-                    let hw = thick * 0.09;
-                    let mut vb = ui.builder(Color::new(0.78, 1., 0.66, 0.7 * alpha));
-                    vb.add(a.x - n.x * hw, a.y - n.y * hw);
-                    vb.add(a.x + n.x * hw, a.y + n.y * hw);
-                    vb.add(b.x - n.x * hw, b.y - n.y * hw);
-                    vb.add(b.x + n.x * hw, b.y + n.y * hw);
-                    vb.triangle(0, 1, 2);
-                    vb.triangle(1, 2, 3);
-                    vb.commit();
-                }
-            }
-            // 中央 0ms 基准刻度（比色带分界更长更亮）
-            {
-                let a = pt(0., r_in - thick * 0.3);
-                let b = pt(0., r_out + thick * 0.55);
-                let hw = thick * 0.13;
-                let mut vb = ui.builder(Color::new(0.92, 1., 0.88, 0.95 * alpha));
-                vb.add(a.x - hw, a.y);
-                vb.add(a.x + hw, a.y);
-                vb.add(b.x - hw, b.y);
-                vb.add(b.x + hw, b.y);
-                vb.triangle(0, 1, 2);
-                vb.triangle(1, 2, 3);
-                vb.commit();
-            }
-
-            // 判定指针：色带内侧的小「∧」，随误差角移动（负=early 偏左，正=late 偏右）
-            let chevron = |ui: &mut Ui, ang: f32, color: Color, size: f32| {
-                let apex_r = r_in - thick * 0.35;
-                let leg = radius * 0.075 * size;
-                let da = 0.085f32;
-                let a = pt(ang, apex_r);
-                let b = pt(ang - da, apex_r - leg);
-                let c = pt(ang + da, apex_r - leg);
-                let w = radius * 0.019 * size;
-                for (p, q) in [(a, b), (a, c)] {
-                    let d = q - p;
-                    let len = d.length();
-                    if len <= 1e-6 {
-                        continue;
-                    }
-                    let nn = vec2(-d.y, d.x) / len * (w / 2.);
-                    let mut vb = ui.builder(color);
-                    vb.add(p.x - nn.x, p.y - nn.y);
-                    vb.add(p.x + nn.x, p.y + nn.y);
-                    vb.add(q.x - nn.x, q.y - nn.y);
-                    vb.add(q.x + nn.x, q.y + nn.y);
-                    vb.triangle(0, 1, 2);
-                    vb.triangle(1, 2, 3);
-                    vb.commit();
+            const HALF: f32 = 60.; // 显示区间 ±60°
+            const TICK_LIFE: f32 = 3.; // 刻点寿命（ADOFAI tickLife 默认 3s）
+            // 越界贴边抖动：ADOFAI 用 Random.value*3，这里按序号做确定性散列，回放可复现
+            let jitter = |i: usize| ((i as u32).wrapping_mul(2654435761) % 1000) as f32 / 1000. * 3.;
+            // 误差秒 → 显示角：angle = -(diff/limit) * 60，超出 ±60 贴边
+            let angle_of = |i: usize, diff: f64| -> f32 {
+                let a = -(diff as f32 / limit) * HALF;
+                if a < -HALF {
+                    -HALF - 0.0001 - jitter(i)
+                } else if a > HALF {
+                    HALF + 0.0001 + jitter(i)
+                } else {
+                    a
                 }
             };
-
-            let mut recent = false;
-            for &(ht, judgement, diff) in self.judge.recent_hits().iter().rev().take(8) {
-                let age = (now - ht) as f32;
-                if age < 0.0 || age > 1.2 {
-                    continue;
-                }
-                recent = true;
-                let fade = (1.0 - age / 1.2) * 0.95 * alpha;
-                let frac = (diff as f32 / limit).clamp(-1.0, 1.0);
-                let color = if phira_color {
+            // 判定色：默认用 ADOFAI HitMarginColors 的近似值（早偏蓝/青、Perfect 绿、晚偏黄/橙）
+            let color_of = |judgement: crate::judge::Judgement, diff: f64, a: f32| -> Color {
+                if phira_color {
                     let c = match judgement {
                         crate::judge::Judgement::Perfect => self.res.res_pack.info.color_perfect(),
                         crate::judge::Judgement::Good => self.res.res_pack.info.color_good(),
@@ -3807,19 +3720,146 @@ impl Scene for GameScene {
                             Color::from_hex_argb(0xebff7474)
                         }
                     };
-                    Color::new(c.r, c.g, c.b, c.a * fade)
+                    Color::new(c.r, c.g, c.b, c.a * a)
                 } else {
-                    match judgement {
-                        crate::judge::Judgement::Perfect => Color::new(1., 1., 1., fade),
-                        crate::judge::Judgement::Good => Color::new(1., 0.95, 0.55, fade),
-                        crate::judge::Judgement::Bad => Color::new(0.95, 0.45, 0.4, fade),
-                        crate::judge::Judgement::Miss => Color::new(0.7, 0.7, 0.7, fade),
-                    }
-                };
-                chevron(ui, frac * theta, color, 1.0 - age / 2.4);
+                    let (r, g, b) = match judgement {
+                        crate::judge::Judgement::Perfect => (0.45, 1.0, 0.55),
+                        crate::judge::Judgement::Good => {
+                            if diff < 0. {
+                                (0.55, 0.90, 0.90)
+                            } else {
+                                (1.00, 0.90, 0.45)
+                            }
+                        }
+                        crate::judge::Judgement::Bad => {
+                            if diff < 0. {
+                                (0.30, 0.60, 1.00)
+                            } else {
+                                (1.00, 0.55, 0.30)
+                            }
+                        }
+                        crate::judge::Judgement::Miss => (1.0, 0.15, 0.15),
+                    };
+                    Color::new(r, g, b, a)
+                }
+            };
+            // 指针：ADOFAI 每判一次做 averageAngle = lerp(avg, angle, 0.2)，越界那次不参与
+            let mut avg = 0f32;
+            let ticks = self.judge.recent_hits();
+            for (i, &(ht, _, diff)) in ticks.iter().enumerate() {
+                if (now - ht) as f32 > TICK_LIFE {
+                    continue;
+                }
+                let a = angle_of(i, diff);
+                if a.abs() <= HALF {
+                    avg += (a - avg) * 0.2;
+                }
             }
-            if !recent {
-                chevron(ui, 0., Color::new(1., 1., 1., 0.85 * alpha), 1.);
+            // 四点多边形，一次提交
+            let quad = |ui: &mut Ui, p: [Vec2; 4], color: Color| {
+                let mut vb = ui.builder(color);
+                for q in p {
+                    vb.add(q.x, q.y);
+                }
+                vb.triangle(0, 1, 2);
+                vb.triangle(1, 2, 3);
+                vb.commit();
+            };
+
+            if curved {
+                // 弧形：弦宽撑满槽位，张角 ±60°，指针绕弧心旋转（对应 ErrorMeterShape.Curved）
+                let theta = HALF.to_radians();
+                let radius = (ind.w.max(0.06) / 2.) / theta.sin();
+                let cx = ind.center().x;
+                let cy = ind.y + radius; // 弧顶贴着槽位顶边
+                let pt = |deg: f32, rr: f32| {
+                    let a = deg.to_radians();
+                    vec2(cx + rr * a.sin(), cy - rr * a.cos())
+                };
+                let lw = (ind.w * 0.004).clamp(0.0012, 0.006);
+                let tick_len = (ind.w * 0.022).clamp(0.012, 0.05);
+                // 基线弧
+                {
+                    const SEG: usize = 24;
+                    for s in 0..SEG {
+                        let d0 = -HALF + 2. * HALF * s as f32 / SEG as f32;
+                        let d1 = -HALF + 2. * HALF * (s + 1) as f32 / SEG as f32;
+                        let o0 = pt(d0, radius + lw / 2.);
+                        let o1 = pt(d1, radius + lw / 2.);
+                        let i0 = pt(d0, radius - lw / 2.);
+                        let i1 = pt(d1, radius - lw / 2.);
+                        quad(ui, [o0, o1, i0, i1], Color::new(1., 1., 1., 0.35 * alpha));
+                    }
+                }
+                // 刻点：径向短划，按判定色，alpha = 1-t²
+                for (i, &(ht, judgement, diff)) in ticks.iter().enumerate() {
+                    let age = (now - ht) as f32;
+                    if age < 0. || age > TICK_LIFE {
+                        continue;
+                    }
+                    let fade = (1. - (age / TICK_LIFE).powi(2)).max(0.);
+                    let deg = angle_of(i, diff);
+                    let color = color_of(judgement, diff, fade * alpha);
+                    let w = (ind.w * 0.006).clamp(0.0018, 0.006);
+                    let a = pt(deg, radius - tick_len / 2.);
+                    let b = pt(deg, radius + tick_len / 2.);
+                    let n = deg.to_radians();
+                    let nrm = vec2(n.cos(), n.sin()) * (w / 2.);
+                    quad(ui, [a - nrm, a + nrm, b - nrm, b + nrm], color);
+                }
+                // 指针：内侧小「∧」，随平均角旋转
+                let apex_r = radius - tick_len * 0.75;
+                let leg = (ind.w * 0.03).clamp(0.014, 0.06);
+                let da = 6.;
+                let p0 = pt(avg, apex_r);
+                let p1 = pt(avg - da, apex_r - leg);
+                let p2 = pt(avg + da, apex_r - leg);
+                let hw = (ind.w * 0.0035).clamp(0.0011, 0.004);
+                for (a, b) in [(p0, p1), (p0, p2)] {
+                    let d = b - a;
+                    let len = d.length();
+                    if len <= 1e-6 {
+                        continue;
+                    }
+                    let nrm = vec2(-d.y, d.x) / len * hw;
+                    quad(ui, [a - nrm, a + nrm, b - nrm, b + nrm], Color::new(1., 1., 1., 0.95 * alpha));
+                }
+            } else {
+                // 直线形（对应 ErrorMeterShape.Straight）：细基线 + 竖向刻点 + 上方小三角指针
+                let cx = ind.center().x;
+                let cy = ind.center().y;
+                let px = ind.w / 2. / HALF; // 每度宽度（基线撑满 ±60°）
+                let lw = (ind.h * 0.05).clamp(0.0012, 0.004);
+                ui.fill_rect(
+                    Rect::new(cx - ind.w / 2., cy - lw / 2., ind.w, lw),
+                    Color::new(1., 1., 1., 0.35 * alpha),
+                );
+                let tick_h = (ind.h * 0.5).clamp(0.012, 0.05);
+                let tick_w = (ind.w * 0.006).clamp(0.0018, 0.006);
+                for (i, &(ht, judgement, diff)) in ticks.iter().enumerate() {
+                    let age = (now - ht) as f32;
+                    if age < 0. || age > TICK_LIFE {
+                        continue;
+                    }
+                    let fade = (1. - (age / TICK_LIFE).powi(2)).max(0.);
+                    let deg = angle_of(i, diff).clamp(-HALF - 3., HALF + 3.);
+                    let color = color_of(judgement, diff, fade * alpha);
+                    ui.fill_rect(
+                        Rect::new(cx - deg * px - tick_w / 2., cy - tick_h / 2., tick_w, tick_h),
+                        color,
+                    );
+                }
+                // 指针：白色小三角，尖端朝下压在基线上
+                let x = (cx - avg * px).clamp(cx - ind.w / 2., cx + ind.w / 2.);
+                let s = (ind.h * 0.3).clamp(0.01, 0.03);
+                let t = cy - lw - s;
+                let mut vb = ui.builder(Color::new(1., 1., 1., 0.95 * alpha));
+                vb.add(x, cy - lw - 0.001);
+                vb.add(x - s * 0.8, t);
+                vb.add(x + s * 0.8, t);
+                vb.triangle(0, 1, 2);
+                vb.triangle(0, 2, 1);
+                vb.commit();
             }
         }
 

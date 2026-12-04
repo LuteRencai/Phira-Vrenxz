@@ -185,6 +185,9 @@ pub struct Config {
     /// 指示器显示颜色模式：false=冰与火（内置固定色），true=phira（Perfect/Good 取皮肤 yml colorPerfect/colorGood，bad/miss 固定 0xebff7474）
     #[serde(default)]
     pub indicator_color_phira: bool,
+    /// 指示器形状：false=直线形（冰与火默认），true=弧形
+    #[serde(default)]
+    pub indicator_curved: bool,
     pub full_screen_judge: bool,
     /// 普通游玩自定义判定窗口（毫秒）；0/0/0 表示使用内置默认。
     #[serde(default = "default_judge_perfect_ms")]
@@ -472,6 +475,7 @@ impl Default for Config {
             indicator_enabled: default_true(),
             indicator_delay_phigros: false,
             indicator_color_phira: false,
+            indicator_curved: false,
             full_screen_judge: false,
             judge_perfect_ms: default_judge_perfect_ms(),
             judge_good_ms: default_judge_good_ms(),
