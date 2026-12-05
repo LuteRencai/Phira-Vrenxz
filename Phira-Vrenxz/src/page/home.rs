@@ -456,7 +456,7 @@ impl HomePage {
         let w = x1 - x0;
         // 字标缩到左上角后，菜单回到竖直居中，并且从下方滑上来
         let e_menu = self.appear(rt, 0.06, 0.42);
-        let menu_top = -0.11 + (1. - e_menu) * 0.22;
+        let menu_top = -0.05 + (1. - e_menu) * 0.22;
 
         // ==== 游玩（主按钮）====
         let h_play = 0.125;
