@@ -236,7 +236,8 @@ fn draw_finish_text(ui: &mut Ui, s: &str, size: f32, y: f32, color: Color, edge:
     let ss = Matrix::new_scaling(1.0 / SS);
     let sz = size * SS;
     let m = ui.text(s).size(sz).anchor(0.0, 0.0).measure_using(&PGR_FONT);
-    let (bx, by) = (-m.w / SS * 0.5, y - m.h / SS * 0.5);
+    // draw 的 rect.y 是屏幕式坐标（向下为正），所以世界坐标的 y 要取反；y 为文字中心的纵向位置
+    let (bx, by) = (-m.w / SS * 0.5, -y - m.h / SS * 0.5);
     for (ox, oy) in [(d, 0.), (-d, 0.), (0., d), (0., -d), (dc, dc), (-dc, dc), (dc, -dc), (-dc, -dc)] {
         ui.text(s)
             .pos(bx + ox, by + oy)
@@ -1953,10 +1954,10 @@ impl GameScene {
                 let e = res.time - at;
                 if e >= 0. {
                     let full_h = -2. * top;
-                    // 1) 过关白闪（短促一下，参考 ADOFAI 通关的爆闪）
-                    if e < 0.10 {
-                        let k = (1. - e / 0.10) as f32;
-                        ui.fill_rect(Rect::new(-1., top, 2., full_h), Color::new(1., 1., 1., k * k * 0.85));
+                    // 1) 过关白闪（起亮后慢速渐隐，约 0.9 秒收干净，尾部拖长）
+                    if e < 0.9 {
+                        let k = (1. - e / 0.9) as f32;
+                        ui.fill_rect(Rect::new(-1., top, 2., full_h), Color::new(1., 1., 1., k.powf(2.2) * 0.9));
                     }
                     // 2) 中央大白字「完美无瑕！」/「完美」：弹出后停留，2 秒后淡出
                     if let Some(text) = &self.finish_flash_text {
@@ -1974,7 +1975,7 @@ impl GameScene {
                                 ui,
                                 text,
                                 2.1 * pop,
-                                0.08,
+                                0.19,
                                 Color::new(1., 1., 1., a),
                                 Color::new(0.03, 0.04, 0.08, a * 0.85),
                             );
