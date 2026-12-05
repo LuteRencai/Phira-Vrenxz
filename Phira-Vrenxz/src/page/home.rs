@@ -433,21 +433,34 @@ impl HomePage {
 
         // 角色详情展开时主页内容淡出（与原版一致）
         ui.alpha(1. - cp, |ui| {
-        // 字标与开屏完全同一位置/字号：点开始之后它原地不动，只有下面的菜单淡入
-        let cx = crate::splash_ui::sx(crate::splash_ui::CONTENT_CX);
+        // 字标：起手就是开屏那一份（居中、大号），点进主页后收到左上角变小。
+        // 起始位置/字号必须和开屏完全一致，切换那一刻才不会跳。
+        let e = self.appear(rt, 0.0, 0.5);
         s.render_fader(ui, |ui| {
-            let logo_size = if cfg!(target_os = "ios") { 1.28 } else { 1.50 };
-            crate::splash_ui::draw_logo(ui, cx, -0.02, logo_size, 1.0);
+            let size0 = if cfg!(target_os = "ios") { 1.28 } else { 1.50 };
+            let size1 = if cfg!(target_os = "ios") { 0.52 } else { 0.58 };
+            let cx0 = crate::splash_ui::sx(crate::splash_ui::CONTENT_CX);
+            let x_from = cx0 - crate::splash_ui::logo_width(ui, size0) * 0.5;
+            let x_to = -0.945;
+            let y_from = -0.02;
+            let y_to = -ui.top + 0.235;
+            let size = size0 + (size1 - size0) * e;
+            let x = x_from + (x_to - x_from) * e;
+            let cy = y_from + (y_to - y_from) * e;
+            crate::splash_ui::draw_logo_left_aligned(ui, x, cy, size, 1.0);
         });
 
         // 菜单列：与字标同宽，右端和字标右缘对齐
         let x0 = crate::splash_ui::sx(0.620);
         let x1 = crate::splash_ui::sx(0.940);
         let w = x1 - x0;
+        // 字标缩到左上角后，菜单回到竖直居中，并且从下方滑上来
+        let e_menu = self.appear(rt, 0.06, 0.42);
+        let menu_top = -0.16 + (1. - e_menu) * 0.22;
 
         // ==== 游玩（主按钮）====
-        let h_play = 0.135;
-        let r_play = Rect::new(x0, 0.112, w, h_play);
+        let h_play = 0.125;
+        let r_play = Rect::new(x0, menu_top, w, h_play);
         // HUD 自定义：主页「游玩」主按钮（可移动 / 缩放）
         let r_play = prpr::hud::slot_or(ui, "home", "play", prpr::hud::Cap(true, true, true), r_play);
         s.render_fader(ui, |ui| {
@@ -472,7 +485,7 @@ impl HomePage {
         // ==== 图标行：消息 / 资源包 / 设置（同一斜切板，右端对齐）====
         let btn = 0.088;
         let gap = 0.024;
-        let row_y = r_play.bottom() + 0.042;
+        let row_y = r_play.bottom() + 0.032;
         let r_msg = Rect::new(x1 - btn * 4. - gap * 3., row_y, btn, btn);
         let r_ach = Rect::new(x1 - btn * 3. - gap * 2., row_y, btn, btn);
         let r_res = Rect::new(x1 - btn * 2. - gap, row_y, btn, btn);
@@ -527,9 +540,9 @@ impl HomePage {
                 // ==== 小游戏（图标行下面的细长条，右对齐）====
                 let sub_h = 0.07;
                 let sub_w = 0.2;
-                let r_mini = Rect::new(x1 - sub_w, row_y + btn + 0.022, sub_w, sub_h);
+                let r_mini = Rect::new(x1 - sub_w, row_y + btn + 0.018, sub_w, sub_h);
                 // HUD 自定义：查分入口长条（在小游戏左边）
-                let r_score = Rect::new(x1 - sub_w - 0.142, row_y + btn + 0.022, 0.13, sub_h);
+                let r_score = Rect::new(x1 - sub_w - 0.142, row_y + btn + 0.018, 0.13, sub_h);
                 let r_score = prpr::hud::slot_or(ui, "home", "score", prpr::hud::Cap(true, true, true), r_score);
                 self.btn_score.build_para(ui, t, r_score, r_score.h * MENU_SKEW, |ui, _| {
                     let sk = r_score.h * MENU_SKEW;

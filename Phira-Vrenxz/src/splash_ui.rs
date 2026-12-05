@@ -394,6 +394,19 @@ pub fn draw_logo(ui: &mut Ui, cx: f32, cy: f32, size: f32, alpha: f32) {
     draw_logo_left(ui, cx - w / 2., cy, size, alpha);
 }
 
+/// 以左边缘 x 绘制字标（有标题贴图就画图，宽度仍按字标尺寸走；否则画带辉光的字形）
+/// 返回总宽度。用于「开屏大标题收进左上角」这类需要左对齐又只能用居中 API 的场合。
+pub fn draw_logo_left_aligned(ui: &mut Ui, x: f32, cy: f32, size: f32, alpha: f32) -> f32 {
+    if let Some(tex) = LOGO_TEX.with(|it| it.borrow().clone()) {
+        let w = logo_width(ui, size);
+        let h = w * tex.height() / tex.width();
+        let r = Rect::new(x, cy - h * 0.5, w, h);
+        ui.fill_rect(r, (*tex, r, ScaleType::Fit, semi_white(alpha)));
+        return w;
+    }
+    draw_logo_left(ui, x, cy, size, alpha)
+}
+
 /// 设置标题贴图（已裁掉透明边），传 None 则回到原来的字形绘制
 pub fn set_logo_tex(tex: Option<SafeTexture>) {
     LOGO_TEX.with(|it| *it.borrow_mut() = tex);
