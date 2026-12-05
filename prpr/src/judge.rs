@@ -443,12 +443,14 @@ thread_local! {
     static TOUCHES: RefCell<TouchStatus> = RefCell::default();
     static WHEEL: RefCell<(f32, f32)> = RefCell::default();
     /// 已经投递过的触摸事件指纹（指针 id / 相位 / 原始时间戳），用于去重。
-    /// Windows 后端一次取整帧指针信息，同一帧里每根手指各触发一条 WM_POINTER，
+    /// 仅 Windows 后端需要：一次取整帧指针信息，同一帧里每根手指各触发一条 WM_POINTER，
     /// 于是同一次按下会被投递多次。
+    #[allow(dead_code)]
     static SEEN_TOUCH_EVENTS: RefCell<std::collections::VecDeque<(u64, u8, u64)>> =
         RefCell::new(std::collections::VecDeque::with_capacity(128));
 }
 
+#[allow(dead_code)]
 fn touch_phase_code(phase: TouchPhase) -> u8 {
     match phase {
         TouchPhase::Started => 1,
@@ -619,12 +621,14 @@ impl Judge {
         handler.status.key_delta += pending.key_delta;
         handler.status.keys_down += pending.keys_down;
         handler.status.touches.append(&mut pending.touches);
-        // 去掉重复投递的触摸事件。Windows 上一次取整帧指针信息，同一帧里每根
-        // 手指各触发一条 WM_POINTER 消息，同一次按下/抬起因此会被投递多次；多指
-        // 同时落下时，一次多指操作就变成多个重复的 Started。重复的 Started 会重置
-        // FlickTracker、把同一根手指当成新的一次点击，表现为「多指容易断触、combo
-        // 莫名断」。真实事件的 QPC 时间戳互不相同，所以 (id, 相位, 时间戳) 相同
-        // 就是同一条事件；鼠标/手柄合成的触摸没有时间戳，直接放行。
+        // 去掉重复投递的触摸事件。
+        //
+        // **只对 Windows 生效**：Windows 后端一次取整帧指针信息，同一帧里每根手指
+        // 各触发一条 WM_POINTER，同一次按下/抬起因此会被投递多次，需要去重。
+        // Android / iOS 的触摸事件本来就按 pointer 分发，而且 eventTime 只到毫秒，
+        // 大量交互时多指事件会共用同一个时间戳，在这里去重会误杀真实事件，
+        // 表现就是「多指密集时断触」。
+        #[cfg(target_os = "windows")]
         SEEN_TOUCH_EVENTS.with(|seen| {
             let mut seen = seen.borrow_mut();
             let mut deduped = Vec::with_capacity(handler.status.touches.len());

@@ -57,11 +57,22 @@ public class QuadSurface extends SurfaceView
 
         switch (action) {
             case MotionEvent.ACTION_MOVE: {
+                // 高采样率 / 大量交互时，系统会把两次回调之间的采样点合并进
+                // MotionEvent 的 historical 数组。以前只读当前点，Flick/Drag 的
+                // 轨迹会变得稀疏，表现为「多指密集时容易断触」。
+                // 这里补上最近两个历史点（不取全部，避免 JNI 调用量暴涨）。
+                int historySize = event.getHistorySize();
+                int hStart = Math.max(0, historySize - 2);
                 for (int i = 0; i < pointerCount; i++) {
                     int id = event.getPointerId(i);
-                    float x = event.getX(i);
-                    float y = event.getY(i);
-                    QuadNative.surfaceOnTouch(id, 0, x, y, time);
+                    for (int h = hStart; h < historySize; h++) {
+                        QuadNative.surfaceOnTouch(
+                                id, 0,
+                                event.getHistoricalX(i, h),
+                                event.getHistoricalY(i, h),
+                                event.getHistoricalEventTime(h));
+                    }
+                    QuadNative.surfaceOnTouch(id, 0, event.getX(i), event.getY(i), time);
                 }
                 break;
             }
@@ -71,6 +82,10 @@ public class QuadSurface extends SurfaceView
                 break;
             }
             case MotionEvent.ACTION_DOWN: {
+                // 阻止父容器在滑动时拦截触摸序列（会直接发 ACTION_CANCEL，整只手断触）
+                if (getParent() != null) {
+                    getParent().requestDisallowInterceptTouchEvent(true);
+                }
                 int id = event.getPointerId(0);
                 QuadNative.surfaceOnTouch(id, 2, event.getX(0), event.getY(0), time);
                 break;
