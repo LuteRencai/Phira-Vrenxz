@@ -224,6 +224,39 @@ const FINISH_FLASH_HOLD: f64 = 2.0;
 /// [结束白闪] 文字淡出时长（秒）
 const FINISH_FLASH_FADE: f64 = 0.6;
 
+/// [结束白闪] 冰与火渐变贴图：中心白热，左侧冰蓝、右侧火焰，四周柔和衰减。
+/// 只用一次 fill_tex_quad 绘制，避免逐条矩形刷 draw call。
+fn make_ice_fire_texture() -> Texture2D {
+    const W: u16 = 256;
+    const H: u16 = 128;
+    let mut bytes = Vec::with_capacity(W as usize * H as usize * 4);
+    for y in 0..H {
+        let vy = ((y as f32 + 0.5) / H as f32 - 0.5) * 2.;
+        // 上下方向：中间亮、边缘透明
+        let vert = (1. - vy * vy).clamp(0., 1.).powf(1.6);
+        for x in 0..W {
+            let p = (x as f32 + 0.5) / W as f32;
+            // d: 0 在中心，1 在最左/最右
+            let d = ((p - 0.5).abs() * 2.).clamp(0., 1.);
+            let core = (1. - d).powf(3.2);
+            let (br, bg, bb) = if p < 0.5 {
+                (0.30, 0.78, 1.0) // 冰
+            } else {
+                (1.0, 0.28, 0.04) // 火
+            };
+            let r = br + (1. - br) * core;
+            let g = bg + (1. - bg) * core;
+            let b = bb + (1. - bb) * core;
+            let a = vert * (1. - d).powf(1.5);
+            bytes.push((r.clamp(0., 1.) * 255.) as u8);
+            bytes.push((g.clamp(0., 1.) * 255.) as u8);
+            bytes.push((b.clamp(0., 1.) * 255.) as u8);
+            bytes.push((a.clamp(0., 1.) * 255.) as u8);
+        }
+    }
+    Texture2D::from_rgba8(W, H, &bytes)
+}
+
 /// 鍐呭祵璺冲叧鎻愮ず闈㈡澘鍥剧墖銆?
 const MESSAGE_PANEL_PNG: &[u8] = include_bytes!("../../../assets/icons/message_panel.png");
 
@@ -425,6 +458,8 @@ pub struct GameScene {
     finish_flash_at: Option<f64>,
     /// [结束白闪] 中央提示文字；None = 只白闪不写字（没全连时）
     finish_flash_text: Option<String>,
+    /// [结束白闪] 冰与火渐变贴图（构造时生成一次）
+    finish_flash_tex: Texture2D,
     /// [噪域模式] 开关与本帧噪域快照（噪域 + 线 id + Note id，谱面坐标）
     noise_mod: bool,
     noise_zones: Vec<(Zone, usize, u32)>,
@@ -921,6 +956,7 @@ impl GameScene {
             last_counts: [0; 4],
             finish_flash_at: None,
             finish_flash_text: None,
+            finish_flash_tex: make_ice_fire_texture(),
             noise_mod: res.config.noise_zone(),
             noise_zones: Vec::new(),
             noise_damage: HashMap::new(),
@@ -1912,15 +1948,36 @@ impl GameScene {
                     ui.fill_rect(Rect::new(bar_x + fill - hw, bar_y, hw * 2., bar_slot.h), WHITE);
                 });
 
-            // [结束白闪] 最后一个 Note 判完后：整屏白闪，中央提示 2 秒后淡出。
+            // [结束白闪] 冰与火：中心白热爆闪 → 左冰右火向两侧绽开 → 中央提示 2 秒后淡出。
             // 画在最外层（仍受 res.alpha 影响），保证压在 HUD 之上。
             if let Some(at) = self.finish_flash_at.filter(|_| res.config.finish_flash) {
                 let e = res.time - at;
                 if e >= 0. {
-                    if e < FINISH_FLASH_TIME {
-                        let k = (1. - e / FINISH_FLASH_TIME) as f32;
-                        ui.fill_rect(Rect::new(-1., top, 2., -2. * top), Color::new(1., 1., 1., k * k * 0.92));
+                    let full_h = -2. * top;
+                    // 1) 白热核心爆闪
+                    if e < 0.07 {
+                        let k = (1. - e / 0.07) as f32;
+                        ui.fill_rect(Rect::new(-1., top, 2., full_h), Color::new(1., 1., 1., k * k));
                     }
+                    // 2) 冰与火光：从中心向左右绽开，冷在左、热在右
+                    if e < 1.0 {
+                        let spread = ((e / 0.26).min(1.) as f32).powf(0.5);
+                        let a = if e < 0.10 {
+                            (e / 0.10) as f32
+                        } else {
+                            ((1. - (e - 0.10) / 0.90).clamp(0., 1.) as f32).powf(1.6)
+                        };
+                        if a > 0.002 {
+                            let hw = 0.22 + 0.78 * spread;
+                            ui.fill_tex_quad(
+                                self.finish_flash_tex,
+                                [vec2(-hw, top), vec2(hw, top), vec2(-hw, -top), vec2(hw, -top)],
+                                [(0., 0.), (1., 0.), (0., 1.), (1., 1.)],
+                                Color::new(1., 1., 1., a),
+                            );
+                        }
+                    }
+                    // 3) 中央提示：冷色描边（左下）+ 火色描边（右上）+ 白芯
                     if let Some(text) = &self.finish_flash_text {
                         let a = if e < 0.2 {
                             (e / 0.2) as f32
@@ -1930,11 +1987,25 @@ impl GameScene {
                             (1. - (e - FINISH_FLASH_TIME - FINISH_FLASH_HOLD) / FINISH_FLASH_FADE).clamp(0., 1.) as f32
                         };
                         if a > 0.001 {
+                            let off = 0.0055;
+                            let size = 1.15;
+                            ui.text(text)
+                                .pos(-off, off)
+                                .anchor(0.5, 0.5)
+                                .size(size)
+                                .color(Color::new(0.30, 0.82, 1.0, a * 0.9))
+                                .draw();
+                            ui.text(text)
+                                .pos(off, -off)
+                                .anchor(0.5, 0.5)
+                                .size(size)
+                                .color(Color::new(1.0, 0.32, 0.06, a * 0.9))
+                                .draw();
                             ui.text(text)
                                 .pos(0., 0.)
                                 .anchor(0.5, 0.5)
-                                .size(1.1)
-                                .color(Color::new(1., 0.84, 0.25, a))
+                                .size(size)
+                                .color(Color::new(1., 1., 1., a))
                                 .draw();
                         }
                     }
