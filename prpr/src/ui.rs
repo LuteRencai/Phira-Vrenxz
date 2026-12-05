@@ -316,6 +316,8 @@ pub struct DRectButton {
     pub config: ShadowConfig,
     delta: f32,
     play_sound: bool,
+    /// 按下时是否做 4% 缩小反馈（用户信息条这类大面板不需要）
+    pub shrink: bool,
 }
 impl Default for DRectButton {
     fn default() -> Self {
@@ -333,7 +335,13 @@ impl DRectButton {
             config: ShadowConfig::default(),
             delta: -0.006,
             play_sound: true,
+            shrink: true,
         }
+    }
+
+    pub fn without_shrink(mut self) -> Self {
+        self.shrink = false;
+        self
     }
 
     pub fn build(&mut self, ui: &mut Ui, t: f32, r: Rect, f: impl FnOnce(&mut Ui, Path)) {
@@ -345,9 +353,14 @@ impl DRectButton {
             f(ui, r.rounded(self.config.radius));
             return;
         }
+        let s = if self.shrink {
+            1. - (1. - self.progress(t)) * 0.04
+        } else {
+            1.
+        };
         ui.with(
             Matrix::new_translation(&-ct)
-                .append_scaling(1. - (1. - self.progress(t)) * 0.04)
+                .append_scaling(s)
                 .append_translation(&ct),
             |ui| {
                 f(ui, r.rounded(self.config.radius));

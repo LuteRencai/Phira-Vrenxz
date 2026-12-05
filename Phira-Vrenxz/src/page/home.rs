@@ -192,7 +192,7 @@ impl HomePage {
             btn_challenge: DRectButton::new().with_delta(-0.01),
             btn_respack: DRectButton::new().with_delta(-0.004).with_elevation(0.).no_sound(),
             btn_settings: DRectButton::new().with_delta(-0.004).with_elevation(0.),
-            btn_user: DRectButton::new().with_delta(-0.003),
+            btn_user: DRectButton::new().with_delta(-0.003).without_shrink(),
             btn_message: DRectButton::new().with_delta(-0.004).with_elevation(0.),
             btn_achievements: DRectButton::new().with_delta(-0.004).with_elevation(0.),
             btn_minigame: DRectButton::new().with_delta(-0.004).with_elevation(0.),
@@ -908,13 +908,14 @@ impl Page for HomePage {
 
         self.render_home(ui, s);
 
-        let p_user = self.appear(rtime, 0.0, 0.26);
-        let (dx_user, dy_user) = (0.18 * (1. - p_user), -0.05 * (1. - p_user));
+        // 入场：跟结算页同一条曲线 (1 - ran)^3，从右侧滑入，只动 x 不缩放
+        let e_user = ((rtime - 0.1) / 1.2).clamp(0., 1.);
+        let dx_user = (1. - e_user).powi(3) * 2.;
+        let p_user = ((rtime - 0.1) / 0.3).clamp(0., 1.);
 
         s.render_fader(ui, |ui| {
             ui.scope(|ui| {
                 ui.dx(dx_user);
-                ui.dy(dy_user);
                 ui.alpha(p_user, |ui| {
                     // ==== 用户信息：照抄结算页那套（黑底条 + 名字 + 斜切头像 + 白色 RKS 条）====
                     let slope = prpr::ext::PARALLELOGRAM_SLOPE;
@@ -968,12 +969,17 @@ impl Page for HomePage {
                             Err(fb) => Some(fb),
                         };
                         if let Some(tex) = tex {
-                            prpr::ext::draw_parallelogram(
-                                av,
-                                Some((*tex, Rect::new(0., 0., 1., 1.))),
-                                WHITE,
-                                false,
-                            );
+                            // 跟结算页 draw_illustration(cover) 一样：按目标宽高比裁源图，不拉伸
+                            let tex_ratio = tex.width() / tex.height();
+                            let rect_ratio = av.w / av.h;
+                            let tex_rect = if tex_ratio > rect_ratio {
+                                let new_w = rect_ratio / tex_ratio;
+                                Rect::new((1. - new_w) / 2., 0., new_w, 1.)
+                            } else {
+                                let new_h = tex_ratio / rect_ratio;
+                                Rect::new(0., (1. - new_h) / 2., 1., new_h)
+                            };
+                            prpr::ext::draw_parallelogram(av, Some((*tex, tex_rect)), WHITE, true);
                         }
                         // 名字
                         if let Some(me) = &get_data().me {
