@@ -42,10 +42,6 @@ const BOARD_TRANSIT_TIME: f32 = 1.2;
 
 /// 主页菜单统一斜切量（相对按钮高度）
 const MENU_SKEW: f32 = 0.26;
-/// 主页菜单三行统一用的斜切量（绝对值，不随各行高度变）。
-/// 斜切量=高度*比例 时，行高不同的块右上角会互相错开 1~2px 级；
-/// 固定成同一个值后，三行的右上角、右下角都落在同两条竖线上，右端齐平。
-const MENU_SKEW_ABS: f32 = 0.088 * MENU_SKEW;
 
 /// 斜切矩形（上边右移 sk），与设置页/结算页同一套语言
 fn fill_para(ui: &mut Ui, r: Rect, sk: f32, color: Color) {
@@ -456,20 +452,24 @@ impl HomePage {
         // 菜单列：与字标同宽，右端和字标右缘对齐
         let x0 = crate::splash_ui::sx(0.620);
         let x1 = crate::splash_ui::sx(0.940);
-        let w = x1 - x0;
         // 字标缩到左上角后，菜单回到竖直居中，并且从下方滑上来
         let e_menu = self.appear(rt, 0.06, 0.42);
         let menu_top = -0.05 + (1. - e_menu) * 0.22;
 
         // ==== 游玩（主按钮）====
+        // 右侧对齐线：斜边的斜率统一是 MENU_SKEW（= 斜切量 / 高度），
+        // 只要把每块的**右上角**压在同一条竖线上，三行的右边缘就正好连成
+        // 同一条斜线——谁都越不过这条线，也不会留缝。
+        let line_x = x1 + 0.125 * MENU_SKEW; // 右上角所在的 x（游玩贴住 x1）
+        let right_of = |h: f32| line_x - h * MENU_SKEW;
         let h_play = 0.125;
-        let r_play = Rect::new(x0, menu_top, w, h_play);
+        let r_play = Rect::new(x0, menu_top, right_of(h_play) - x0, h_play);
         // HUD 自定义：主页「游玩」主按钮（可移动 / 缩放）
         let r_play = prpr::hud::slot_or(ui, "home", "play", prpr::hud::Cap(true, true, true), r_play);
         s.render_fader(ui, |ui| {
             ui.alpha(p, |ui| {
                 // 斜切按钮的命中区跟可见的平行四边形一致（否则右上角看得见点不到）
-                let sk = MENU_SKEW_ABS;
+                let sk = r_play.h * MENU_SKEW;
                 self.btn_play.build_para(ui, t, r_play, sk, |ui, _| {
                     draw_menu_button(ui, r_play, sk, true);
                     let dark = Color::new(0.06, 0.06, 0.08, 1.);
@@ -489,13 +489,13 @@ impl HomePage {
         let btn = 0.088;
         let gap = 0.024;
         let row_y = r_play.bottom() + 0.015;
-        // 右角对齐：所有右对齐的块都压在同一条右边缘 x1 上，所以统一从右往左算
+        // 右角对齐：每块都按自己的斜切量往回让，右上角统一落在 line_x 上
         let score_w = 0.11;
-        let r_score = Rect::new(x1 - btn * 4. - gap * 3. - gap - score_w, row_y, score_w, btn);
-        let r_msg = Rect::new(x1 - btn * 4. - gap * 3., row_y, btn, btn);
-        let r_ach = Rect::new(x1 - btn * 3. - gap * 2., row_y, btn, btn);
-        let r_res = Rect::new(x1 - btn * 2. - gap, row_y, btn, btn);
-        let r_set = Rect::new(x1 - btn, row_y, btn, btn);
+        let r_set = Rect::new(right_of(btn) - btn, row_y, btn, btn);
+        let r_res = Rect::new(r_set.x - gap - btn, row_y, btn, btn);
+        let r_ach = Rect::new(r_res.x - gap - btn, row_y, btn, btn);
+        let r_msg = Rect::new(r_ach.x - gap - btn, row_y, btn, btn);
+        let r_score = Rect::new(r_msg.x - gap - score_w, row_y, score_w, btn);
         // HUD 自定义：消息 / 成就 / 资源包 / 设置 四个图标按钮
         let r_msg = prpr::hud::slot_or(ui, "home", "msg", prpr::hud::Cap(true, true, true), r_msg);
         let r_ach = prpr::hud::slot_or(ui, "home", "achievements", prpr::hud::Cap(true, true, true), r_ach);
@@ -504,7 +504,7 @@ impl HomePage {
         s.render_fader(ui, |ui| {
             ui.alpha(p, |ui| {
                 let mut draw_icon = |ui: &mut Ui, r: Rect, tex: &SafeTexture, dot: bool, frac: f32| {
-                    let sk = MENU_SKEW_ABS;
+                    let sk = r.h * MENU_SKEW;
                     fill_para(ui, r, sk, Color::new(0.035, 0.037, 0.046, 0.88));
                     stroke_para(ui, r, sk, 0.0012, semi_white(0.16));
                     fill_band(ui, r, sk, 0.955, 1.0, WHITE);
@@ -528,7 +528,8 @@ impl HomePage {
                         ui.fill_path(&d.rounded(0.013), RED);
                     }
                 };
-                let (sk_msg, sk_ach, sk_res, sk_set) = (MENU_SKEW_ABS, MENU_SKEW_ABS, MENU_SKEW_ABS, MENU_SKEW_ABS);
+                let sk_icon = |r: Rect| r.h * MENU_SKEW;
+                let (sk_msg, sk_ach, sk_res, sk_set) = (sk_icon(r_msg), sk_icon(r_ach), sk_icon(r_res), sk_icon(r_set));
                 self.btn_message.build_para(ui, t, r_msg, sk_msg, |ui, _| {
                     draw_icon(ui, r_msg, &self.icons.msg, self.has_new, 0.46);
                 });
@@ -544,8 +545,8 @@ impl HomePage {
 
                 // ==== 查分（第二行最左，和四个图标同一行，右端同样压在 x1 上）====
                 let r_score = prpr::hud::slot_or(ui, "home", "score", prpr::hud::Cap(true, true, true), r_score);
-                self.btn_score.build_para(ui, t, r_score, MENU_SKEW_ABS, |ui, _| {
-                    let sk = MENU_SKEW_ABS;
+                self.btn_score.build_para(ui, t, r_score, r_score.h * MENU_SKEW, |ui, _| {
+                    let sk = r_score.h * MENU_SKEW;
                     fill_para(ui, r_score, sk, Color::new(0.035, 0.037, 0.046, 0.88));
                     stroke_para(ui, r_score, sk, 0.0012, semi_white(0.16));
                     ui.text("查分")
@@ -559,11 +560,11 @@ impl HomePage {
                 // ==== 小游戏（第三行，细长条，右端对齐 x1）====
                 let sub_h = 0.07;
                 let sub_w = 0.2;
-                let r_mini = Rect::new(x1 - sub_w, row_y + btn + 0.015, sub_w, sub_h);
+                let r_mini = Rect::new(right_of(sub_h) - sub_w, row_y + btn + 0.015, sub_w, sub_h);
                 // HUD 自定义：小游戏入口长条
                 let r_mini = prpr::hud::slot_or(ui, "home", "minigame", prpr::hud::Cap(true, true, true), r_mini);
-                self.btn_minigame.build_para(ui, t, r_mini, MENU_SKEW_ABS, |ui, _| {
-                    let sk = MENU_SKEW_ABS;
+                self.btn_minigame.build_para(ui, t, r_mini, r_mini.h * MENU_SKEW, |ui, _| {
+                    let sk = r_mini.h * MENU_SKEW;
                     fill_para(ui, r_mini, sk, Color::new(0.035, 0.037, 0.046, 0.88));
                     stroke_para(ui, r_mini, sk, 0.0012, semi_white(0.16));
                     ui.text("小游戏")
