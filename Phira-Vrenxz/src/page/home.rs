@@ -482,10 +482,13 @@ impl HomePage {
         });
 
         // ==== 课题模式（次按钮）====
-        // ==== 图标行：消息 / 资源包 / 设置（同一斜切板，右端对齐）====
+        // ==== 第二行：查分 + 消息 / 成就 / 资源包 / 设置（同一行，右端对齐）====
         let btn = 0.088;
         let gap = 0.024;
-        let row_y = r_play.bottom() + 0.032;
+        let row_y = r_play.bottom() + 0.015;
+        // 右角对齐：所有右对齐的块都压在同一条右边缘 x1 上，所以统一从右往左算
+        let score_w = 0.11;
+        let r_score = Rect::new(x1 - btn * 4. - gap * 3. - gap - score_w, row_y, score_w, btn);
         let r_msg = Rect::new(x1 - btn * 4. - gap * 3., row_y, btn, btn);
         let r_ach = Rect::new(x1 - btn * 3. - gap * 2., row_y, btn, btn);
         let r_res = Rect::new(x1 - btn * 2. - gap, row_y, btn, btn);
@@ -537,12 +540,7 @@ impl HomePage {
                     draw_icon(ui, r_set, &self.icons.settings, false, 0.36);
                 });
 
-                // ==== 小游戏（图标行下面的细长条，右对齐）====
-                let sub_h = 0.07;
-                let sub_w = 0.2;
-                let r_mini = Rect::new(x1 - sub_w, row_y + btn + 0.018, sub_w, sub_h);
-                // HUD 自定义：查分入口长条（在小游戏左边）
-                let r_score = Rect::new(x1 - sub_w - 0.142, row_y + btn + 0.018, 0.13, sub_h);
+                // ==== 查分（第二行最左，和四个图标同一行，右端同样压在 x1 上）====
                 let r_score = prpr::hud::slot_or(ui, "home", "score", prpr::hud::Cap(true, true, true), r_score);
                 self.btn_score.build_para(ui, t, r_score, r_score.h * MENU_SKEW, |ui, _| {
                     let sk = r_score.h * MENU_SKEW;
@@ -555,6 +553,11 @@ impl HomePage {
                         .color(semi_white(0.8))
                         .draw();
                 });
+
+                // ==== 小游戏（第三行，细长条，右端对齐 x1）====
+                let sub_h = 0.07;
+                let sub_w = 0.2;
+                let r_mini = Rect::new(x1 - sub_w, row_y + btn + 0.015, sub_w, sub_h);
                 // HUD 自定义：小游戏入口长条
                 let r_mini = prpr::hud::slot_or(ui, "home", "minigame", prpr::hud::Cap(true, true, true), r_mini);
                 self.btn_minigame.build_para(ui, t, r_mini, r_mini.h * MENU_SKEW, |ui, _| {
