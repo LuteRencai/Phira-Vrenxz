@@ -3870,7 +3870,7 @@ struct CustomList {
     /// 进入 HUD 自定义编辑模式（从 General 移入）。
     hud_btn: DRectButton,
     /// [老 UI] 主页回到 1.3.3PRO 之前的排布
-    legacy_home_ui_btn: DRectButton,
+    legacy_ui_btn: DRectButton,
     home_bg_btn: ChooseButton,
     font_btn: ChooseButton,
     import_font_btn: DRectButton,
@@ -3900,7 +3900,7 @@ impl CustomList {
             show_combo_btn: DRectButton::new(),
             show_acc_btn: DRectButton::new(),
             hud_btn: DRectButton::new(),
-            legacy_home_ui_btn: DRectButton::new(),
+            legacy_ui_btn: DRectButton::new(),
             home_bg_btn: ChooseButton::new()
                 .with_options(vec![
                     tl!("item-home-bg-default").to_string(),
@@ -3976,8 +3976,8 @@ impl CustomList {
             row_switch(
                 tl!("custom-legacy-home-ui"),
                 Some(tl!("custom-legacy-home-ui-sub")),
-                &mut self.legacy_home_ui_btn,
-                config.legacy_home_ui,
+                &mut self.legacy_ui_btn,
+                config.legacy_ui,
             ),
             row_switch(tl!("custom-show-score"), None, &mut self.show_score_btn, config.show_score),
             row_switch(tl!("custom-show-combo"), None, &mut self.show_combo_btn, config.show_combo),
@@ -4124,8 +4124,8 @@ impl CustomList {
             self.custom_crash_requested = true;
             return Ok(Some(true));
         }
-        if self.legacy_home_ui_btn.touch(touch, t) {
-            config.legacy_home_ui ^= true;
+        if self.legacy_ui_btn.touch(touch, t) {
+            config.legacy_ui ^= true;
             return Ok(Some(true));
         }
         if self.show_score_btn.touch(touch, t) {

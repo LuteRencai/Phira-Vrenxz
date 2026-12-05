@@ -242,13 +242,14 @@ pub struct Config {
     pub home_menu_offset_x: f32,
     pub home_menu_offset_y: f32,
     pub old_home: bool,
-    /// [老 UI] 主页回到 1.3.3PRO 之前的排布：字标停在开屏原位不缩到左上角、
-    /// 菜单固定在字标下方（不竖直居中、不滑入）、隐藏「查分」「小游戏」入口
-    /// 与右上角用户条。`false` = 1.3.3PRO 及之后的新主页。
+    /// [老 UI] 整套界面回到 1.3.2 的排布：主页 / 设置 / 谱面库 / 课题 / 收藏 / 资源包
+    /// 等页面全部使用 `page::legacy` 那一套（无角色立绘层、无右上角用户条、
+    /// 无查分 / 小游戏 / 成就入口，设置页也是 1.3.2 的列表）。
+    /// `false` = 1.3.3PRO 及之后的新 UI。
     ///
     /// 老 data.json 没有这个字段：`#[serde(default)]` 会填成 `false`，默认保持新 UI。
     #[serde(default)]
-    pub legacy_home_ui: bool,
+    pub legacy_ui: bool,
     /// 玩家选的内置主页背景文件名（`assets/backgrounds/` 下的文件名，如 `bg1.png`）。
     ///
     /// - `None`：没选过 —— 沿用 [`Config::old_home`] 决定的那张内置默认
@@ -520,7 +521,7 @@ impl Default for Config {
             home_menu_offset_x: 0.0,
             home_menu_offset_y: 0.0,
             old_home: false,
-            legacy_home_ui: false,
+            legacy_ui: false,
             home_background: None,
             aspect_ratio: None,
             audio_buffer_size: None,

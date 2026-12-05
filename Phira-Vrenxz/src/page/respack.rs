@@ -63,6 +63,11 @@ impl ResPackItem {
             self.load_task = Some(Box::pin(ResourcePack::from_path(self.path.clone())));
         }
     }
+
+    /// [老 UI] 把导入队列里的条目拆成构造参数，供 `page::legacy::respack` 重建自己那份。
+    pub(crate) fn into_parts(self) -> (Option<PathBuf>, String) {
+        (self.path, self.name)
+    }
 }
 
 pub struct ResPackPage {

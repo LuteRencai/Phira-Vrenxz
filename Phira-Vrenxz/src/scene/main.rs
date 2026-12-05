@@ -347,7 +347,13 @@ impl MainScene {
         if std::env::var_os("PHIRA_FORCE_LOGGED_OUT").is_some() {
             crate::get_data_mut().me = None;
         }
-        sf.pages.push(Box::new(HomePage::new().await?));
+        // [UI 切换] 老 UI（1.3.2）用 `page::legacy` 那一套首页，之后所有页面跳转都在
+        // legacy 模块内部闭环；新 UI 走 `page` 下的新页面。
+        if crate::get_data().config.legacy_ui {
+            sf.pages.push(Box::new(crate::page::legacy::HomePage::new().await?));
+        } else {
+            sf.pages.push(Box::new(HomePage::new().await?));
+        }
         if std::env::var("PHIRA_PAGE").ok().as_deref() == Some("phigros") {
             sf.pages.push(Box::new(PhigrosLibraryPage::new()));
         }

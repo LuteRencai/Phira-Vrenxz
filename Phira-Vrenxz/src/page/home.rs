@@ -439,7 +439,7 @@ impl HomePage {
         // 字标：起手就是开屏那一份（居中、大号），点进主页后收到左上角变小。
         // 起始位置/字号必须和开屏完全一致，切换那一刻才不会跳。
         let e = self.appear(rt, 0.0, 0.5);
-        let legacy = get_data().config.legacy_home_ui;
+        let legacy = get_data().config.legacy_ui;
         s.render_fader(ui, |ui| {
             let size0 = if cfg!(target_os = "ios") { 1.28 } else { 1.50 };
             let size1 = if cfg!(target_os = "ios") { 0.52 } else { 0.58 };
@@ -624,7 +624,7 @@ impl Page for HomePage {
     }
 
     fn touch(&mut self, touch: &Touch, s: &mut SharedState) -> Result<bool> {
-        let legacy = get_data().config.legacy_home_ui;
+        let legacy = get_data().config.legacy_ui;
         if self.sf.transiting() {
             return Ok(true);
         }
@@ -926,7 +926,7 @@ impl Page for HomePage {
         self.render_home(ui, s);
 
         // 老 UI（1.3.3PRO 之前）没有右上角用户条
-        let legacy = get_data().config.legacy_home_ui;
+        let legacy = get_data().config.legacy_ui;
         if !legacy {
         // 入场：跟结算页同一条曲线 (1 - ran)^3，从右侧滑入，只动 x 不缩放
         let e_user = ((rtime - 0.1) / 1.2).clamp(0., 1.);

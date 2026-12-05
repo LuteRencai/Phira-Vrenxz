@@ -57,6 +57,9 @@ pub use respack::{ResPackItem, ResPackPage};
 
 mod settings;
 
+/// [老 UI] 1.3.2 那一套页面，运行时按 `config.legacy_ui` 切换。
+pub mod legacy;
+
 pub(crate) use settings::render_switch;
 pub use settings::SettingsPage;
 use tokio::sync::Notify;
@@ -613,12 +616,12 @@ fn sha256(data: &[u8]) -> String {
     hasher.update(data);
     format!("{:x}", hasher.finalize())
 }
-fn load_font_with_cksum(data: Vec<u8>) -> Result<(FontArc, String)> {
+pub(crate) fn load_font_with_cksum(data: Vec<u8>) -> Result<(FontArc, String)> {
     let cksum = sha256(&data);
     Ok((FontArc::try_from_vec(data)?, cksum))
 }
 
-fn set_bold_font((font, cksum): (FontArc, String)) {
+pub(crate) fn set_bold_font((font, cksum): (FontArc, String)) {
     BOLD_FONT.with(move |it| *it.borrow_mut() = Some(prpr::core::make_text_painter(font, FALLBACK.with(|it| it.borrow().clone()))));
     BOLD_FONT_CKSUM.with(move |it| *it.borrow_mut() = Some(cksum));
 }

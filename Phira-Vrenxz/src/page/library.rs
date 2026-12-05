@@ -1076,9 +1076,9 @@ pub struct ExportInfo {
     pub version: String,
 }
 
-static EXPORT_CONFIG: Mutex<Option<io::Result<ExportConfig>>> = Mutex::new(None);
+pub(crate) static EXPORT_CONFIG: Mutex<Option<io::Result<ExportConfig>>> = Mutex::new(None);
 #[cfg(target_os = "ios")]
-static EXPORT_PICKER_PATH: Mutex<Option<String>> = Mutex::new(None);
+pub(crate) static EXPORT_PICKER_PATH: Mutex<Option<String>> = Mutex::new(None);
 
 #[cfg(target_os = "ios")]
 fn present_export_picker(path: String) {
