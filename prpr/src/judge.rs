@@ -860,6 +860,11 @@ impl Judge {
                         }
                         if ok(p.x) && ok(p.y) {
                             Some(p)
+                        } else if full_screen_judge {
+                            // [全屏判定] 判定线被缩放到 0 / 移出屏幕时逆矩阵会给出 NaN，
+                            // 以前这种情况直接 None 会让整条判定线在谱面上彻底打不到；
+                            // 全屏判定本身不依赖横向坐标，这里给个兜底点保证仍然可判。
+                            Some(Point::new(0., 0.))
                         } else {
                             None
                         }
@@ -933,7 +938,10 @@ impl Judge {
                     } else {
                         (x.now() - pos.x).abs() as f64 / note.judge_area as f64
                     };
-                    if dist > x_diff_max {
+                    // [全屏判定] 横向不做淘汰，只保留距离作为「最近优先」的排序权重：
+                    // 以前这里对全屏判定也套 x_diff_max，判定线一有位移/缩放，手指在
+                    // 屏幕别处就选不到最近的 note（表现为「全屏判定有时不判、有时瞎判」）。
+                    if !full_screen_judge && dist > x_diff_max {
                         continue;
                     }
 
