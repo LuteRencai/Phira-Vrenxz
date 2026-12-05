@@ -4126,6 +4126,7 @@ impl CustomList {
         }
         if self.legacy_ui_btn.touch(touch, t) {
             config.legacy_ui ^= true;
+            show_message(tl!("old-home-restart")).ok();
             return Ok(Some(true));
         }
         if self.show_score_btn.touch(touch, t) {

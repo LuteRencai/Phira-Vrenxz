@@ -1552,6 +1552,7 @@ struct CustomList {
     home_menu_x_slider: Slider,
     home_menu_y_slider: Slider,
     old_home_btn: DRectButton,
+    legacy_ui_btn: DRectButton,
 }
 
 impl CustomList {
@@ -1584,6 +1585,7 @@ impl CustomList {
             home_menu_x_slider: Slider::new(-0.5..0.5, 0.01),
             home_menu_y_slider: Slider::new(-0.5..0.5, 0.01),
             old_home_btn: DRectButton::new(),
+            legacy_ui_btn: DRectButton::new(),
         }
     }
 
@@ -1699,6 +1701,11 @@ impl CustomList {
         }
         if self.old_home_btn.touch(touch, t) {
             config.old_home ^= true;
+            show_message(tl!("old-home-restart")).ok();
+            return Ok(Some(true));
+        }
+        if self.legacy_ui_btn.touch(touch, t) {
+            config.legacy_ui ^= true;
             show_message(tl!("old-home-restart")).ok();
             return Ok(Some(true));
         }
@@ -1819,6 +1826,10 @@ impl CustomList {
         }
 
         h += render_section_title(ui, tl!("home-ui"));
+        item! {
+            render_title(ui, tl!("custom-legacy-home-ui"), Some(tl!("custom-legacy-home-ui-sub")));
+            render_switch(ui, rr, t, &mut self.legacy_ui_btn, config.legacy_ui);
+        }
         item! {
             render_title(ui, tl!("old-home-style"), None);
             render_switch(ui, rr, t, &mut self.old_home_btn, config.old_home);
