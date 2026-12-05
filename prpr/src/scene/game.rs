@@ -3338,13 +3338,12 @@ impl Scene for GameScene {
             let judged = counts[0] + counts[1] + counts[2] + counts[3];
             if total > 0 && judged >= total {
                 self.finish_flash_at = Some(self.res.time);
-                self.finish_flash_text = if counts[2] + counts[3] > 0 {
-                    None
-                } else if counts[1] == 0 {
-                    Some(tl!("finish-all-perfect").to_string())
+                // 全 Perfect → 「完美无瑕！」；其余（含没全连的）→ 「完美」
+                self.finish_flash_text = Some(if counts[1] == 0 && counts[2] + counts[3] == 0 {
+                    tl!("finish-all-perfect").to_string()
                 } else {
-                    Some(tl!("finish-full-combo").to_string())
-                };
+                    tl!("finish-full-combo").to_string()
+                });
             }
         }
         if !self.dead
