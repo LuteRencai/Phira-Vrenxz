@@ -505,10 +505,40 @@ impl Judge {
         self.noise_finger_ids.clear();
     }
 
+    /// 索引表与当前谱面不一致时重建（切谱 / 谱面被改写 / 某些模式下行内 note 被合并）。
+    /// 以前会拿陈旧的 id 直接索引 `line.notes`，一旦越界整局打崩（移动端反馈里
+    /// `judge.rs:1254 ... the len is 292 but the index is 10000` 就是这里）。
+    fn sync_notes(&mut self, chart: &Chart) {
+        let consistent = self.notes.len() == chart.lines.len()
+            && chart
+                .lines
+                .iter()
+                .zip(self.notes.iter())
+                .all(|(line, (idx, _))| idx.iter().all(|id| (*id as usize) < line.notes.len()));
+        if consistent {
+            return;
+        }
+        tracing::warn!(
+            "judge: note index out of sync with chart ({} lines), rebuilding",
+            chart.lines.len()
+        );
+        self.notes = chart
+            .lines
+            .iter()
+            .map(|line| {
+                let mut idx: Vec<u32> = (0..(line.notes.len() as u32))
+                    .filter(|it| !line.notes[*it as usize].fake)
+                    .collect();
+                idx.sort_by_key(|id| line.notes[*id as usize].time.not_nan());
+                (idx, 0)
+            })
+            .collect();
+    }
+
     pub fn advance_to(&mut self, chart: &mut Chart, t: f64) {
         for (line, (idx, st)) in chart.lines.iter_mut().zip(self.notes.iter_mut()) {
             while *st < idx.len() {
-                let note = &mut line.notes[idx[*st] as usize];
+                let Some(note) = line.notes.get_mut(idx[*st] as usize) else { break };
                 if note.time >= t {
                     break;
                 }
@@ -655,6 +685,7 @@ impl Judge {
     }
 
     pub fn update(&mut self, res: &mut Resource, chart: &mut Chart, bad_notes: &mut Vec<BadNote>) {
+        self.sync_notes(chart);
         if res.config.autoplay() || res.config.noise_zone() {
             self.auto_play_update(res, chart);
             return;
@@ -872,7 +903,7 @@ impl Judge {
                     None => continue,
                 };
                 for id in &idx[*st..] {
-                    let note = &mut line.notes[*id as usize];
+                    let Some(note) = line.notes.get_mut(*id as usize) else { continue };
                     if !matches!(note.judge, JudgeStatus::NotJudged | JudgeStatus::PreJudge) {
                         continue;
                     }
@@ -1058,7 +1089,7 @@ impl Judge {
         for (line_id, ((line, pos), (idx, st))) in chart.lines.iter_mut().zip(pos.iter()).zip(self.notes.iter()).enumerate() {
             line.object.set_time(t);
             for id in &idx[*st..] {
-                let note = &mut line.notes[*id as usize];
+                let Some(note) = line.notes.get_mut(*id as usize) else { continue };
                 if let NoteKind::Hold { end_time, .. } = &note.kind {
                     if let JudgeStatus::Hold(.., ref mut pre_judge, ref mut up_time) = note.judge {
                         if (*end_time - t) / spd <= limit_bad {
@@ -1135,7 +1166,7 @@ impl Judge {
         for (line_id, (line, (idx, st))) in chart.lines.iter_mut().zip(self.notes.iter()).enumerate() {
             line.object.set_time(t);
             for id in &idx[*st..] {
-                let note = &mut line.notes[*id as usize];
+                let Some(note) = line.notes.get_mut(*id as usize) else { continue };
                 if let JudgeStatus::Hold(perfect, .., diff, true, _) = note.judge {
                     if let NoteKind::Hold { end_time, .. } = &note.kind {
                         if *end_time <= t {
@@ -1168,6 +1199,13 @@ impl Judge {
             }
         }
         for (judgement, line_id, id, diff) in judgements {
+            let in_range = chart
+                .lines
+                .get(line_id)
+                .is_some_and(|l| (id as usize) < l.notes.len());
+            if !in_range {
+                continue;
+            }
             let line = &mut chart.lines[line_id];
             let note = &mut line.notes[id as usize];
             line.object.set_time(t);
@@ -1237,7 +1275,7 @@ impl Judge {
         for (line, (idx, st)) in chart.lines.iter().zip(self.notes.iter_mut()) {
             while idx
                 .get(*st)
-                .is_some_and(|id| matches!(line.notes[*id as usize].judge, JudgeStatus::Judged))
+                .is_some_and(|id| line.notes.get(*id as usize).is_some_and(|n| matches!(n.judge, JudgeStatus::Judged)))
             {
                 *st += 1;
             }
@@ -1251,7 +1289,7 @@ impl Judge {
         let mut judgements = Vec::new();
         for (line_id, (line, (idx, st))) in chart.lines.iter_mut().zip(self.notes.iter_mut()).enumerate() {
             for id in &idx[*st..] {
-                let note = &mut line.notes[*id as usize];
+                let Some(note) = line.notes.get_mut(*id as usize) else { continue };
                 if let JudgeStatus::Hold(..) = note.judge {
                     if let NoteKind::Hold { end_time, .. } = note.kind {
                         if t >= end_time {
@@ -1278,7 +1316,7 @@ impl Judge {
             }
             while idx
                 .get(*st)
-                .is_some_and(|id| matches!(line.notes[*id as usize].judge, JudgeStatus::Judged))
+                .is_some_and(|id| line.notes.get(*id as usize).is_some_and(|n| matches!(n.judge, JudgeStatus::Judged)))
             {
                 *st += 1;
             }
@@ -1287,18 +1325,20 @@ impl Judge {
             self.commit(t, Judgement::Perfect, line_id as _, id, 0., true);
             let (note_transform, note_hitsound) = {
                 let line = &mut chart.lines[line_id];
-                let note = &mut line.notes[id as usize];
+                let Some(note) = line.notes.get_mut(id as usize) else { continue };
                 let nt = if matches!(note.kind, NoteKind::Hold { .. }) { t } else { note.time };
                 line.object.set_time(nt);
                 note.object.set_time(nt);
                 (note.object.now(res), note.hitsound.clone())
             };
             let line = &chart.lines[line_id];
-            res.with_model(line.now_transform(res, &chart.lines) * note_transform, |res| {
-                res.emit_at_origin(line.notes[id as usize].rotation(line), res.res_pack.info.fx_perfect())
-            });
-            if !matches!(chart.lines[line_id].notes[id as usize].kind, NoteKind::Hold { .. }) {
-                note_hitsound.play(res);
+            if let Some(note) = line.notes.get(id as usize) {
+                res.with_model(line.now_transform(res, &chart.lines) * note_transform, |res| {
+                    res.emit_at_origin(note.rotation(line), res.res_pack.info.fx_perfect())
+                });
+                if !matches!(note.kind, NoteKind::Hold { .. }) {
+                    note_hitsound.play(res);
+                }
             }
         }
     }

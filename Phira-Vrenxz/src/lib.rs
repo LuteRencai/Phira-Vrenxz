@@ -1225,7 +1225,7 @@ pub extern "C" fn Java_quad_1native_QuadNative_windowFocusChanged(
     _class: JClass,
     focused: jni::sys::jboolean,
 ) {
-    if focused == 0 {
+    if focused as u8 == 0 {
         prpr::scene::request_auto_pause();
     }
 }

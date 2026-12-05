@@ -226,18 +226,24 @@ const FINISH_FLASH_FADE: f64 = 0.6;
 
 /// [结束白闪] ADOFAI 风格通关大字：白芯 + 深色描边（8 方向偏移 + 4x 超采样平滑）。
 /// 居中显示在屏幕中央（y 为世界坐标，0 = 正中心）。
-fn draw_finish_text(ui: &mut Ui, s: &str, size: f32, y: f32, color: Color, edge: Color) {
+fn draw_finish_text(ui: &mut Ui, s: &str, pop: f32, y: f32, color: Color, edge: Color) {
     let vp = get_viewport();
     let px_per_unit = vp.2 as f32 * 0.5;
     const SS: f32 = 4.0; // 超采样倍数
     const DIAG: f32 = 0.7071067811865476;
-    let d = 4.0 / px_per_unit; // 约 4px 描边
+    /// 固定排放字号：弹出动画只走矩阵缩放。
+    /// 以前把 pop 乘进字号，每帧都是一个新字号 → 每帧往字形图集里塞一整套新字形，
+    /// 手机上图集小，结束瞬间直接撑爆（glyph_brush DrawCache index out of bounds）。
+    const BASE_SIZE: f32 = 2.1;
+    let d = 4.0 / px_per_unit * pop; // 约 4px 描边（跟着缩放走）
     let dc = d * DIAG;
-    let ss = Matrix::new_scaling(1.0 / SS);
-    let sz = size * SS;
+    let ss = Matrix::new_scaling(pop / SS);
+    let sz = BASE_SIZE * SS;
     let m = ui.text(s).size(sz).anchor(0.0, 0.0).measure_using(&PGR_FONT);
+    let w = m.w / SS * pop;
+    let h = m.h / SS * pop;
     // draw 的 rect.y 是屏幕式坐标（向下为正），所以世界坐标的 y 要取反；y 为文字中心的纵向位置
-    let (bx, by) = (-m.w / SS * 0.5, -y - m.h / SS * 0.5);
+    let (bx, by) = (-w * 0.5, -y - h * 0.5);
     for (ox, oy) in [(d, 0.), (-d, 0.), (0., d), (0., -d), (dc, dc), (-dc, dc), (dc, -dc), (-dc, -dc)] {
         ui.text(s)
             .pos(bx + ox, by + oy)
@@ -1975,7 +1981,7 @@ impl GameScene {
                             draw_finish_text(
                                 ui,
                                 text,
-                                2.1 * pop,
+                                pop,
                                 0.19,
                                 Color::new(1., 1., 1., a),
                                 Color::new(0.03, 0.04, 0.08, a * 0.85),

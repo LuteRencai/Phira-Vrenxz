@@ -1464,7 +1464,7 @@ impl SongScene {
         // 也不能当磁盘目录压缩上传，因此不参与成绩上传（:` 前缀是旧的包里谱面写法，保持原样）。
         let is_bundled = local_path.starts_with("builtin:");
         let can_rated = id.is_some() || (local_path.starts_with(':') && !is_bundled);
-        #[cfg(feature = "video")]
+        // `local_path` 会被后面的 async task 捕获，必须自持所有权（Android 构建同样走这里）。
         let local_path = local_path.to_owned();
 
         let cfg = &get_data().config;
