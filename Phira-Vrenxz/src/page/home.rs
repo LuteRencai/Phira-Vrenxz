@@ -217,7 +217,11 @@ impl HomePage {
             char_tex: None,
             char_task: None,
             char_fail: None,
-            char_screen_p: Anim::new(0.),
+            char_screen_p: if std::env::var_os("PHIRA_HOME_CARD").is_some() {
+                Anim::new(1.)
+            } else {
+                Anim::new(0.)
+            },
             char_btn: DRectButton::new().with_delta(-0.004).with_elevation(0.).no_sound(),
             char_edit_btn: DRectButton::new().with_delta(-0.004).with_elevation(0.).no_sound(),
             char_scroll: Scroll::new().use_clip(prpr::ui::ClipType::Clip),

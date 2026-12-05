@@ -339,6 +339,10 @@ impl MainScene {
         // 主页 BGM 不在这里加载：正常启动时由开屏场景把正在播放的 Music 交过来；
         // 只有从 Setup / StartupLoading 直接进主界面时才在 enter() 里兜底创建。
         let mut sf = Self::new_inner(fallback).await?;
+        // 调试：主页直接展开角色详情卡（配合 PHIRA_SHOT 看版式）
+        if std::env::var_os("PHIRA_HOME_CARD").is_some() {
+            crate::get_data_mut().character = crate::character::Character::from_builtin("shee");
+        }
         sf.pages.push(Box::new(HomePage::new().await?));
         if std::env::var("PHIRA_PAGE").ok().as_deref() == Some("phigros") {
             sf.pages.push(Box::new(PhigrosLibraryPage::new()));
@@ -352,6 +356,22 @@ impl MainScene {
             let icons = std::sync::Arc::new(crate::icons::Icons::new().await?);
             sf.pages
                 .push(Box::new(crate::page::MinigamePage::new(icons)));
+        }
+        // 调试：直接开角色页看版式（=pick 选择态 / 其它值 = 编辑态，角色用夕）
+        if let Ok(mode) = std::env::var("PHIRA_CHAR_EDIT") {
+            let ch = if mode == "pick" {
+                None
+            } else if mode == "bad" {
+                // 模拟老存档：id 认不出来、名字是空的
+                Some(crate::character::Character {
+                    id: "legacy-unknown".to_owned(),
+                    ..Default::default()
+                })
+            } else {
+                crate::character::Character::from_builtin("shee")
+            };
+            crate::get_data_mut().character = ch;
+            sf.pages.push(Box::new(crate::page::CharacterPage::new()));
         }
         // 调试：直接弹一个多行输入框，检查折行 / 光标位置
         if let Ok(v) = std::env::var("PHIRA_INPUT_TEST") {

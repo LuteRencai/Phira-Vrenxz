@@ -6,8 +6,10 @@
 
 use super::{Page, SharedState};
 use crate::{
+    anim::Anim,
     character::{self, Character, BUILTINS},
     get_data_mut, save_data,
+    threed::ThreeD,
 };
 use anyhow::Result;
 use image::DynamicImage;
@@ -32,11 +34,14 @@ enum Mode {
     Pick,
 }
 
-/// 原版信息卡的视觉（半透明黑卡 + 左白条 + 细分隔线），编辑时用更高一点的卡装下 5 行
-fn card_rect(ui: &Ui) -> Rect {
+/// 原版信息卡的视觉（半透明黑卡 + 左白条 + 细分隔线），编辑时用更高一点的卡装下 5 行。
+/// `p` 是从 0 到 1 的入场进度：卡从下方滑上来，跟主页那张详情卡一样。
+fn card_rect(ui: &Ui, p: f32) -> Rect {
     let sh = ui.top * 2.;
-    let h = (sh - 0.16).min(1.0);
-    Rect::new(0.16, -h * 0.5, 0.6, h)
+    // 底下要给「完成」那一行留位置，所以别把卡撑满屏
+    let h = (sh - 0.30).min(0.9);
+    let y = -h * 0.5 + (1. - p) * 0.16;
+    Rect::new(0.16, y, 0.6, h)
 }
 
 /// 卡片里的一行：左标签、右值，底部一条细分隔线
@@ -62,14 +67,27 @@ fn row(ui: &mut Ui, btn: &mut DRectButton, t: f32, r: Rect, label: &str, value: 
     });
 }
 
-/// 原版 change-char 那种「一行文字 + 半透明底」的按钮，返回渲染出来的宽度
-fn label_btn(ui: &mut Ui, btn: &mut DRectButton, x: f32, y_bottom: f32, label: &str, color: Color) -> f32 {
-    let mut t = ui.text(label).pos(x, y_bottom).size(0.3).color(color);
-    let ir = t.measure().feather(0.007);
-    t.ui.fill_rect(ir, semi_black(0.2));
-    btn.inner.set(t.ui, ir);
-    t.draw();
-    ir.w
+/// 标签按钮的尺寸（文字 + 内边距，带一个能点住的最小值）
+fn label_size(ui: &mut Ui, label: &str) -> (f32, f32) {
+    let m = ui.text(label).pos(0., 0.).size(0.34).measure();
+    ((m.w + 0.032).max(0.06), (m.h + 0.022).max(0.056))
+}
+
+/// 原版 change-char 那种「一行文字 + 半透明底」的按钮。返回渲染出来的宽度。
+/// `y` 是按钮的**上边**，命中区就是整条半透明底，点文字边上也算。
+fn label_btn(ui: &mut Ui, btn: &mut DRectButton, x: f32, y: f32, label: &str, color: Color) -> f32 {
+    let (w, h) = label_size(ui, label);
+    let r = Rect::new(x, y, w, h);
+    ui.fill_rect(r, semi_black(0.2));
+    btn.inner.set(ui, r);
+    ui.text(label)
+        .pos(r.center().x, r.center().y)
+        .anchor(0.5, 0.5)
+        .no_baseline()
+        .size(0.34)
+        .color(color)
+        .draw();
+    w
 }
 
 pub struct CharacterPage {
@@ -85,6 +103,13 @@ pub struct CharacterPage {
     adjust: bool,
     drag: Option<(Vec2, [f32; 3])>,
     last_art: Rect,
+
+    /// 卡片入场进度（0 → 1）
+    card_p: Anim<f32>,
+    /// 入场动画只在第一次 update 启动一次
+    entered: bool,
+    /// 原版那种跟着指针走的 3D 倾斜
+    tilt: ThreeD,
 
     btn_role: DRectButton,
     btn_name: DRectButton,
@@ -106,6 +131,8 @@ pub struct CharacterPage {
 impl CharacterPage {
     pub fn new() -> Self {
         let ch = character::current();
+        let mut tilt = ThreeD::new();
+        tilt.angle = 0.12;
         Self {
             mode: if ch.is_some() { Mode::Edit } else { Mode::Pick },
             ch,
@@ -117,6 +144,9 @@ impl CharacterPage {
             adjust: false,
             drag: None,
             last_art: Rect::new(-1., 1., 0., 0.),
+            card_p: Anim::new(1.),
+            entered: false,
+            tilt,
             btn_role: DRectButton::new(),
             btn_name: DRectButton::new(),
             btn_artist: DRectButton::new(),
@@ -182,6 +212,12 @@ impl Page for CharacterPage {
     }
 
     fn update(&mut self, s: &mut SharedState) -> Result<()> {
+        // 入场：卡片从下方滑上来（只在第一次进来时跑一次）
+        if !self.entered {
+            self.entered = true;
+            self.card_p.start(0., 1., s.t, 0.45);
+        }
+
         // 立绘贴图
         let want = self.ch.as_ref().map(|it| it.key());
         match (&want, &self.tex) {
@@ -291,6 +327,9 @@ impl Page for CharacterPage {
     fn touch(&mut self, touch: &Touch, s: &mut SharedState) -> Result<bool> {
         let t = s.t;
 
+        // 3D 倾斜跟着指针走（不吃触摸）
+        self.tilt.touch(touch, t);
+
         // 位置调整态：直接在背景上拖立绘
         if self.mode == Mode::Edit && self.adjust {
             match touch.phase {
@@ -323,7 +362,9 @@ impl Page for CharacterPage {
         match self.mode {
             Mode::Edit => {
                 if self.btn_done.touch(touch, t) {
+                    // 「完成」= 存盘并回到主页（改动本来就是实时存的）
                     self.commit();
+                    self.pop = true;
                     return Ok(true);
                 }
                 if self.btn_role.touch(touch, t) {
@@ -441,19 +482,28 @@ impl Page for CharacterPage {
             ui.stroke_path(&art.rounded(0.01), 0.0016, semi_white(0.4));
         }
 
-        // ==== 原版那张卡 ====
-        let card = card_rect(ui);
-        ui.fill_rect(card, semi_black(0.3));
-        ui.fill_rect(Rect::new(card.x, card.y, 0.01, card.h), WHITE);
+        // ==== 原版那张 3D 卡 ====
+        let cp = self.card_p.now(t);
+        let card = card_rect(ui, cp);
+        let mat = self.tilt.now(ui, card, t);
+        let gl = unsafe { get_internal_gl() }.quad_gl;
+        gl.push_model_matrix(mat);
 
-        let mut inner = card.feather(-0.03);
-        inner.x += 0.012;
-        inner.w -= 0.012;
+        ui.alpha(cp.clamp(0., 1.), |ui| {
+            ui.fill_rect(card, semi_black(0.3));
+            ui.fill_rect(Rect::new(card.x, card.y, 0.01, card.h), WHITE);
 
-        match self.mode {
-            Mode::Edit => self.render_edit(ui, t, card, inner),
-            Mode::Pick => self.render_pick(ui, t, card, inner),
-        }
+            let mut inner = card.feather(-0.03);
+            inner.x += 0.012;
+            inner.w -= 0.012;
+
+            match self.mode {
+                Mode::Edit => self.render_edit(ui, t, card, inner),
+                Mode::Pick => self.render_pick(ui, t, card, inner),
+            }
+        });
+
+        gl.pop_model_matrix();
 
         Ok(())
     }
@@ -524,6 +574,18 @@ impl CharacterPage {
                     .draw();
             }
         });
+        // 长简介放不下时靠底部渐变收边，不然会被硬切一行
+        let fade_h = 0.05;
+        let fade = Rect::new(pr.x, pr.bottom() - fade_h, pr.w, fade_h);
+        ui.fill_rect(
+            fade,
+            (
+                semi_black(0.),
+                (fade.x, fade.y),
+                semi_black(0.55),
+                (fade.x, fade.bottom()),
+            ),
+        );
         self.btn_intro.build(ui, t, pr, |ui, _| {
             ui.fill_rect(pr, semi_white(0.02));
         });
@@ -540,16 +602,16 @@ impl CharacterPage {
         row(ui, &mut self.btn_pos, t, Rect::new(inner.x, y, inner.w, row_h), crate::tr!("位置"), pos_val, self.adjust);
 
         // 卡下面那行标签：平时只有「完成」，调位置时把 重置/－/＋ 排在左边
-        let by = card.bottom() + 0.014;
-        let mut x = card.x + 0.01;
+        let by = card.bottom() + 0.022;
+        let done = crate::tr!("完成");
+        let (done_w, _) = label_size(ui, &done);
         if self.adjust {
+            let mut x = card.x + 0.01;
             x += label_btn(ui, &mut self.btn_reset, x, by, crate::tr!("重置位置"), WHITE) + 0.03;
             x += label_btn(ui, &mut self.btn_zoom_out, x, by, "－", WHITE) + 0.02;
-            let _ = label_btn(ui, &mut self.btn_zoom_in, x, by, "＋", WHITE);
-            let _ = label_btn(ui, &mut self.btn_done, card.right() - 0.13, by, crate::tr!("完成"), WHITE);
-        } else {
-            let _ = label_btn(ui, &mut self.btn_done, x, by, crate::tr!("完成"), WHITE);
+            label_btn(ui, &mut self.btn_zoom_in, x, by, "＋", WHITE);
         }
+        label_btn(ui, &mut self.btn_done, card.right() - 0.02 - done_w, by, &done, WHITE);
     }
 
     fn render_pick(&mut self, ui: &mut Ui, t: f32, card: Rect, inner: Rect) {
@@ -613,6 +675,6 @@ impl CharacterPage {
             });
         }
 
-        let _ = label_btn(ui, &mut self.btn_back, card.x + 0.01, card.bottom() + 0.015, crate::tr!("返回"), WHITE);
+        let _ = label_btn(ui, &mut self.btn_back, card.x + 0.01, card.bottom() + 0.022, crate::tr!("返回"), WHITE);
     }
 }

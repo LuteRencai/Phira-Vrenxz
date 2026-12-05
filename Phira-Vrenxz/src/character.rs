@@ -121,6 +121,15 @@ impl Character {
         builtin(&self.id)
     }
 
+    /// 老存档里可能出现认不出来的 id：那样名字 / 简介 / 内置立绘全部取不到，
+    /// 界面上就是空着一行（要重新选一次角色才有名字）。这里统一纠正回第一个内置角色。
+    pub fn normalized(mut self) -> Self {
+        if self.builtin_def().is_none() {
+            self.id = BUILTINS[0].id.to_owned();
+        }
+        self
+    }
+
     /// 名字：自定义优先，其次是内置名
     pub fn display_name(&self) -> &str {
         if !self.name.trim().is_empty() {
@@ -210,7 +219,7 @@ pub fn import_illust(src: &str) -> Result<String> {
 
 /// 当前选中的角色（没有就是 None）
 pub fn current() -> Option<Character> {
-    crate::get_data().character.clone()
+    crate::get_data().character.clone().map(Character::normalized)
 }
 
 /// 立绘基准框，与 Phira 原版 home 完全一致：`Rect::new(-1. + 0.14 * cp, -ui.top + 0.12, 1., 1.7)`
