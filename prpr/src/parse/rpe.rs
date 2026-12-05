@@ -169,7 +169,7 @@ struct RPENote {
 #[serde(rename_all = "camelCase")]
 struct RPEJudgeLine {
 
-    #[serde(rename = "Name")]
+    #[serde(rename = "Name", default)]
     name: String,
     #[serde(rename = "Texture")]
     texture: String,
