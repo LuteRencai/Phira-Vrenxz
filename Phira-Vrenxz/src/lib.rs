@@ -180,7 +180,9 @@ pub(crate) fn writable_data_dir() -> Option<String> {
 
 pub fn save_data() -> Result<()> {
 
-    if migrate::migrated() {
+    // 只有「正在复制旧数据」时才跳过存盘，避免迁移过程中覆盖半成品；
+    // 迁移完成后必须正常保存，否则导入的谱面/成绩/设置在重启后会全部消失。
+    if migrate::copying() {
         return Ok(());
     }
     let root = match dir::root().with_context(|| "save_data: resolve root dir") {

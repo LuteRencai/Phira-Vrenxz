@@ -901,6 +901,11 @@ impl GameScene {
         let challenge_limits = challenge.as_ref().and_then(|c| c.custom_limits);
         let limits = if mp_mode {
             Some((80. / 1000., 160. / 1000., 220. / 1000.))
+        } else if challenge.is_some() {
+            // [课题] 课题模式本身就是严判：没有 Re:课题 的自定义毫秒时，必须用课题默认窗口
+            // （Perfect 40ms / Good 75ms / Bad 140ms），以前这里会错误地回落到玩家普通预设，
+            // 于是手机上打课题完全没有「严判」的感觉。
+            Some(challenge_limits.unwrap_or_else(ChallengeConfig::default_limits))
         } else {
             challenge_limits.or_else(|| {
                 if res.config.arcaea_judgement || res.config.fnf_judgement {
@@ -2681,6 +2686,30 @@ impl GameScene {
                 )?)))
             }
             GameMode::Challenge | GameMode::ReChallenge => {
+                // 课题局自然完成：先把本局成绩写进本地记录，再推进课题会话。
+                // 以前这里完全跳过了 save_fn，导致课题打完谱面列表里的最好成绩不更新
+                // （要手动刷新甚至刷新也不显示）。
+                if !self.challenge_finished {
+                    if let Some(new_rec) = &record {
+                        if let Some(f) = &self.save_fn {
+                            f(FinishedStats {
+                                score: result.score,
+                                accuracy: result.accuracy as f32,
+                                full_combo: new_rec.full_combo,
+                                max_combo: result.max_combo,
+                                perfect: result.counts[0],
+                                good: result.counts[1],
+                                bad: result.counts[2],
+                                miss: result.counts[3],
+                            })?;
+                        }
+                        if let Some(best) = &mut self.best_record {
+                            best.update(new_rec);
+                        } else {
+                            self.best_record = record.clone();
+                        }
+                    }
+                }
                 // 课题局自然完成：写入成绩推进会话。
                 // 还有下一局 → 直接启动下一局加载页（不进课题页，HP 继承上一局剩余值）；
                 // 全部完成 → 进课题结算（原结算界面 + 所选谱面记录 + 总分色档评分）。
@@ -2702,7 +2731,9 @@ impl GameScene {
                                 }
                                 Err(err) => {
                                     eprintln!("[challenge] 课题下一局启动失败: {err:?}");
-                                    self.should_exit = true;
+                                    // 续局加载失败时以前会直接 should_exit 把整个游戏关掉，
+                                    // 手机上看起来就是「打完这首直接闪退」。现在只退回上一页（课题页），
+                                    // 已经打完的几局成绩仍然保留。
                                     Some(NextScene::Pop)
                                 }
                             }

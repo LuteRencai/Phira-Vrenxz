@@ -46,6 +46,15 @@ pub fn migrated() -> bool {
     MIGRATED.load(Ordering::Relaxed)
 }
 
+/// 是否正在把旧安装的数据复制过来。
+///
+/// 注意别用 [`migrated`]（"曾经迁移完成"）来判断要不要跳过存盘：
+/// 那样一旦迁移成功过，之后所有 `save_data` 都被跳过，导入的谱面/成绩/设置
+/// 全只留在内存里，重启就回到迁移前 —— 表现就是「像恢复出厂一样」。
+pub fn copying() -> bool {
+    STATE.with(|it| matches!(*it.borrow(), State::Copying { .. }))
+}
+
 #[derive(Debug, Clone)]
 struct Legacy {
 
