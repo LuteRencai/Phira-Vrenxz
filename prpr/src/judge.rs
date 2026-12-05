@@ -442,6 +442,21 @@ static SUBSCRIBER_ID: Lazy<usize> = Lazy::new(register_input_subscriber);
 thread_local! {
     static TOUCHES: RefCell<TouchStatus> = RefCell::default();
     static WHEEL: RefCell<(f32, f32)> = RefCell::default();
+    /// 已经投递过的触摸事件指纹（指针 id / 相位 / 原始时间戳），用于去重。
+    /// Windows 后端一次取整帧指针信息，同一帧里每根手指各触发一条 WM_POINTER，
+    /// 于是同一次按下会被投递多次。
+    static SEEN_TOUCH_EVENTS: RefCell<std::collections::VecDeque<(u64, u8, u64)>> =
+        RefCell::new(std::collections::VecDeque::with_capacity(128));
+}
+
+fn touch_phase_code(phase: TouchPhase) -> u8 {
+    match phase {
+        TouchPhase::Started => 1,
+        TouchPhase::Stationary => 2,
+        TouchPhase::Moved => 3,
+        TouchPhase::Ended => 4,
+        TouchPhase::Cancelled => 5,
+    }
 }
 
 pub fn take_wheel() -> (f32, f32) {
@@ -574,6 +589,30 @@ impl Judge {
         handler.status.key_delta += pending.key_delta;
         handler.status.keys_down += pending.keys_down;
         handler.status.touches.append(&mut pending.touches);
+        // 去掉重复投递的触摸事件。Windows 上一次取整帧指针信息，同一帧里每根
+        // 手指各触发一条 WM_POINTER 消息，同一次按下/抬起因此会被投递多次；多指
+        // 同时落下时，一次多指操作就变成多个重复的 Started。重复的 Started 会重置
+        // FlickTracker、把同一根手指当成新的一次点击，表现为「多指容易断触、combo
+        // 莫名断」。真实事件的 QPC 时间戳互不相同，所以 (id, 相位, 时间戳) 相同
+        // 就是同一条事件；鼠标/手柄合成的触摸没有时间戳，直接放行。
+        SEEN_TOUCH_EVENTS.with(|seen| {
+            let mut seen = seen.borrow_mut();
+            let mut deduped = Vec::with_capacity(handler.status.touches.len());
+            for touch in handler.status.touches.drain(..) {
+                if touch.time.is_finite() {
+                    let key = (touch.id, touch_phase_code(touch.phase), touch.time.to_bits());
+                    if seen.contains(&key) {
+                        continue;
+                    }
+                    if seen.len() >= 128 {
+                        seen.pop_front();
+                    }
+                    seen.push_back(key);
+                }
+                deduped.push(touch);
+            }
+            handler.status.touches = deduped;
+        });
         TOUCHES.with(|it| {
             *it.borrow_mut() = handler.status;
         });

@@ -73,6 +73,11 @@ pub async fn recv_raw(request: RequestBuilder) -> Result<Response> {
                 bail!("request failed ({status}): {detail}");
             }
         }
+        // 返回 HTML 说明请求根本没打到 API（典型是 frp 隧道的「自动 HTTPS」把
+        // http 访问拦成重定向网页）。整段标记塞进弹窗没意义，给一句能看懂的。
+        if text.trim_start().starts_with('<') {
+            bail!("request failed ({status}): 服务器返回的是网页而不是 JSON，检查隧道地址是不是应该用 https");
+        }
         bail!("request failed ({status}): {text}");
     }
     Ok(response)

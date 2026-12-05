@@ -657,8 +657,89 @@ async fn the_main() -> Result<()> {
         crate::set_console_enabled(true);
     }
 
+    // Windows 默认定时器精度是 15.6ms：thread::sleep 请求任何小于一拍的时长都会被
+    // 凑成一整拍（本机实测请求 8ms → 实际 15.5ms、请求 4ms → 也是 15.5ms），锁帧时
+    // 帧间隔就在 15.6 / 31.2ms 之间跳，看上去就是「时不时卡一下、掉帧」。
+    // 把精度提到 1ms，再配合下面按剩余时间分片补足，帧间隔才稳定。
+    #[cfg(target_os = "windows")]
+    {
+        #[link(name = "winmm")]
+        unsafe extern "system" {
+            fn timeBeginPeriod(period: u32) -> u32;
+            fn timeEndPeriod(period: u32) -> u32;
+        }
+        unsafe {
+            timeBeginPeriod(1);
+        }
+    }
+
+    // 帧间隔剖析（PVR_PERF_LOG=1）：把每帧拆成 update / render / 锁帧等待 / 等帧
+    // 四段，1 秒打一次汇总，超过 33ms 的单帧立刻打出来。用来定位「大厅也卡」到底
+    // 卡在算力还是卡在等待。
+    let pf_on = std::env::var_os("PVR_PERF_LOG").is_some_and(|v| v != "0");
+    let pf_upd = std::cell::Cell::new(0f64);
+    let pf_rnd = std::cell::Cell::new(0f64);
+    let mut pf_prev: Option<(f64, f64, f64, f64, f64)> = None;
+    let mut pf_buf: VecDeque<f32> = VecDeque::with_capacity(512);
+    let mut pf_sum = (0f32, 0f32, 0f32, 0f32); // total, update, render, wait
+    let mut pf_count = 0u32;
+    let mut pf_last = tm.real_time();
+    // 诊断用：PVR_FPS_LIMIT=60 临时改写帧率上限（不改配置、不进存档）
+    let pf_fps_override = std::env::var_os("PVR_FPS_LIMIT")
+        .and_then(|v| v.to_str().and_then(|s| s.trim().parse::<f32>().ok()))
+        .filter(|v| *v >= 0.);
+
     'app: loop {
         let frame_start = tm.real_time();
+
+        // 上一帧的收尾统计（要等这一帧开始才能算出「等帧」耗时）
+        if pf_on {
+            if let Some((f0, t_upd, t_rnd, t_slp, t_sleep_end)) = pf_prev.take() {
+                let total = ((frame_start - f0) * 1000.) as f32;
+                let upd = ((t_upd - f0) * 1000.) as f32;
+                let rnd = ((t_rnd - t_upd) * 1000.) as f32;
+                let slp = ((t_sleep_end - t_slp) * 1000.) as f32;
+                let wait = ((frame_start - t_sleep_end) * 1000.) as f32;
+                if pf_buf.len() == 512 {
+                    pf_buf.pop_front();
+                }
+                pf_buf.push_back(total);
+                pf_sum.0 += total;
+                pf_sum.1 += upd;
+                pf_sum.2 += rnd;
+                pf_sum.3 += wait;
+                pf_count += 1;
+                if total > 33. {
+                    eprintln!(
+                        "[PVR_STALL] frame={total:.1}ms upd={upd:.1} rnd={rnd:.1} sleep={slp:.1} wait={wait:.1}"
+                    );
+                }
+                if frame_start - pf_last >= 1.0 {
+                    let mut sorted: Vec<f32> = pf_buf.iter().copied().collect();
+                    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                    let n = pf_count.max(1) as f32;
+                    let pct = |q: f32| -> f32 {
+                        if sorted.is_empty() {
+                            0.
+                        } else {
+                            sorted[((sorted.len() - 1) as f32 * q) as usize]
+                        }
+                    };
+                    eprintln!(
+                        "[PVR_FRAME] n={pf_count} p50={:.1} p95={:.1} max={:.1} | upd={:.1} rnd={:.1} wait={:.1} ms",
+                        pct(0.5),
+                        pct(0.95),
+                        pct(1.0),
+                        pf_sum.1 / n,
+                        pf_sum.2 / n,
+                        pf_sum.3 / n,
+                    );
+                    pf_last = frame_start;
+                    pf_sum = (0., 0., 0., 0.);
+                    pf_count = 0;
+                }
+            }
+        }
         if !last_frame_start.is_nan() {
             if fps_times.len() == FPS_BUF_SIZE {
                 fps_time_sum -= fps_times.pop_front().unwrap();
@@ -721,6 +802,9 @@ async fn the_main() -> Result<()> {
                         avg,
                     );
                 }
+                if pf_on {
+                    pf_upd.set(tm.real_time());
+                }
                 let render_res = MAIN_FONT.with(|it| {
                     let mut guard = it.borrow_mut();
                     match guard.as_mut() {
@@ -729,6 +813,9 @@ async fn the_main() -> Result<()> {
                     }
                 });
                 render_res?;
+                if pf_on {
+                    pf_rnd.set(tm.real_time());
+                }
                 recorder::recorder().lock().unwrap().capture_frame();
             }
             prpr::ext::flush_pending_texture_deletions();
@@ -777,7 +864,9 @@ async fn the_main() -> Result<()> {
         // While the offline renderer runs in a child process it competes for
         // GPU/CPU; cap the UI to 30 fps so the window stays responsive instead
         // of fighting the renderer for every frame.
-        let limit = if crate::render::is_rendering() {
+        let limit = if let Some(v) = pf_fps_override {
+            v
+        } else if crate::render::is_rendering() {
             30.0
         } else if crate::webview::is_open() {
             // 网页开着时游戏画面被完全盖住，没必要还满速刷帧抢 GPU
@@ -785,12 +874,30 @@ async fn the_main() -> Result<()> {
         } else {
             get_data().config.fps_limit as f32
         };
+        let t_sleep_start = tm.real_time();
         if limit > 0.0 {
             let target = 1. / limit as f64;
-            let elapsed = tm.real_time() - frame_start as f64;
-            if elapsed < target {
-                std::thread::sleep(std::time::Duration::from_secs_f64(target - elapsed));
+            // 分片补足：先按「剩余时间 - 余量」睡，最后一小段自旋。系统定时器精度
+            // 是 1ms（Windows 上已由 timeBeginPeriod 提到 1ms），留 1.2ms 余量就
+            // 不会睡过头，帧间隔也就不会在整拍上跳。
+            #[cfg(target_os = "windows")]
+            const MARGIN: f64 = 0.0012;
+            #[cfg(not(target_os = "windows"))]
+            const MARGIN: f64 = 0.0004;
+            loop {
+                let remain = target - (tm.real_time() - frame_start);
+                if remain <= 0.0 {
+                    break;
+                }
+                if remain > MARGIN {
+                    std::thread::sleep(std::time::Duration::from_secs_f64(remain - MARGIN));
+                } else {
+                    std::hint::spin_loop();
+                }
             }
+        }
+        if pf_on {
+            pf_prev = Some((frame_start, pf_upd.get(), pf_rnd.get(), t_sleep_start, tm.real_time()));
         }
         // 本帧没有任何输入字段时，收起隐形输入点并把焦点还给游戏窗口，
         // 保证游玩按键不会被残留的系统输入框吃掉

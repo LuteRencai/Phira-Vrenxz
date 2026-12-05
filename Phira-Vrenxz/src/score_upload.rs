@@ -137,7 +137,12 @@ struct UploadResp {
 
 /// 按配置返回成绩上传服务器 base URL。
 /// 成绩上传固定目标：本地穿透服务器（官方服务器已移除）。
-pub const UPLOAD_BASE: &str = "http://frp-web.com:54768";
+///
+/// [2026-12-05] 隧道开了「自动 HTTPS」：用 http 访问会被 frp 拦成
+/// 501 + 一段"您正试图使用 HTTP 协议访问此隧道"的网页，客户端把这段 HTML
+/// 当错误信息弹到结算页（成绩上传失败）。同一端口 54768 的 TLS 是通的
+/// （`https://frp-web.com:54768/me` → 401 JSON），所以直连 https 即可。
+pub const UPLOAD_BASE: &str = "https://frp-web.com:54768";
 
 fn upload_server_base() -> String {
     UPLOAD_BASE.to_string()

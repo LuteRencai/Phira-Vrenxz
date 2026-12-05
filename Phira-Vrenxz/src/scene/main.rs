@@ -769,6 +769,19 @@ impl Scene for MainScene {
     }
 
     fn update(&mut self, tm: &mut TimeManager) -> Result<()> {
+        // 诊断用：主界面里哪一段把帧卡住了（PVR_PERF_LOG=1 才打）
+        fn slow(tag: &str, t0: std::time::Instant) {
+            static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            let on = *ON.get_or_init(|| {
+                std::env::var_os("PVR_PERF_LOG").is_some_and(|v| v != "0")
+            });
+            if on {
+                let ms = t0.elapsed().as_secs_f64() * 1000.;
+                if ms > 20. {
+                    eprintln!("[PVR_SLOW] {tag} {ms:.1}ms");
+                }
+            }
+        }
         /// HUD 编辑器请求切页：重建页面栈（根页面保留、不重建，因此不需要异步）。
         /// Vrenxz 的 icons 是 Option<Arc<Icons>>（加载失败时可能为 None），无独立
         /// TabsPage，PageId::Tabs 跳转时用谱面库页面代替。
@@ -999,7 +1012,9 @@ impl Scene for MainScene {
             }
         });
 
+        let t_aud = std::time::Instant::now();
         UI_AUDIO.with(|it| it.borrow_mut().recover_if_needed())?;
+        slow("audio.recover", t_aud);
         if let Some(p) = prpr::hud::take_goto() {
             use prpr::hud::PageId;
             if matches!(p, PageId::Game | PageId::Loading | PageId::Ending) {
@@ -1061,7 +1076,9 @@ impl Scene for MainScene {
             }
         }
         // 旧版本（PhirLie / 旧版 Phira-Vrenxz）数据检测与同步：只在主菜单里跑一次，与多人模式无关
+        let t_mig = std::time::Instant::now();
         crate::migrate::tick(tm);
+        slow("migrate::tick", t_mig);
         // Android 深链接（phira://）：把待处理的房间动作交给多人会话并进入多人场景
         if let Some(link) = crate::mp::take_pending_room_link() {
             // TEMP DEBUG (to be removed)
@@ -1077,12 +1094,16 @@ impl Scene for MainScene {
             crate::mp::request_enter();
         }
         let s = &mut self.state;
+        let t_st = std::time::Instant::now();
         s.update(tm);
+        slow("state.update", t_st);
         if s.fader.transiting() {
             let pos = self.pages.len() - 2;
             self.pages[pos].update(s)?;
         }
+        let t_pg = std::time::Instant::now();
         self.pages.last_mut().unwrap().update(s)?;
+        slow("page.update", t_pg);
         if self.pages.last_mut().unwrap().take_pop_request() {
             // 页面已经播完自己的退场动画，直接弹栈；不再等 fader，
             // 避免只滑走返回键但设置面板还留在屏幕上。
