@@ -20,3 +20,6 @@ judge-bad = Bad
 judge-miss = Miss
 pause-early = 早
 pause-late = 晚
+
+finish-all-perfect = 完美无瑕！
+finish-full-combo = 完美

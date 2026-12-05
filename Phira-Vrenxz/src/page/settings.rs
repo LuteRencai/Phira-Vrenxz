@@ -2485,6 +2485,7 @@ impl AudioList {
 struct ChartList {
     show_acc_btn: DRectButton,
     ap_fc_indicator_btn: DRectButton,
+    finish_flash_btn: DRectButton,
     indicator_enabled_btn: DRectButton,
     indicator_delay_mode_btn: ChooseButton,
     indicator_color_mode_btn: ChooseButton,
@@ -2536,6 +2537,7 @@ impl ChartList {
         Self {
             show_acc_btn: DRectButton::new(),
             ap_fc_indicator_btn: DRectButton::new(),
+            finish_flash_btn: DRectButton::new(),
             indicator_enabled_btn: DRectButton::new(),
             indicator_delay_mode_btn: ChooseButton::new()
                 .with_options(vec![
@@ -2695,6 +2697,10 @@ impl ChartList {
         }
         if self.ap_fc_indicator_btn.touch(touch, t) {
             config.ap_fc_indicator ^= true;
+            return Ok(Some(true));
+        }
+        if self.finish_flash_btn.touch(touch, t) {
+            config.finish_flash ^= true;
             return Ok(Some(true));
         }
         if self.indicator_enabled_btn.touch(touch, t) {
@@ -2942,6 +2948,12 @@ impl ChartList {
             &mut self.ap_fc_indicator_btn,
             config.ap_fc_indicator,
         ).with_group(2));
+        v.push(row_switch(
+            tl!("item-finish-flash"),
+            Some(tl!("item-finish-flash-sub")),
+            &mut self.finish_flash_btn,
+            config.finish_flash,
+        ));
         v.push(row_switch(
             tl!("item-indicator-enabled"),
             Some(tl!("item-indicator-enabled-sub")),

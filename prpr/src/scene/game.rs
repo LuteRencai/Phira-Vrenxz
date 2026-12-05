@@ -217,6 +217,12 @@ use inner::*;
 
 const WAIT_TIME: f64 = 0.5;
 const AFTER_TIME: f64 = 0.7;
+/// [结束白闪] 白闪持续时长（秒）
+const FINISH_FLASH_TIME: f64 = 0.32;
+/// [结束白闪] 文字完全显示后的停留时长（秒），加上淡出共 2.6s
+const FINISH_FLASH_HOLD: f64 = 2.0;
+/// [结束白闪] 文字淡出时长（秒）
+const FINISH_FLASH_FADE: f64 = 0.6;
 
 /// 鍐呭祵璺冲叧鎻愮ず闈㈡澘鍥剧墖銆?
 const MESSAGE_PANEL_PNG: &[u8] = include_bytes!("../../../assets/icons/message_panel.png");
@@ -415,6 +421,10 @@ pub struct GameScene {
     life_bar_mat: Option<life_bar::LifeBarMaterial>,
     /// HP 扣血判重：上一帧判定统计
     last_counts: [u32; 4],
+    /// [结束白闪] 最后一个 Note 判完时的谱面时间；None = 未触发/已播完
+    finish_flash_at: Option<f64>,
+    /// [结束白闪] 中央提示文字；None = 只白闪不写字（没全连时）
+    finish_flash_text: Option<String>,
     /// [噪域模式] 开关与本帧噪域快照（噪域 + 线 id + Note id，谱面坐标）
     noise_mod: bool,
     noise_zones: Vec<(Zone, usize, u32)>,
@@ -543,6 +553,8 @@ macro_rules! reset {
         $self.life_flash = 0.0;
         $self.fail_timer = None;
         $self.last_counts = [0; 4];
+        $self.finish_flash_at = None;
+        $self.finish_flash_text = None;
         if let Some(cfg) = &$self.challenge {
             if let Ok(mut session) = cfg.session.lock() {
                 session.hp_left = None;
@@ -907,6 +919,8 @@ impl GameScene {
             life_flash: 0.0,
             life_bar_mat: None,
             last_counts: [0; 4],
+            finish_flash_at: None,
+            finish_flash_text: None,
             noise_mod: res.config.noise_zone(),
             noise_zones: Vec::new(),
             noise_damage: HashMap::new(),
@@ -1897,6 +1911,35 @@ impl GameScene {
                     ui.fill_rect(Rect::new(bar_x, bar_y, fill, bar_slot.h), semi_white(0.6));
                     ui.fill_rect(Rect::new(bar_x + fill - hw, bar_y, hw * 2., bar_slot.h), WHITE);
                 });
+
+            // [结束白闪] 最后一个 Note 判完后：整屏白闪，中央提示 2 秒后淡出。
+            // 画在最外层（仍受 res.alpha 影响），保证压在 HUD 之上。
+            if let Some(at) = self.finish_flash_at.filter(|_| res.config.finish_flash) {
+                let e = res.time - at;
+                if e >= 0. {
+                    if e < FINISH_FLASH_TIME {
+                        let k = (1. - e / FINISH_FLASH_TIME) as f32;
+                        ui.fill_rect(Rect::new(-1., top, 2., -2. * top), Color::new(1., 1., 1., k * k * 0.92));
+                    }
+                    if let Some(text) = &self.finish_flash_text {
+                        let a = if e < 0.2 {
+                            (e / 0.2) as f32
+                        } else if e < FINISH_FLASH_TIME + FINISH_FLASH_HOLD {
+                            1.
+                        } else {
+                            (1. - (e - FINISH_FLASH_TIME - FINISH_FLASH_HOLD) / FINISH_FLASH_FADE).clamp(0., 1.) as f32
+                        };
+                        if a > 0.001 {
+                            ui.text(text)
+                                .pos(0., 0.)
+                                .anchor(0.5, 0.5)
+                                .size(1.1)
+                                .color(Color::new(1., 0.84, 0.25, a))
+                                .draw();
+                        }
+                    }
+                }
+            }
         });
         Ok(())
     }
@@ -3148,6 +3191,12 @@ impl Scene for GameScene {
         };
         let time = (time - offset as f64).max(0.);
         self.res.time = time;
+        // [结束白闪] 文字淡完后释放文案；finish_flash_at 保留（既不再绘制，也不会重复触发）
+        if self.finish_flash_text.is_some()
+            && self.finish_flash_at.is_some_and(|at| self.res.time - at >= FINISH_FLASH_TIME + FINISH_FLASH_HOLD + FINISH_FLASH_FADE)
+        {
+            self.finish_flash_text = None;
+        }
         if crate::replay::is_recording() {
             let frames: Vec<_> = Judge::get_touches()
                 .into_iter()
@@ -3233,6 +3282,28 @@ impl Scene for GameScene {
         } else {
             WHITE
         };
+        // [结束白闪] 最后一个 Note 判完（Miss 补判也算）：白闪 + 中央提示。
+        // 全 Perfect 显示「完美无瑕！」，只是全连显示「完美」，连击断了就只白闪不写字。
+        if self.finish_flash_at.is_none()
+            && self.res.config.finish_flash
+            && matches!(self.state, State::Playing)
+            && self.mode == GameMode::Normal
+            && !self.dead
+            && !self.skip_done
+        {
+            let total = self.judge.num_of_notes();
+            let judged = counts[0] + counts[1] + counts[2] + counts[3];
+            if total > 0 && judged >= total {
+                self.finish_flash_at = Some(self.res.time);
+                self.finish_flash_text = if counts[2] + counts[3] > 0 {
+                    None
+                } else if counts[1] == 0 {
+                    Some(tl!("finish-all-perfect").to_string())
+                } else {
+                    Some(tl!("finish-full-combo").to_string())
+                };
+            }
+        }
         if !self.dead
             && !self.skip_done
             && matches!(self.state, State::Playing)

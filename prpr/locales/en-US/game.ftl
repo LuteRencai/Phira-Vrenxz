@@ -20,3 +20,6 @@ judge-bad = Bad
 judge-miss = Miss
 pause-early = Early
 pause-late = Late
+
+finish-all-perfect = ALL PERFECT!
+finish-full-combo = FULL COMBO

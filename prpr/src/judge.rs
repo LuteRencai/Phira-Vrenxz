@@ -1313,6 +1313,12 @@ impl Judge {
         self.inner.combo()
     }
 
+    /// 全谱 Note 总数（含 Fake 之外的可判定 Note）。
+    #[inline]
+    pub fn num_of_notes(&self) -> u32 {
+        self.inner.num_of_notes
+    }
+
     #[inline]
     pub fn counts(&self) -> [u32; 4] {
         self.inner.counts()

@@ -176,6 +176,9 @@ pub struct Config {
     pub adjust_time: bool,
     pub aggressive: bool,
     pub ap_fc_indicator: bool,
+    /// 最后一个 Note 判完后白闪 + 中央「完美无瑕！」/「完美」提示（2 秒后淡出）
+    #[serde(default = "default_true")]
+    pub finish_flash: bool,
     /// 准度指示器（误差刻度条）显示开关
     #[serde(default = "default_true")]
     pub indicator_enabled: bool,
@@ -472,6 +475,7 @@ impl Default for Config {
             adjust_time: false,
             aggressive: true,
             ap_fc_indicator: true,
+            finish_flash: true,
             indicator_enabled: default_true(),
             indicator_delay_phigros: false,
             indicator_color_phira: false,
