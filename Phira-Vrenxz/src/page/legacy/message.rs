@@ -1,4 +1,4 @@
-﻿prpr_l10n::tl_file!("message");
+prpr_l10n::tl_file!("message");
 
 use std::{borrow::Cow, sync::Arc};
 
@@ -196,15 +196,15 @@ impl Page for MessagePage {
                     }
                     Ok(chart) => {
                         let data = get_data();
-                        let (local_path, mods, hp) = data
+                        let (local_path, mods) = data
                             .charts
                             .iter()
                             .find(|it| it.info.id == Some(chart.id))
-                            .map(|it| (Some(it.local_path.clone()), it.mods, it.hp))
+                            .map(|it| (Some(it.local_path.clone()), it.mods))
                             .unwrap_or_default();
                         self.sf.goto(
                             t,
-                            SongScene::new(ChartItem::from_remote(chart.as_ref()), local_path, self.icons.clone(), self.rank_icons.clone(), mods, hp),
+                            SongScene::new(ChartItem::from_remote(chart.as_ref()), local_path, self.icons.clone(), self.rank_icons.clone(), mods, prpr::config::HpMode::Off),
                         );
                     }
                 }
@@ -220,10 +220,8 @@ impl Page for MessagePage {
         let d = 0.29;
         cr.x += d;
         cr.w -= d;
-        // HUD 自定义：左侧消息列表 + 右侧正文，都可整块移动 / 缩放。
-        let key = prpr::hud::cur_page().key();
-        let r = prpr::hud::slot_or(ui, key, "list", prpr::hud::Cap(true, true, true), Rect::new(-0.92, cr.y, 0.47, cr.h));
-        let cr = prpr::hud::slot_or(ui, key, "content", prpr::hud::Cap(true, true, true), cr);
+
+        let r = Rect::new(-0.92, cr.y, 0.47, cr.h);
         s.render_fader(ui, |ui| {
             ui.fill_path(&r.rounded(0.01), semi_black(0.3));
             let ct = r.center();

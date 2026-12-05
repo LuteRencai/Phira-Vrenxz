@@ -1,6 +1,6 @@
 prpr_l10n::tl_file!("library");
 
-use super::{ChallengePage, FavoritesPage, NextPage, Page, SharedState};
+use super::{CollectionPage, FavoritesPage, NextPage, Page, SharedState};
 use crate::{
     charts_view::{ChartDisplayItem, ChartsView, NEED_UPDATE},
     client::{recv_raw, Chart, ChartRef, ChartRefChartInfo, Client, Collection, CollectionUpdate, LocalCollection},
@@ -23,7 +23,7 @@ use jni::{jni_sig, jni_str, objects::JObject, refs::Global, vm::JavaVM, EnvUnown
 use macroquad::prelude::*;
 use prpr::{
     ext::{poll_future, semi_black, semi_white, JoinToString, LocalTask, RectExt, SafeTexture, ScaleType},
-    scene::{request_file, request_input, return_input, show_error, show_message, take_input, HpLoseCondition, NextScene},
+    scene::{request_file, request_input, return_input, show_error, show_message, take_input, NextScene},
     task::Task,
     ui::{button_hit, DRectButton, Dialog, RectButton, Ui},
 };
@@ -60,20 +60,10 @@ enum ChartListType {
     Local,
     Builtin,
     XCSim,
-    LocalServer,
     Ranked,
     Special,
     Unstable,
     Popular,
-}
-
-/// 本地服务器 GET /chart/list 返回的单条记录。
-#[derive(Deserialize)]
-struct LocSrvChart {
-    id: i32,
-    file: Option<String>,
-    #[serde(rename = "uploaderName")]
-    uploader_name: Option<String>,
 }
 
 struct ChartList {
@@ -119,7 +109,7 @@ pub struct LibraryPage {
     xcsim_login_step: u8,
     xcsim_login_username: String,
     xcsim_login_btn: DRectButton,
-    loc_srv_task: Option<Task<Result<(Vec<ChartDisplayItem>, u64)>>>,
+    xcsim_server_btn: DRectButton,
 
     icons: Arc<Icons>,
     rank_icons: [SafeTexture; 8],
@@ -127,11 +117,8 @@ pub struct LibraryPage {
     import_btn: DRectButton,
 
     search_btn: DRectButton,
-    search_rect: Rect,
     search_str: String,
     search_active: bool,
-    search_selected: bool,
-    search_backspace_hold: f32,
     search_clr_btn: RectButton,
 
     order_btn: DRectButton,
@@ -151,6 +138,7 @@ pub struct LibraryPage {
     rating_last_show: bool,
     filter_show_tag: bool,
 
+    // 内置谱修改弹窗
     modify_btn: DRectButton,
     show_modify_dialog: bool,
     modify_aspect: String,
@@ -198,18 +186,6 @@ pub struct LibraryPage {
     export_progress: Arc<AtomicU32>,
     export_total: usize,
 
-    // 课题选谱：在谱面库里多选 3 首，凑满后进课题页
-    course_btn: DRectButton,
-    course_start: DRectButton,
-    course_hp_btn: DRectButton,
-    course_hp_val_btn: DRectButton,
-    course_hp_cond_btn: DRectButton,
-    course_hp_on: bool,
-    course_hp_idx: usize,
-    course_hp_lose: HpLoseCondition,
-    course_selection: Option<Vec<ChartRef>>,
-    challenge_launcher: Option<ChallengePage>,
-
     batch_download_queue: Option<Vec<(BriefChartInfo, Chart)>>,
     batch_download_current: Option<Downloading>,
     batch_download_progress: Arc<AtomicU32>,
@@ -247,7 +223,7 @@ impl LibraryPage {
         xcsim_login_step: 0,
         xcsim_login_username: String::new(),
         xcsim_login_btn: DRectButton::new(),
-        loc_srv_task: None,
+        xcsim_server_btn: DRectButton::new(),
 
             icons,
             rank_icons,
@@ -255,11 +231,8 @@ impl LibraryPage {
             import_btn: DRectButton::new(),
 
             search_btn: DRectButton::new(),
-            search_rect: Rect::new(0.35, 0.86, 0.53, 0.09),
             search_str: String::new(),
             search_active: false,
-            search_selected: false,
-            search_backspace_hold: 0.,
             search_clr_btn: RectButton::new(),
 
             order_btn: DRectButton::new(),
@@ -329,17 +302,6 @@ impl LibraryPage {
             export_progress: Arc::default(),
             export_total: 0,
 
-            course_btn: DRectButton::new(),
-            course_start: DRectButton::new(),
-            course_hp_btn: DRectButton::new(),
-            course_hp_val_btn: DRectButton::new(),
-            course_hp_cond_btn: DRectButton::new(),
-            course_hp_on: true,
-            course_hp_idx: 3,
-            course_hp_lose: HpLoseCondition::BadOrMiss,
-            course_selection: None,
-            challenge_launcher: None,
-
             batch_download_queue: None,
             batch_download_current: None,
             batch_download_progress: Arc::default(),
@@ -347,113 +309,19 @@ impl LibraryPage {
             batch_download_current_name: Arc::default(),
         })
     }
-
-    /// 以「课题选谱」状态打开谱面库（主页「课题模式」入口用）。
-    ///
-    /// 与 Pro 一致：课题不再有独立选谱页，而是在谱面库里多选 3 首后直接开始。
-    pub fn new_course(icons: Arc<Icons>, rank_icons: [SafeTexture; 8]) -> Result<Self> {
-        let mut page = Self::new(icons, rank_icons)?;
-        page.enter_course_state();
-        Ok(page)
-    }
-
-    /// 进入课题多选态（不做页面跳转动画，构造时也可用）。
-    fn enter_course_state(&mut self) {
-        self.course_selection = Some(Vec::new());
-        for list in self.tabs.iter_mut() {
-            list.view.multi_select = Some(Vec::new());
-            list.view.selection_limit = Some(9);
-        }
-        self.multi_operation_btn.invalidate();
-        self.multi_select_btn.invalidate();
-        self.multi_select_cancel_btn.invalidate();
-    }
-
-    /// 退出课题多选态，恢复普通多选 / 列表行为。
-    fn exit_course(&mut self) {
-        self.course_selection = None;
-        self.course_start.invalidate();
-        for list in self.tabs.iter_mut() {
-            list.view.multi_select = None;
-            list.view.selection_limit = None;
-        }
-    }
-
-    /// 把课题多选结果解析成谱面条目（必须全部已在本地，否则给出提示并放弃）。
-    fn take_course_charts(&mut self, s: &SharedState) -> Option<Vec<ChartItem>> {
-        let selection = self.course_selection.clone()?;
-        let mut charts = Vec::with_capacity(selection.len());
-        for chart_ref in &selection {
-            let Some(path) = chart_ref.find_local_path().ok().flatten() else {
-                show_message("请先下载此谱面，再加入课题").warn();
-                return None;
-            };
-            let mut item = s
-                .charts_local
-                .iter()
-                .find(|it| it.local_path.as_deref() == Some(path.as_ref()))
-                .cloned();
-            if item.is_none() {
-                'search: for list in self.tabs.iter_mut() {
-                    if let Some(items) = &list.view.charts {
-                        for it in items.iter().filter_map(|it| it.chart.as_ref()) {
-                            if it.local_path.as_deref() == Some(path.as_ref()) || &it.to_bare_ref() == chart_ref {
-                                item = Some(it.clone());
-                                break 'search;
-                            }
-                        }
-                    }
-                }
-            }
-            let Some(item) = item.filter(|it| it.local_path.is_some()) else {
-                show_message("缺少课题谱面，请先下载或导入").warn();
-                return None;
-            };
-            charts.push(item);
-        }
-        Some(charts)
-    }
-
-    /// 点「开始游玩」：把已选 3 首谱面按顺序预填进课题页的三个槽位。
-    fn start_course(&mut self, s: &SharedState) -> Result<()> {
-        let len = self.course_selection.as_ref().map(|it| it.len()).unwrap_or(0);
-        if len < 3 {
-            show_message("请选择三首曲目后开始游玩").warn();
-            return Ok(());
-        }
-        let Some(charts) = self.take_course_charts(s) else {
-            return Ok(());
-        };
-        let mut page = ChallengePage::new_with_selection(Arc::clone(&self.icons), s.charts_local.clone(), charts)?;
-        page.set_hp(self.course_hp_on, self.course_hp_idx, self.course_hp_lose);
-        page.start_now();
-        self.exit_course();
-        self.challenge_launcher = Some(page);
-        Ok(())
-    }
 }
 
 impl LibraryPage {
     /// 进入内联搜索（不再弹 request_input 弹窗），弹出软键盘。
     fn begin_search(&mut self) {
         while get_char_pressed().is_some() {}
-        #[cfg(target_os = "ios")]
-        {
-            // iOS 的内联键盘不可用：走系统原生输入框，结果由 take_input("search") 接收。
-            request_input("search", InputBox::new().default_text(&self.search_str));
-            return;
-        }
-        #[cfg(not(target_os = "ios"))]
-        {
-            self.search_active = true;
-            self.show_keyboard(true);
-        }
+        self.search_active = true;
+        self.show_keyboard(true);
     }
 
     fn finish_search(&mut self) {
         if self.search_active {
             self.search_active = false;
-            self.search_selected = false;
             self.show_keyboard(false);
         }
     }
@@ -462,129 +330,22 @@ impl LibraryPage {
         unsafe { get_internal_gl() }.quad_context.show_keyboard(show);
     }
 
-    fn clip_set(&self, text: &str) {
-        if !text.is_empty() {
-            unsafe { get_internal_gl() }.quad_context.clipboard_set(text);
-        }
-    }
-
-    fn clip_get(&self) -> Option<String> {
-        unsafe { get_internal_gl() }.quad_context.clipboard_get()
-    }
-
     /// 内联搜索：整批字符（中文输入法一次上屏多个字）先反转再插入以纠正顺序，
     /// 回车结束并返回 true。
     fn poll_search_inline(&mut self) -> bool {
         if !self.search_active {
             return false;
         }
-        // Windows IME 吞掉 Ctrl 组合键时用物理键状态兜底
-        if let Some(shortcut) = prpr::shortcut::poll() {
-            match shortcut {
-                prpr::shortcut::Shortcut::SelectAll => self.search_selected = true,
-                prpr::shortcut::Shortcut::Copy => self.clip_set(&self.search_str),
-                prpr::shortcut::Shortcut::Cut => {
-                    self.clip_set(&self.search_str);
-                    self.search_str.clear();
-                    self.search_selected = false;
-                }
-                prpr::shortcut::Shortcut::Paste => {
-                    if let Some(clip) = self.clip_get() {
-                        if self.search_selected {
-                            self.search_str.clear();
-                            self.search_selected = false;
-                        }
-                        self.search_str.push_str(&clip);
-                    }
-                }
-            }
-            while get_char_pressed().is_some() {}
-            return false;
-        }
-        let ctrl = is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl);
-        if ctrl {
-            let mut handled = true;
-            if is_key_pressed(KeyCode::A) {
-                self.search_selected = true;
-            } else if is_key_pressed(KeyCode::C) {
-                self.clip_set(&self.search_str);
-            } else if is_key_pressed(KeyCode::X) {
-                self.clip_set(&self.search_str);
-                self.search_str.clear();
-                self.search_selected = false;
-            } else if is_key_pressed(KeyCode::V) {
-                if let Some(clip) = self.clip_get() {
-                    if self.search_selected {
-                        self.search_str.clear();
-                        self.search_selected = false;
-                    }
-                    self.search_str.push_str(&clip);
-                }
-            } else {
-                handled = false;
-            }
-            if handled {
-                while get_char_pressed().is_some() {}
-                return false;
-            }
-        }
         let mut batch = String::new();
-        let mut backspace_char = false;
         loop {
             match get_char_pressed() {
                 None => break,
                 Some(c) => {
-                    match c {
-                        '\u{1}' => {
-                            self.search_selected = true;
-                            continue;
-                        }
-                        '\u{3}' => {
-                            self.clip_set(&self.search_str);
-                            continue;
-                        }
-                        '\u{18}' => {
-                            self.clip_set(&self.search_str);
-                            self.search_str.clear();
-                            self.search_selected = false;
-                            continue;
-                        }
-                        '\u{16}' => {
-                            if let Some(clip) = self.clip_get() {
-                                if self.search_selected {
-                                    self.search_str.clear();
-                                    self.search_selected = false;
-                                }
-                                self.search_str.push_str(&clip);
-                            }
-                            continue;
-                        }
-                        _ => {}
-                    }
                     if c == '\r' || c == '\n' {
                         self.finish_search();
                         return true;
                     }
-                    if c == '\u{8}' {
-                        if !is_key_pressed(KeyCode::Backspace) {
-                            if self.search_selected {
-                                self.search_str.clear();
-                                self.search_selected = false;
-                            } else {
-                                self.search_str.pop();
-                            }
-                            backspace_char = true;
-                        }
-                        continue;
-                    }
-                    if c == '\u{7f}' {
-                        if !is_key_pressed(KeyCode::Delete) {
-                            self.search_str.pop();
-                            backspace_char = true;
-                        }
-                        continue;
-                    }
-                    if c.is_control() {
+                    if c == '\u{8}' || c == '\u{7f}' || c.is_control() {
                         continue;
                     }
                     batch.push(c);
@@ -592,36 +353,13 @@ impl LibraryPage {
             }
         }
         if !batch.is_empty() {
-            if self.search_selected {
-                self.search_str.clear();
-                self.search_selected = false;
-            }
             // 与旧 InputDialog 一致：输入法一次提交的一批字符按反序到达，反转后才是正确顺序
             for c in batch.chars().rev() {
                 self.search_str.push(c);
             }
         }
         if is_key_pressed(KeyCode::Backspace) {
-            if self.search_selected {
-                self.search_str.clear();
-                self.search_selected = false;
-            } else {
-                self.search_str.pop();
-            }
-            self.search_backspace_hold = 0.;
-        } else if !backspace_char && is_key_down(KeyCode::Backspace) {
-            self.search_backspace_hold += get_frame_time().min(0.1);
-            if self.search_backspace_hold >= 0.33 {
-                if self.search_selected {
-                    self.search_str.clear();
-                    self.search_selected = false;
-                } else {
-                    self.search_str.pop();
-                }
-                self.search_backspace_hold = 0.30;
-            }
-        } else {
-            self.search_backspace_hold = 0.;
+            self.search_str.pop();
         }
         false
     }
@@ -787,6 +525,7 @@ impl LibraryPage {
                         let illu_url = crate::xcsim::rehost_url(illu_url);
                         Illustration {
                             texture: (crate::page::BLACK_TEXTURE.clone(), crate::page::BLACK_TEXTURE.clone()),
+                            blurred: Arc::default(),
                             notify: Arc::default(),
                             task: Some(Task::new({
                                 let illu_url = illu_url.clone();
@@ -797,7 +536,6 @@ impl LibraryPage {
                                 }
                             })),
                             loaded: Arc::default(),
-                            blurred: Arc::default(),
                             load_time: f32::NAN,
                         }
                     } else {
@@ -826,77 +564,6 @@ impl LibraryPage {
                             level_author: None,
                             xcsim_preview_url: c.preview.clone(),
                             xcsim_illustration_url: c.illustration.clone(),
-                        }),
-                        None,
-                    )
-                })
-                .collect();
-            Ok((display_items, total_page))
-        }));
-    }
-
-    /// 加载本地服务器谱面列表（公开接口，无需登录）。
-    /// GET UPLOAD_BASE/chart/list 一次返回全部，客户端做关键词过滤并按 id 排序，
-    /// 单页全量展示（列表滚动查看，不做分页）。
-    fn load_loc_srv(&mut self) {
-        self.tabs.selected_mut().view.reset_scroll();
-        self.tabs.selected_mut().view.clear();
-        self.online_total_page = 0;
-        let search = self.search_str.clone();
-        self.loc_srv_task = Some(Task::new(async move {
-            let resp = recv_raw(Client::get_to(crate::score_upload::UPLOAD_BASE, "/chart/list")).await?;
-            let charts: Vec<LocSrvChart> = resp.json().await?;
-            let mut charts: Vec<_> = charts
-                .into_iter()
-                .filter(|c| {
-                    search.is_empty()
-                        || c.file
-                            .as_deref()
-                            .is_some_and(|f| f.to_lowercase().contains(&search.to_lowercase()))
-                        || c.uploader_name
-                            .as_deref()
-                            .is_some_and(|u| u.to_lowercase().contains(&search.to_lowercase()))
-                })
-                .collect();
-            charts.sort_by_key(|c| c.id);
-            let total_page = if charts.is_empty() { 0 } else { 1 };
-            let display_items: Vec<_> = charts
-                .iter()
-                .map(|c| {
-                    let name = c
-                        .file
-                        .as_deref()
-                        .map(|f| {
-                            Path::new(f)
-                                .file_name()
-                                .and_then(|s| s.to_str())
-                                .unwrap_or(f)
-                                .to_string()
-                        })
-                        .unwrap_or_else(|| format!("Chart {}", c.id));
-                    ChartDisplayItem::new(
-                        Some(ChartItem {
-                            info: BriefChartInfo {
-                                id: Some(c.id),
-                                uploader: None,
-                                name,
-                                level: String::new(),
-                                difficulty: 0.,
-                                intro: c.uploader_name.clone().unwrap_or_default(),
-                                charter: String::new(),
-                                composer: String::new(),
-                                illustrator: String::new(),
-                                created: None,
-                                updated: None,
-                                chart_updated: None,
-                                has_unlock: false,
-                            },
-                            local_path: None,
-                            illu: Illustration::from_done(crate::page::BLACK_TEXTURE.clone()),
-                            chart_type: ChartType::LocalServer,
-                            level_author: None,
-                            xcsim_preview_url: None,
-                            xcsim_illustration_url: None,
                         }),
                         None,
                     )
@@ -1039,18 +706,17 @@ impl LibraryPage {
     }
 }
 
-// [老 UI] 导出配置与 fd 通道跟新 UI 共用同一份：Java 侧只会调用一个
-// `processExportFd` 符号，两套页面各存一份队列会让其中一套永远等不到 fd。
 pub use crate::page::library::ExportConfig;
-use crate::page::library::EXPORT_CONFIG;
-#[cfg(target_os = "ios")]
-use crate::page::library::EXPORT_PICKER_PATH;
 
 #[derive(Serialize, Deserialize)]
 pub struct ExportInfo {
     pub exported_at: DateTime<Utc>,
     pub version: String,
 }
+
+use crate::page::library::EXPORT_CONFIG;
+#[cfg(target_os = "ios")]
+static EXPORT_PICKER_PATH: Mutex<Option<String>> = Mutex::new(None);
 
 #[cfg(target_os = "ios")]
 fn present_export_picker(path: String) {
@@ -1064,11 +730,15 @@ fn present_export_picker(path: String) {
 
     define_class! {
 
+
+
         #[unsafe(super = NSObject)]
         #[thread_kind = MainThreadOnly]
         struct PickerDelegate;
 
+
         unsafe impl NSObjectProtocol for PickerDelegate {}
+
 
         unsafe impl UIDocumentPickerDelegate for PickerDelegate {
 
@@ -1184,18 +854,7 @@ pub fn resolve_export() {
     show_message(tl!("exported")).ok();
 }
 
-#[cfg(target_os = "android")]
-fn delete_uri(uri: Global<JObject<'static>>) {
-    JavaVM::singleton()
-        .unwrap()
-        .attach_current_thread(|env| -> jni::errors::Result<()> {
-            let ctx = ndk_context::android_context().context();
-            let ctx = unsafe { JObject::from_raw(env, ctx as _) };
-            env.call_method(ctx, jni_str!("deleteUri"), jni_sig!("(Landroid/net/Uri;)V"), &[uri.as_ref().into()])?;
-            Ok(())
-        })
-        .unwrap();
-}
+
 
 #[cfg(target_env = "ohos")]
 mod ohos_export {
@@ -1215,20 +874,7 @@ mod ohos_export {
 
 impl Page for LibraryPage {
     fn label(&self) -> Cow<'static, str> {
-        if self.course_selection.is_some() {
-            "课题模式".into()
-        } else {
-            tl!("label")
-        }
-    }
-
-    fn on_back_pressed(&mut self, _s: &mut SharedState) -> bool {
-        if self.course_selection.is_some() {
-            self.exit_course();
-            true
-        } else {
-            false
-        }
+        tl!("label")
     }
 
     fn enter(&mut self, s: &mut SharedState) -> Result<()> {
@@ -1251,37 +897,6 @@ impl Page for LibraryPage {
 
     fn touch(&mut self, touch: &Touch, s: &mut SharedState) -> Result<bool> {
         let t = s.t;
-        if self.course_btn.touch(touch, t) {
-            if self.course_selection.is_some() {
-                self.exit_course();
-            } else {
-                self.course_selection = Some(Vec::new());
-                self.tabs.goto(s.rt, 0);
-                for list in self.tabs.iter_mut() {
-                    list.view.multi_select = Some(Vec::new());
-                    list.view.selection_limit = Some(9);
-                }
-                self.multi_operation_btn.invalidate();
-                self.multi_select_btn.invalidate();
-                self.multi_select_cancel_btn.invalidate();
-            }
-            return Ok(true);
-        }
-        if self.course_selection.is_some() && self.course_start.touch(touch, t) {
-            self.start_course(s)?;
-            return Ok(true);
-        }
-        if self.course_hp_val_btn.touch(touch, t) {
-            self.course_hp_idx = (self.course_hp_idx + 1) % 5;
-            return Ok(true);
-        }
-        if self.course_hp_cond_btn.touch(touch, t) {
-            self.course_hp_lose = match self.course_hp_lose {
-                HpLoseCondition::BadOrMiss => HpLoseCondition::NonPerfect,
-                HpLoseCondition::NonPerfect => HpLoseCondition::BadOrMiss,
-            };
-            return Ok(true);
-        }
         if self.sync_fav_task.is_some()
             || self.export_task.is_some()
             || self.multi_create_fav_task.is_some()
@@ -1355,12 +970,7 @@ impl Page for LibraryPage {
         if charts_view.transiting() {
             return Ok(true);
         }
-        let consumed = charts_view.touch(touch, t, s.rt)?;
-        // 课题模式：把卡片点击（选中/取消）同步到课题计数
-        if self.course_selection.is_some() {
-            self.course_selection = charts_view.multi_select.clone();
-        }
-        if consumed {
+        if charts_view.touch(touch, t, s.rt)? {
             return Ok(true);
         }
         if choose_cover {
@@ -1371,7 +981,7 @@ impl Page for LibraryPage {
         }
         if !matches!(self.tabs.selected().ty, ChartListType::Local | ChartListType::Builtin) {
             // 加载中禁止切换分页
-            let is_loading = self.xcsim_task.is_some() || self.loc_srv_task.is_some() || self.online_task.is_some();
+            let is_loading = self.xcsim_task.is_some() || self.online_task.is_some();
             if !is_loading {
                 if self.prev_page_btn.touch(touch, t) {
                     if self.current_page != 0 {
@@ -1395,6 +1005,12 @@ impl Page for LibraryPage {
                 self.finish_search();
                 self.xcsim_login_step = 0;
                 request_input("xcsim_username", InputBox::new().prompt(tl!("xcsim-username-prompt")));
+                return Ok(true);
+            }
+            if self.xcsim_server_btn.touch(touch, t) {
+                self.finish_search();
+                let current = crate::xcsim::api_base_url();
+                request_input("xcsim_server_api", InputBox::new().default_text(&current).prompt(tl!("xcsim-api-prompt")));
                 return Ok(true);
             }
         }
@@ -1483,23 +1099,8 @@ impl Page for LibraryPage {
                     return Ok(true);
                 }
             }
-            ChartListType::LocalServer => {
-                if !self.search_str.is_empty() && self.search_clr_btn.touch(touch) {
-                    button_hit();
-                    self.search_str.clear();
-                    self.finish_search();
-                    self.current_page = 0;
-                    self.load_loc_srv();
-                    return Ok(true);
-                }
-                if !self.search_clr_btn.contains(touch.position) && self.search_btn.touch(touch, t) {
-                    self.begin_search();
-                    return Ok(true);
-                }
-            }
         }
-        // 课题多选态下隐藏普通多选操作（导出/收藏/删除等），与 Pro 一致
-        if self.course_selection.is_none() && self.tabs.selected_mut().view.multi_select.is_some() {
+        if self.tabs.selected_mut().view.multi_select.is_some() {
             if self.multi_operation_btn.touch(touch, t) {
                 let is_online = self.tabs.selected().ty != ChartListType::Local;
                 let is_builtin = self.tabs.selected().ty == ChartListType::Builtin;
@@ -1537,9 +1138,6 @@ impl Page for LibraryPage {
 
     fn update(&mut self, s: &mut SharedState) -> Result<()> {
         let t = s.t;
-        if let Some(page) = &mut self.challenge_launcher {
-            page.update(s)?;
-        }
 
         if let Some(task) = &mut self.builtin_task {
             if let Some(res) = task.take() {
@@ -1592,35 +1190,24 @@ impl Page for LibraryPage {
 
         let is_local = self.tabs.selected().ty == ChartListType::Local || self.tabs.selected().ty == ChartListType::Builtin;
         let is_xcsim = self.tabs.selected().ty == ChartListType::XCSim;
-        let is_loc_srv = self.tabs.selected().ty == ChartListType::LocalServer;
         if self.tabs.changed() {
             self.tabs.selected_mut().view.reset_scroll();
             self.tabs.iter_mut().for_each(|it| it.view.multi_select = None);
             self.online_task = None;
             self.xcsim_task = None;
-            self.loc_srv_task = None;
             if is_local {
                 self.sync_local(s);
             } else if is_xcsim {
                 self.current_page = 0;
                 self.load_xcsim();
-            } else if is_loc_srv {
-                self.current_page = 0;
-                self.load_loc_srv();
             } else {
                 self.current_page = 0;
                 self.load_online();
             }
         }
-        // 课题模式：切 tab / 刷新列表后，把课题选择重新灌回每个列表的多选状态
-        if let Some(selection) = &self.course_selection {
-            for list in self.tabs.iter_mut() {
-                list.view.multi_select = Some(selection.clone());
-                list.view.selection_limit = Some(9);
-            }
-        }
-        // 谱面合集页已移除：点击章节直接进入 Remember 章节（由主页章节按钮处理）
         if cfg!(closed) && self.tabs.selected_mut().view.clicked_special {
+            let icons = Arc::clone(&self.icons);
+            self.next_page_task = Some(Box::pin(async move { Ok(NextPage::Overlay(Box::new(CollectionPage::new(icons).await?))) }));
             self.tabs.selected_mut().view.clicked_special = false;
         }
         if let Some(task) = &mut self.next_page_task {
@@ -1692,24 +1279,11 @@ impl Page for LibraryPage {
                 self.xcsim_task = None;
             }
         }
-        if let Some(task) = &mut self.loc_srv_task {
-            if let Some(res) = task.take() {
-                match res {
-                    Err(err) => show_error(err.context("Failed to load local server charts")),
-                    Ok((charts, total_page)) => {
-                        self.online_total_page = total_page as u64;
-                        self.tabs.selected_mut().view.set(t, charts);
-                    }
-                }
-                self.loc_srv_task = None;
-            }
-        }
         self.order_menu.update(t);
         self.order_meta_menu.update(t);
         self.multi_operation_menu.update(t);
         self.multi_select_menu.update(t);
         for chart in &mut s.charts_local {
-            chart.illu.notify();
             chart.illu.settle(t);
         }
         self.tabs.selected_mut().view.can_refresh = !is_local || self.current_fav_index.is_some();
@@ -1771,9 +1345,6 @@ impl Page for LibraryPage {
             } else if is_xcsim {
                 self.current_page = 0;
                 self.load_xcsim();
-            } else if is_loc_srv {
-                self.current_page = 0;
-                self.load_loc_srv();
             } else {
                 self.current_page = 0;
                 self.load_online();
@@ -1782,15 +1353,11 @@ impl Page for LibraryPage {
         if let Some((id, text)) = take_input() {
             if id == "search" {
                 self.search_str = text;
-                self.search_selected = false;
                 if is_local {
                     self.sync_local(s);
                 } else if is_xcsim {
                     self.current_page = 0;
                     self.load_xcsim();
-                } else if is_loc_srv {
-                    self.current_page = 0;
-                    self.load_loc_srv();
                 } else {
                     self.current_page = 0;
                     self.load_online();
@@ -1809,6 +1376,15 @@ impl Page for LibraryPage {
                 self.xcsim_login_task = Some(Task::new(async move {
                     crate::xcsim::login(&username, &password).await
                 }));
+            } else if id == "xcsim_server_api" {
+                let data = crate::get_data_mut();
+                if text.is_empty() {
+                    data.xcsim_api_url = None;
+                } else {
+                    data.xcsim_api_url = Some(text);
+                }
+                let _ = crate::save_data();
+                show_message(tl!("xcsim-api-updated")).ok();
             } else if id == "xcsim_server_download" {
                 let data = crate::get_data_mut();
                 if text.is_empty() {
@@ -2269,17 +1845,6 @@ impl Page for LibraryPage {
         if chosen != ChartListType::Local {
             r.h -= 0.08;
         }
-        // HUD 自定义：谱面列表整体大框。只支持整体移动 / 缩放，
-        // 里面的小格由容器尺寸自动排布（不单独拖动某一格）。
-        const SLOT_LIST: prpr::hud::SlotDef = prpr::hud::SlotDef::centered("list", [0., 0., 1.67, 1.2], prpr::hud::Cap(true, true, true));
-        if prpr::hud::has("library", "list") {
-            r = prpr::hud::slot(ui, "library", SLOT_LIST);
-            if chosen != ChartListType::Local {
-                r.h -= 0.08;
-            }
-        } else {
-            prpr::hud::register("library", SLOT_LIST, r);
-        }
 
         s.render_fader(ui, |ui| {
             let main_r = r.feather(-0.01);
@@ -2290,89 +1855,14 @@ impl Page for LibraryPage {
             })
         })?;
 
-        // 课题模式入口：左下角「课题模式 / 退出」，选中态再叠一个「开始游玩」和已选计数
-        // 与 Pro 一致：走 HUD 槽位（可整体拖动，不参与缩放）
-        let sr = self.search_rect;
-        let course_rect = Rect::new(sr.x - 0.72, sr.y, 0.15, sr.h);
-
-        s.render_fader(ui, |ui| {
-            let mut paint_btn = |ui: &mut Ui, r: Rect| {
-                ui.fill_path(&r.rounded(0.012), semi_black(0.30));
-            };
-            paint_btn(ui, course_rect);
-            self.course_btn.render_text(
-                ui,
-                course_rect,
-                t,
-                if self.course_selection.is_some() { "退出" } else { "课题" },
-                0.32,
-                false,
-            );
-            if self.course_selection.is_some() {
-                paint_btn(
-                    ui,
-                    Rect::new(course_rect.x + course_rect.w + 0.008, course_rect.y, 0.16, course_rect.h),
-                );
-                self.course_start.render_text(
-                    ui,
-                    Rect::new(course_rect.x + course_rect.w + 0.008, course_rect.y, 0.16, course_rect.h),
-                    t,
-                    "开始",
-                    0.28,
-                    false,
-                );
-                paint_btn(
-                    ui,
-                    Rect::new(course_rect.x + course_rect.w + 0.176, course_rect.y, 0.17, course_rect.h),
-                );
-                self.course_hp_val_btn.render_text(
-                    ui,
-                    Rect::new(course_rect.x + course_rect.w + 0.176, course_rect.y, 0.17, course_rect.h),
-                    t,
-                    &format!("HP{}", [1., 20., 50., 100., 200.][self.course_hp_idx] as i32),
-                    0.24,
-                    false,
-                );
-                paint_btn(
-                    ui,
-                    Rect::new(course_rect.x + course_rect.w + 0.354, course_rect.y, 0.20, course_rect.h),
-                );
-                self.course_hp_cond_btn.render_text(
-                    ui,
-                    Rect::new(course_rect.x + course_rect.w + 0.354, course_rect.y, 0.20, course_rect.h),
-                    t,
-                    match self.course_hp_lose { HpLoseCondition::BadOrMiss => "Bad/Miss", HpLoseCondition::NonPerfect => "NonPerfect" },
-                    0.20,
-                    false,
-                );
-            }
-            if self.course_selection.is_some() {
-                ui.text(format!("已选 {} / 9", self.course_selection.as_ref().unwrap().len()))
-                    .pos(course_rect.center().x, course_rect.y - 0.02)
-                    .anchor(0.5, 1.)
-                    .size(0.26)
-                    .draw();
-            }
-        });
-
         if chosen != ChartListType::Popular {
             s.render_fader(ui, |ui| {
-                // HUD 自定义：右上按钮排（整体移动 / 缩放；排内按钮仍等距自动排列）。
-                const SLOT_TOPBAR: prpr::hud::SlotDef = prpr::hud::SlotDef::centered("topbar", [0., 0., 0.09, 0.09], prpr::hud::Cap(true, true, true));
-                let bar = if prpr::hud::has("library", "topbar") {
-                    prpr::hud::slot(ui, "library", SLOT_TOPBAR)
-                } else {
-                    let r0 = Rect::new(r.right() - 0.09, -ui.top + 0.04, 0.09, r.y + ui.top - 0.06);
-                    prpr::hud::register("library", SLOT_TOPBAR, r0);
-                    r0
-                };
                 let multi_select = self.tabs.selected().view.multi_select.is_some();
-                let mut r = Rect::new(bar.right(), bar.y, bar.h, bar.h);
+                let mut r = Rect::new(r.right(), -ui.top + 0.04, 0., r.y + ui.top - 0.06);
+                r.w = r.h;
                 r.x -= r.w;
 
-                // 课题多选态下不显示普通多选操作按钮
-                let course_active = self.course_selection.is_some();
-                if let Some(selected) = self.tabs.selected_mut().view.multi_select.as_mut().filter(|_| !course_active) {
+                if let Some(selected) = &mut self.tabs.selected_mut().view.multi_select {
                     self.multi_operation_btn.render_shadow(ui, r, t, |ui, path| {
                         ui.fill_path(&path, semi_black(0.3));
                         let cr = r.feather(-0.01);
@@ -2438,7 +1928,7 @@ impl Page for LibraryPage {
                         ui.fill_rect(cr, (*self.icons.r#mod, cr, ScaleType::Fit, WHITE));
                     });
                     r.x -= r.w + 0.02;
-                } else if chosen != ChartListType::Local && chosen != ChartListType::LocalServer {
+                } else if chosen != ChartListType::Local {
                     self.filter_btn.render_shadow(ui, r, t, |ui, path| {
                         ui.fill_path(&path, semi_black(0.3));
                         let cr = r.feather(-0.01);
@@ -2488,7 +1978,6 @@ impl Page for LibraryPage {
                     r.w -= r.h;
                 }
                 let rt = r.right();
-                self.search_rect = r;
                 self.search_btn.render_shadow(ui, r, t, |ui, path| {
                     ui.fill_path(&path, semi_black(0.3));
                 });
@@ -2500,14 +1989,6 @@ impl Page for LibraryPage {
                     r.x += r.w;
                 }
                 ui.fill_rect(r, (*self.icons.search, r, ScaleType::Fit, WHITE));
-                if self.search_active && self.search_selected && !self.search_str.is_empty() {
-                    let max_w = (rt - r.right() - 0.02).max(0.);
-                    let tw = ui.text(&self.search_str).size(0.6).measure().w.min(max_w);
-                    ui.fill_rect(
-                        Rect::new(r.right() + 0.005, r.center().y - 0.045, tw + 0.01, 0.09),
-                        Color::new(0.3, 0.55, 1., 0.35),
-                    );
-                }
                 let display = if self.search_active {
                     format!("{}|", self.search_str)
                 } else {
@@ -2526,6 +2007,9 @@ impl Page for LibraryPage {
                     r.w = 0.16;
                     r.x -= r.w + 0.02;
                     self.xcsim_login_btn.render_text(ui, r, t, tl!("xcsim-login"), 0.5, true);
+                    r.w = 0.12;
+                    r.x -= r.w + 0.02;
+                    self.xcsim_server_btn.render_text(ui, r, t, tl!("xcsim-server"), 0.45, true);
                 }
             });
         }
@@ -2678,14 +2162,7 @@ impl Page for LibraryPage {
         self.next_page.take().unwrap_or_default()
     }
 
-    fn next_scene(&mut self, s: &mut SharedState) -> NextScene {
-        if let Some(page) = &mut self.challenge_launcher {
-            // 第一局必须是 Overlay：让谱面库留在场景栈底，结算 Pop 才能回来。
-            return match page.next_scene(s) {
-                NextScene::Replace(scene) => NextScene::Overlay(scene),
-                other => other,
-            };
-        }
+    fn next_scene(&mut self, _s: &mut SharedState) -> NextScene {
         self.tabs.selected_mut().view.next_scene().unwrap_or_default()
     }
 }
