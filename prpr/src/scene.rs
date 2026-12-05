@@ -1350,33 +1350,60 @@ pub fn request_file(id: impl Into<String>) {
 
                     #[unsafe(method(documentPicker:didPickDocumentsAtURLs:))]
                     fn did_pick_documents_at_urls(&self, controller: &UIDocumentPickerViewController, urls: &NSArray<NSURL>) {
-                        use objc2_foundation::{NSData, NSDataReadingOptions, NSTemporaryDirectory};
+                        use objc2_foundation::{NSData, NSDataReadingOptions, NSFileManager, NSTemporaryDirectory};
 
-                        let url = urls.firstObject().unwrap();
+                        let Some(url) = urls.firstObject() else { return };
                         let need_close = unsafe { url.startAccessingSecurityScopedResource() };
 
-                        let data = match NSData::dataWithContentsOfURL_options_error(&url, NSDataReadingOptions::Uncached) {
-                            Ok(data) => data,
-                            Err(err) => {
-                                let message = err.localizedDescription().to_string();
-                                show_error(Error::msg(message).context(ttl!("read-file-failed")));
-                                return;
-                            }
+                        // 保留原始文件名信息：字体 / 音频 / 视频等导入逻辑会按后缀判断类型、
+                        // 用文件名生成显示名，之前一律用无后缀的 uuid，iOS 上会识别不出来。
+                        let name = url
+                            .lastPathComponent()
+                            .map(|it| it.to_string())
+                            .unwrap_or_else(|| "file".to_owned());
+                        let ext = url.pathExtension().map(|it| it.to_string()).unwrap_or_default();
+                        let path = if ext.is_empty() {
+                            format!("{}{}", NSTemporaryDirectory(), uuid::Uuid::new_v4())
+                        } else {
+                            format!("{}{}.{}", NSTemporaryDirectory(), uuid::Uuid::new_v4(), ext)
                         };
+
+                        // 1) 直接读，本地文件最快；
+                        // 2) 读到 0 字节或报错时改用 NSFileManager 拷贝一次 —— iCloud、
+                        //    腾讯微云 / 百度网盘这类文件提供商不响应普通读取，但拷贝能成功。
+                        let mut reason: Option<String> = None;
+                        let mut ok = false;
+                        match NSData::dataWithContentsOfURL_options_error(&url, NSDataReadingOptions::Uncached) {
+                            Ok(data) if data.length() > 0 => {
+                                ok = data.writeToFile_atomically(&NSString::from_str(&path), true);
+                                if !ok {
+                                    reason = Some("write temp file failed".to_owned());
+                                }
+                            }
+                            Ok(_) => reason = Some("empty file (0 bytes)".to_owned()),
+                            Err(err) => reason = Some(err.localizedDescription().to_string()),
+                        }
+                        if !ok {
+                            let _ = std::fs::remove_file(&path);
+                            let dst = NSURL::fileURLWithPath(&NSString::from_str(&path));
+                            match NSFileManager::defaultManager().copyItemAtURL_toURL_error(&url, &dst) {
+                                Ok(()) => {
+                                    ok = std::fs::metadata(&path).map(|it| it.len() > 0).unwrap_or(false);
+                                    if !ok {
+                                        reason = Some("copied file is empty".to_owned());
+                                    }
+                                }
+                                Err(err) => reason = Some(err.localizedDescription().to_string()),
+                            }
+                        }
                         if need_close {
                             unsafe { url.stopAccessingSecurityScopedResource() };
                         }
-
-                        let dir = NSTemporaryDirectory();
-                        // 保留原始扩展名：字体 / 音频 / 视频等导入逻辑会按后缀判断类型、
-                        // 生成显示名，之前一律用无后缀的 uuid，iOS 上会识别不出来。
-                        let ext = url.pathExtension().map(|it| it.to_string()).unwrap_or_default();
-                        let path = if ext.is_empty() {
-                            format!("{}{}", dir, uuid::Uuid::new_v4())
-                        } else {
-                            format!("{}{}.{}", dir, uuid::Uuid::new_v4(), ext)
-                        };
-                        data.writeToFile_atomically(&NSString::from_str(&path), true);
+                        if !ok {
+                            let message = format!("{name}: {}", reason.unwrap_or_else(|| "unknown".to_owned()));
+                            show_error(Error::msg(message).context(ttl!("read-file-failed")));
+                            return;
+                        }
                         CHOSEN_FILE.lock().unwrap().1 = Some(path);
                     }
                 }

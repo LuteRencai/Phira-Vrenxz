@@ -1464,7 +1464,9 @@ impl Page for LibraryPage {
             ChartListType::Local => {
                 if self.tabs.selected().view.multi_select.is_none() {
                     if self.import_btn.touch(touch, t) {
-                        request_file("_import");
+                        // 走自动识别：选到的是资源包（含 click.png）就转资源包导入，
+                        // 不要再当成谱面报“缺少 info.yml”
+                        request_file("_import_auto");
                         return Ok(true);
                     }
                     if self.fav_btn.touch(touch, t) {
