@@ -457,13 +457,14 @@ impl HomePage {
         let menu_top = -0.05 + (1. - e_menu) * 0.22;
 
         // ==== 游玩（主按钮）====
-        // 右侧对齐线：斜边的斜率统一是 MENU_SKEW（= 斜切量 / 高度），
-        // 只要把每块的**右上角**压在同一条竖线上，三行的右边缘就正好连成
-        // 同一条斜线——谁都越不过这条线，也不会留缝。
-        let line_x = x1 + 0.125 * MENU_SKEW; // 右上角所在的 x（游玩贴住 x1）
-        let right_of = |h: f32| line_x - h * MENU_SKEW;
+        // 右侧对齐线（红线）：斜边斜率 = MENU_SKEW，从「游玩」右上角往下延伸。
+        // 每块的右边缘都落在这条线上——不越线，也不留缝。
         let h_play = 0.125;
-        let r_play = Rect::new(x0, menu_top, right_of(h_play) - x0, h_play);
+        let line_x = x1 + h_play * MENU_SKEW; // 红线在 menu_top 处的 x
+        let line_at = |y: f32| line_x - (y - menu_top) * MENU_SKEW;
+        // 矩形的右边界：让它的斜边（右上角→右下角）正好压在这条红线上
+        let right_of = |y: f32, h: f32| line_at(y) - h * MENU_SKEW;
+        let r_play = Rect::new(x0, menu_top, right_of(menu_top, h_play) - x0, h_play);
         // HUD 自定义：主页「游玩」主按钮（可移动 / 缩放）
         let r_play = prpr::hud::slot_or(ui, "home", "play", prpr::hud::Cap(true, true, true), r_play);
         s.render_fader(ui, |ui| {
@@ -491,7 +492,7 @@ impl HomePage {
         let row_y = r_play.bottom() + 0.015;
         // 右角对齐：每块都按自己的斜切量往回让，右上角统一落在 line_x 上
         let score_w = 0.11;
-        let r_set = Rect::new(right_of(btn) - btn, row_y, btn, btn);
+        let r_set = Rect::new(right_of(row_y, btn) - btn, row_y, btn, btn);
         let r_res = Rect::new(r_set.x - gap - btn, row_y, btn, btn);
         let r_ach = Rect::new(r_res.x - gap - btn, row_y, btn, btn);
         let r_msg = Rect::new(r_ach.x - gap - btn, row_y, btn, btn);
@@ -557,10 +558,11 @@ impl HomePage {
                         .draw();
                 });
 
-                // ==== 小游戏（第三行，细长条，右端对齐 x1）====
+                // ==== 小游戏（第三行，细长条，右边缘压红线）====
                 let sub_h = 0.07;
                 let sub_w = 0.2;
-                let r_mini = Rect::new(right_of(sub_h) - sub_w, row_y + btn + 0.015, sub_w, sub_h);
+                let mini_y = row_y + btn + 0.015;
+                let r_mini = Rect::new(right_of(mini_y, sub_h) - sub_w, mini_y, sub_w, sub_h);
                 // HUD 自定义：小游戏入口长条
                 let r_mini = prpr::hud::slot_or(ui, "home", "minigame", prpr::hud::Cap(true, true, true), r_mini);
                 self.btn_minigame.build_para(ui, t, r_mini, r_mini.h * MENU_SKEW, |ui, _| {
