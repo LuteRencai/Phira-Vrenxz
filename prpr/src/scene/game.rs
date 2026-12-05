@@ -3832,16 +3832,16 @@ impl Scene for GameScene {
                 // 直线贴图 400×200，彩色主条就在贴图正中
                 Rect::new(-0.34, -top - 0.373, 0.68, 0.34)
             };
-            Some(crate::hud::slot_or(
-                ui,
-                "game",
-                "indicator",
-                crate::hud::Cap(true, true, true),
-                default,
-            ))
+            Some(crate::hud::slot_or_locked(ui, "game", "indicator", default))
         } else {
             None
         };
+        // 指示器贴图是 400×200（宽高恒为 2:1），绘制只认宽度，所以编辑框也强制 2:1：
+        // 之前存下来的歪框（宽高被单独拉过）这里按中心重新摆正，框和贴图才对得上。
+        let ind = ind.map(|it| {
+            let (w, h) = (it.w, it.w * 0.5);
+            Rect::new(it.center().x - w / 2., it.center().y - h / 2., w, h)
+        });
         // HUD 编辑时同样要画出来：编辑框里只有虚线框、看不到实际贴图的话根本没法调大小
         let indicator_playing = (matches!(self.state, State::Playing) && !tm.paused()) || crate::hud::edit_active();
         if let Some(ind) = ind.filter(|_| indicator_playing) {

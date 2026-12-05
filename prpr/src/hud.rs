@@ -78,6 +78,8 @@ pub struct SlotDef {
     pub offset: [f32; 2],
     pub size: [f32; 2],
     pub cap: Cap,
+    /// 等比缩放：只给四角手柄，拖任意一角都按长宽比同时改宽高。
+    pub uniform: bool,
 }
 
 impl SlotDef {
@@ -91,12 +93,13 @@ impl SlotDef {
             offset: [cx, cy],
             size: [rect[2], rect[3]],
             cap,
+            uniform: false,
         }
     }
 
     /// 以某个锚点为参考的槽位。
     pub const fn at(key: &'static str, anchor: Anchor, offset: [f32; 2], size: [f32; 2], cap: Cap) -> Self {
-        Self { key, anchor, offset, size, cap }
+        Self { key, anchor, offset, size, cap, uniform: false }
     }
 
     fn default_rect(self, ui: &Ui) -> Rect {
@@ -235,6 +238,8 @@ pub struct FrameSlot {
     pub key: &'static str,
     pub anchor: Anchor,
     pub cap: Cap,
+    /// 等比缩放（长宽比固定）。
+    pub uniform: bool,
     /// 本帧实际使用的矩形（已含用户保存的偏移/尺寸）。
     pub rect: Rect,
     /// 是否是用户改过的（用于「已自定义」标记）。
@@ -286,6 +291,7 @@ pub fn register(page: &str, def: SlotDef, rect: Rect) {
             key: def.key,
             anchor: Anchor::Center,
             cap: def.cap,
+            uniform: def.uniform,
             rect,
             edited: false,
         });
@@ -296,12 +302,22 @@ pub fn register(page: &str, def: SlotDef, rect: Rect) {
 ///
 /// 用于 `content_rect()` / 链式排布这类默认值只能算出来的元素。
 pub fn slot_or(ui: &Ui, page: &str, key: &'static str, cap: Cap, default: Rect) -> Rect {
+    slot_or_impl(ui, page, key, cap, false, default)
+}
+
+/// 同 [`slot_or`]，但该槽位只能等比缩放（只给四角手柄，宽高联动）。
+pub fn slot_or_locked(ui: &Ui, page: &str, key: &'static str, default: Rect) -> Rect {
+    slot_or_impl(ui, page, key, Cap(true, true, true), true, default)
+}
+
+fn slot_or_impl(ui: &Ui, page: &str, key: &'static str, cap: Cap, uniform: bool, default: Rect) -> Rect {
     let def = SlotDef {
         key,
         anchor: Anchor::Center,
         offset: [0., 0.],
         size: [default.w, default.h],
         cap,
+        uniform,
     };
     if has(page, key) {
         slot(ui, page, def)
@@ -330,6 +346,7 @@ pub fn slot(ui: &Ui, page: &str, def: SlotDef) -> Rect {
             key: def.key,
             anchor: s.anchor,
             cap: def.cap,
+            uniform: def.uniform,
             rect,
             edited,
         });
@@ -648,6 +665,7 @@ struct Drag {
     page: String,
     anchor: Anchor,
     cap: Cap,
+    uniform: bool,
     orig: Rect,
     grab: Vec2,
     ready: bool,
@@ -697,6 +715,7 @@ impl Editor {
                                 page: s.page,
                                 anchor: s.anchor,
                                 cap: s.cap,
+                                uniform: s.uniform,
                                 orig: s.rect,
                                 grab: touch.position,
                                 ready: false,
@@ -713,6 +732,7 @@ impl Editor {
                                     page: s.page,
                                     anchor: s.anchor,
                                     cap: s.cap,
+                                    uniform: s.uniform,
                                     orig: s.rect,
                                     grab: touch.position,
                                     ready: false,
@@ -830,7 +850,7 @@ impl Editor {
                         let cy = snap(d.orig.y + delta.y);
                         Rect::new(cx, cy, d.orig.w, d.orig.h)
                     }
-                    DragKind::Resize(i) => resize_rect(d.orig, i, delta, d.cap),
+                    DragKind::Resize(i) => resize_rect(d.orig, i, delta, d.cap, d.uniform),
                 };
                 set(&d.page, d.key, slot_from_rect(ui, d.anchor, r));
                 self.dirty = true;
@@ -863,9 +883,11 @@ impl Editor {
                 .size(0.4)
                 .color(Color::new(1., 0.9, 0.5, 1.))
                 .draw_using(&BOLD_FONT);
-            let cap = slots.iter().find(|it| it.key == key).map(|it| it.cap).unwrap_or(Cap(true, true, true));
+            let sel_slot = slots.iter().find(|it| it.key == key);
+            let cap = sel_slot.map(|it| it.cap).unwrap_or(Cap(true, true, true));
+            let uniform = sel_slot.is_some_and(|it| it.uniform);
             for i in 0..8 {
-                if let Some(hr) = handle_rect(rect, i, cap) {
+                if let Some(hr) = handle_rect(rect, i, cap, uniform) {
                     ui.fill_rect(hr, Color::new(1., 0.9, 0.4, 0.95));
                     let mut b = RectButton::new();
                     b.set(ui, hr.feather(0.02));
@@ -1122,7 +1144,10 @@ pub fn selftest() {
 }
 
 /// 手柄位置（不受该槽位能力限制的手柄返回 None）。
-fn handle_rect(r: Rect, i: usize, cap: Cap) -> Option<Rect> {
+///
+/// `uniform`（等比缩放）的槽位只给四角手柄：边中点手柄会只改一个方向，
+/// 等于允许拉歪宽高比，和「宽高不能动」的语义冲突。
+fn handle_rect(r: Rect, i: usize, cap: Cap, uniform: bool) -> Option<Rect> {
     let s = 0.016;
     let (x, y) = match i {
         0 => (r.x, r.y),
@@ -1134,6 +1159,9 @@ fn handle_rect(r: Rect, i: usize, cap: Cap) -> Option<Rect> {
         6 => (r.x, r.bottom()),
         _ => (r.x, r.y + r.h / 2.),
     };
+    if uniform && matches!(i, 1 | 3 | 5 | 7) {
+        return None;
+    }
     let (needs_x, needs_y) = match i {
         0 | 2 | 4 | 6 => (true, true),
         1 | 5 => (false, true),
@@ -1146,7 +1174,33 @@ fn handle_rect(r: Rect, i: usize, cap: Cap) -> Option<Rect> {
 }
 
 /// 按手柄拖拽得到的新矩形（只改该槽位允许的轴，并按网格吸附）。
-fn resize_rect(orig: Rect, i: usize, delta: Vec2, cap: Cap) -> Rect {
+///
+/// `uniform` 时宽高按原长宽比联动：以对角为不动点，取水平/垂直两个方向的
+/// 拖拽量里较大的一个换算成新的宽度，高度由比例推出来（不再单独吸附，
+/// 否则比例会被破坏）。
+fn resize_rect(orig: Rect, i: usize, delta: Vec2, cap: Cap, uniform: bool) -> Rect {
+    let ratio = if orig.w > 1e-6 { orig.h / orig.w } else { 0.5 };
+    if uniform && cap.1 && cap.2 {
+        // 手柄所在象限：右边缘 +1 / 左边缘 -1，下边缘 +1 / 上边缘 -1
+        let (sx, sy) = match i {
+            2 => (1., -1.),
+            4 => (1., 1.),
+            6 => (-1., 1.),
+            _ => (-1., -1.),
+        };
+        // 对角固定点
+        let (fx, fy) = if sx > 0. { (orig.x, orig.y) } else { (orig.right(), orig.bottom()) };
+        // 水平 / 垂直两个方向各自推出来的宽度，取变化量大的那个方向驱动
+        let w_x = orig.w + sx * delta.x;
+        let w_y = orig.w + sy * delta.y / ratio.max(1e-3);
+        let w_raw = if (w_x - orig.w).abs() >= (w_y - orig.w).abs() { w_x } else { w_y };
+        let moving = fx + sx * w_raw;
+        let w = (snap(moving) - fx).abs().max(0.02);
+        let h = (w * ratio).max(0.02);
+        let x = if sx > 0. { fx } else { fx - w };
+        let y = if sy > 0. { fy } else { fy - h };
+        return Rect::new(x, y, w, h);
+    }
     let (mut x0, mut y0, mut x1, mut y1) = (orig.x, orig.y, orig.right(), orig.bottom());
     let dx = delta.x;
     let dy = delta.y;
