@@ -920,13 +920,14 @@ impl Page for HomePage {
                     // ==== 用户信息：照抄结算页那套（黑底条 + 名字 + 斜切头像 + 白色 RKS 条）====
                     let slope = prpr::ext::PARALLELOGRAM_SLOPE;
                     let panel = Rect::new(1. - 0.28, -ui.top + 0.03, 0.35, 0.1);
-                    let bar_c = Color::new(0., 0., 0., 0.46);
-                    let av_h = 0.12;
-                    let av_w = 0.12 / 0.532 * 0.988;
-                    let av = Rect::new(1. - 0.21 - av_w / 2., panel.center().y - av_h / 2., av_w, av_h);
+                    let bar_c = Color::new(0., 0., 0., 1.); // 纯黑底
+                    // 头像条跟主条同高、同 y，斜边角度才一致，接缝不会开口
+                    let av_h = panel.h;
+                    let av_w = 0.223;
+                    let av = Rect::new(1. - 0.21 - av_w / 2., panel.y, av_w, av_h);
                     let sub = Rect::new(1. - 0.13, panel.center().y + 0.01, 0.12, 0.03);
                     self.btn_user.build(ui, t, panel, |ui, _| {
-                        // 名字底条：名字长的时候整条往左延，和主条同一个高度
+                        // 名字底条：名字长的时候整条往左延，右侧多伸 0.03 压在头像底下
                         if let Some(me) = &get_data().me {
                             let name_right = av.left() - 0.01;
                             let mut t0 = ui.text(&me.name).pos(name_right, panel.center().y).anchor(1., 0.5).size(0.54);
@@ -936,7 +937,7 @@ impl Page for HomePage {
                                 Rect::new(
                                     name_right - m.w - panel.h * slope - 0.01,
                                     panel.y,
-                                    av.left() - 0.01 - (name_right - m.w) + panel.h * slope * 2. + 0.013,
+                                    (av.left() + 0.03) - (name_right - m.w) + panel.h * slope,
                                     panel.h,
                                 ),
                                 None,
