@@ -224,37 +224,39 @@ const FINISH_FLASH_HOLD: f64 = 2.0;
 /// [结束白闪] 文字淡出时长（秒）
 const FINISH_FLASH_FADE: f64 = 0.6;
 
-/// [结束白闪] 冰与火渐变贴图：中心白热，左侧冰蓝、右侧火焰，四周柔和衰减。
-/// 只用一次 fill_tex_quad 绘制，避免逐条矩形刷 draw call。
-fn make_ice_fire_texture() -> Texture2D {
-    const W: u16 = 256;
-    const H: u16 = 128;
-    let mut bytes = Vec::with_capacity(W as usize * H as usize * 4);
-    for y in 0..H {
-        let vy = ((y as f32 + 0.5) / H as f32 - 0.5) * 2.;
-        // 上下方向：中间亮、边缘透明
-        let vert = (1. - vy * vy).clamp(0., 1.).powf(1.6);
-        for x in 0..W {
-            let p = (x as f32 + 0.5) / W as f32;
-            // d: 0 在中心，1 在最左/最右
-            let d = ((p - 0.5).abs() * 2.).clamp(0., 1.);
-            let core = (1. - d).powf(3.2);
-            let (br, bg, bb) = if p < 0.5 {
-                (0.30, 0.78, 1.0) // 冰
-            } else {
-                (1.0, 0.28, 0.04) // 火
-            };
-            let r = br + (1. - br) * core;
-            let g = bg + (1. - bg) * core;
-            let b = bb + (1. - bb) * core;
-            let a = vert * (1. - d).powf(1.5);
-            bytes.push((r.clamp(0., 1.) * 255.) as u8);
-            bytes.push((g.clamp(0., 1.) * 255.) as u8);
-            bytes.push((b.clamp(0., 1.) * 255.) as u8);
-            bytes.push((a.clamp(0., 1.) * 255.) as u8);
-        }
+/// [结束白闪] ADOFAI 风格通关大字：白芯 + 深色描边（8 方向偏移 + 4x 超采样平滑）。
+/// 居中显示在屏幕中央（y 为世界坐标，0 = 正中心）。
+fn draw_finish_text(ui: &mut Ui, s: &str, size: f32, y: f32, color: Color, edge: Color) {
+    let vp = get_viewport();
+    let px_per_unit = vp.2 as f32 * 0.5;
+    const SS: f32 = 4.0; // 超采样倍数
+    const DIAG: f32 = 0.7071067811865476;
+    let d = 4.0 / px_per_unit; // 约 4px 描边
+    let dc = d * DIAG;
+    let ss = Matrix::new_scaling(1.0 / SS);
+    let sz = size * SS;
+    let m = ui.text(s).size(sz).anchor(0.0, 0.0).measure_using(&PGR_FONT);
+    let (bx, by) = (-m.w / SS * 0.5, y - m.h / SS * 0.5);
+    for (ox, oy) in [(d, 0.), (-d, 0.), (0., d), (0., -d), (dc, dc), (-dc, dc), (dc, -dc), (-dc, -dc)] {
+        ui.text(s)
+            .pos(bx + ox, by + oy)
+            .anchor(0.0, 0.0)
+            .size(sz)
+            .scale(ss)
+            .color(edge)
+            .draw_using(&PGR_FONT);
     }
-    Texture2D::from_rgba8(W, H, &bytes)
+    // 主体填充（横向三次微偏移叠加 ≈ 加粗，贴近 ADOFAI 的粗白字）
+    let bold = d * 0.35;
+    for ox in [-bold, 0., bold] {
+        ui.text(s)
+            .pos(bx + ox, by)
+            .anchor(0.0, 0.0)
+            .size(sz)
+            .scale(ss)
+            .color(color)
+            .draw_using(&PGR_FONT);
+    }
 }
 
 /// 鍐呭祵璺冲叧鎻愮ず闈㈡澘鍥剧墖銆?
@@ -458,8 +460,6 @@ pub struct GameScene {
     finish_flash_at: Option<f64>,
     /// [结束白闪] 中央提示文字；None = 只白闪不写字（没全连时）
     finish_flash_text: Option<String>,
-    /// [结束白闪] 冰与火渐变贴图（构造时生成一次）
-    finish_flash_tex: Texture2D,
     /// [噪域模式] 开关与本帧噪域快照（噪域 + 线 id + Note id，谱面坐标）
     noise_mod: bool,
     noise_zones: Vec<(Zone, usize, u32)>,
@@ -956,7 +956,6 @@ impl GameScene {
             last_counts: [0; 4],
             finish_flash_at: None,
             finish_flash_text: None,
-            finish_flash_tex: make_ice_fire_texture(),
             noise_mod: res.config.noise_zone(),
             noise_zones: Vec::new(),
             noise_damage: HashMap::new(),
@@ -1954,59 +1953,31 @@ impl GameScene {
                 let e = res.time - at;
                 if e >= 0. {
                     let full_h = -2. * top;
-                    // 1) 白热核心爆闪
-                    if e < 0.07 {
-                        let k = (1. - e / 0.07) as f32;
-                        ui.fill_rect(Rect::new(-1., top, 2., full_h), Color::new(1., 1., 1., k * k));
+                    // 1) 过关白闪（短促一下，参考 ADOFAI 通关的爆闪）
+                    if e < 0.10 {
+                        let k = (1. - e / 0.10) as f32;
+                        ui.fill_rect(Rect::new(-1., top, 2., full_h), Color::new(1., 1., 1., k * k * 0.85));
                     }
-                    // 2) 冰与火光：从中心向左右绽开，冷在左、热在右
-                    if e < 1.0 {
-                        let spread = ((e / 0.26).min(1.) as f32).powf(0.5);
-                        let a = if e < 0.10 {
-                            (e / 0.10) as f32
-                        } else {
-                            ((1. - (e - 0.10) / 0.90).clamp(0., 1.) as f32).powf(1.6)
-                        };
-                        if a > 0.002 {
-                            let hw = 0.22 + 0.78 * spread;
-                            ui.fill_tex_quad(
-                                self.finish_flash_tex,
-                                [vec2(-hw, top), vec2(hw, top), vec2(-hw, -top), vec2(hw, -top)],
-                                [(0., 0.), (1., 0.), (0., 1.), (1., 1.)],
-                                Color::new(1., 1., 1., a),
-                            );
-                        }
-                    }
-                    // 3) 中央提示：冷色描边（左下）+ 火色描边（右上）+ 白芯
+                    // 2) 中央大白字「完美无瑕！」/「完美」：弹出后停留，2 秒后淡出
                     if let Some(text) = &self.finish_flash_text {
-                        let a = if e < 0.2 {
-                            (e / 0.2) as f32
+                        let a = if e < 0.12 {
+                            (e / 0.12) as f32
                         } else if e < FINISH_FLASH_TIME + FINISH_FLASH_HOLD {
                             1.
                         } else {
                             (1. - (e - FINISH_FLASH_TIME - FINISH_FLASH_HOLD) / FINISH_FLASH_FADE).clamp(0., 1.) as f32
                         };
                         if a > 0.001 {
-                            let off = 0.0055;
-                            let size = 1.15;
-                            ui.text(text)
-                                .pos(-off, off)
-                                .anchor(0.5, 0.5)
-                                .size(size)
-                                .color(Color::new(0.30, 0.82, 1.0, a * 0.9))
-                                .draw();
-                            ui.text(text)
-                                .pos(off, -off)
-                                .anchor(0.5, 0.5)
-                                .size(size)
-                                .color(Color::new(1.0, 0.32, 0.06, a * 0.9))
-                                .draw();
-                            ui.text(text)
-                                .pos(0., 0.)
-                                .anchor(0.5, 0.5)
-                                .size(size)
-                                .color(Color::new(1., 1., 1., a))
-                                .draw();
+                            // 弹出：0.2 秒内从 1.3 倍缩回原大
+                            let pop = 1. + 0.30 * ((1. - (e / 0.20).min(1.)) as f32).powi(2);
+                            draw_finish_text(
+                                ui,
+                                text,
+                                2.1 * pop,
+                                0.08,
+                                Color::new(1., 1., 1., a),
+                                Color::new(0.03, 0.04, 0.08, a * 0.85),
+                            );
                         }
                     }
                 }
