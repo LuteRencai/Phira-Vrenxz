@@ -328,7 +328,10 @@ impl Chart {
             |res| {
 
                 // Native Background sorting layer order 2, judge lines order 3.
-                let zones = Self::scale_zones_for_render(res, &self.block_zones(res));
+                // [RNPE] rpen 噪域的未激活形态也在这一层（DisabledBlock），
+                // 不能只让激活层画，否则 rpen 谱面里噪域到激活才凭空出现。
+                let mut zones = Self::scale_zones_for_render(res, &self.block_zones(res));
+                self.push_next_block_zones(res, &mut zones);
                 draw_disabled_zones(res, res.aspect_ratio, &zones);
                 let mut guard = self.bpm_list.borrow_mut();
                 for id in &self.order {
@@ -456,18 +459,37 @@ impl Chart {
         }
     }
 
+    /// [RNPE] 把 rpen 噪域采样并入待绘制的 Zone 列表。
+    ///
+    /// 原生 block area 与 rpen 噪域是两套解析结果：前者进 [`Self::block_zones`]，
+    /// 后者只在 `render_block_overlay`（激活层）里临时拼接。结果就是 rpen 谱面
+    /// 里噪域的 **未激活（未成长）形态** 从来没有进过 Background 的 Disabled 层，
+    /// 玩家只能等它激活那一刻才看到。这里统一成同一个入口，两边都用。
+    fn push_next_block_zones(&self, res: &Resource, zones: &mut Vec<Zone>) {
+        if self.next_block_areas.is_empty() {
+            return;
+        }
+        let scale = Self::current_zone_scale(res);
+        zones.extend(
+            self.next_block_samples(res.time, res.aspect_ratio)
+                .into_iter()
+                .map(|sample| sample.zone)
+                .map(|z| Zone {
+                    center: z.center * scale,
+                    half: z.half * scale,
+                    ..z
+                })
+                .filter(|z| zone_on_screen(z, res.aspect_ratio)),
+        );
+    }
+
     pub fn render_block_overlay(&self, res: &mut Resource) {
         if !res.config.noise_enabled {
             return;
         }
         let flip_x = res.config.flip_x();
         let mut zones = Self::scale_zones_for_render(res, &self.block_zones(res));
-        zones.extend(
-            self.next_block_samples(res.time, res.aspect_ratio)
-                .into_iter()
-                .filter(|sample| super::zone_on_screen_lim(&sample.zone, res.aspect_ratio, 1.))
-                .map(|sample| sample.zone),
-        );
+        self.push_next_block_zones(res, &mut zones);
         res.apply_model_of(&Matrix::identity().append_nonuniform_scaling(&Vector::new(if flip_x { -1. } else { 1. }, -1.)), |res| {
             draw_zones_with_touches(res, res.aspect_ratio, &zones, &self.blocked_touches, flip_x);
         });
