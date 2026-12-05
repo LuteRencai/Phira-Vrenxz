@@ -1729,7 +1729,12 @@ impl GameScene {
             let score_right = score_slot.right();
             let score_top = score_slot.y;
             // [噪域模式] 右上角分数显示折算后的值，掉血立刻能看到
-            let score = if res.config.roman_numerals {
+            // [课题模式] 玩家反馈：课题是 acc 计分，右上角不该和普通模式一样显示 7 位分数。
+            // 课题局主数字直接显示实时 ACC 百分比（下方原有的 acc 行同时隐藏，避免重复）。
+            let challenge_hud = self.challenge.is_some();
+            let score = if challenge_hud {
+                format!("{:05.2}%", self.judge.real_time_accuracy() * 100.)
+            } else if res.config.roman_numerals {
                 format_number(shown_score as u32, true, false)
             } else if res.config.chinese_numerals {
                 format_number(shown_score as u32, false, true)
@@ -1762,7 +1767,7 @@ impl GameScene {
                             .color(c)
                             .draw_using(&PGR_FONT);
                     }
-                    if res.config.show_acc {
+                    if res.config.show_acc && !challenge_hud {
                         ui.text(format!("{:05.2}%", self.judge.real_time_accuracy() * 100.))
                             .pos(score_right + (res.config.play_acc_offset_x - res.config.score_offset_x), score_top + h + res.config.play_acc_offset_y)
                             .anchor(1., 0.)
