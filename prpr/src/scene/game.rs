@@ -3826,8 +3826,8 @@ impl Scene for GameScene {
         let ind = if self.res.config.indicator_enabled {
             let curved = self.res.config.indicator_curved;
             let default = if curved {
-                // 弧形贴图 400×200，弧顶（0ms）在贴图中心上方 52.5px，槽位给整张贴图
-                Rect::new(-0.34, -top - 0.467, 0.68, 0.34)
+                // 弧形贴图 400×200：槽位=贴图整体，弧顶（0ms）在贴图内 51px 处
+                Rect::new(-0.34, -top - 0.384, 0.68, 0.34)
             } else {
                 // 直线贴图 400×200，彩色主条就在贴图正中
                 Rect::new(-0.34, -top - 0.373, 0.68, 0.34)
@@ -3918,28 +3918,32 @@ impl Scene for GameScene {
             }
 
             // ---- 贴图绘制：ADOFAI 原版 StraightMeter / CurvedMeter + Tick + Hand ----
-            // 贴图 400×200，彩色主条只占中间 300×18，所以槽宽 = 贴图整体宽。
+            // 贴图 400×200，槽位矩形就是贴图本身（编辑框和图形一一对应）
             let tex = meter_sprite();
             let px = ind.w / 400.; // 贴图 1px 对应的屏幕单位
             let sw = ind.w;
             let sh = sw * 0.5;
             let cx = ind.center().x;
-            let bar_y = ind.center().y; // 主条中心 = 贴图正中心
+            // 弧顶（0ms）在贴图里位于中心上方 51px；直线形的条就在贴图正中
+            let bar_y = if curved { ind.y + 51. * px } else { ind.center().y };
             let sprite = if curved { tex.curved } else { tex.straight };
-            // 弧形贴图的弧顶在贴图中心上方 52.5px，下移让弧顶正好落在 bar_y
-            let apex_off = if curved { 52.5 * px } else { 0. };
-            let sr = Rect::new(cx - sw / 2., bar_y - sh / 2. + apex_off, sw, sh);
+            let sr = Rect::new(cx - sw / 2., ind.y, sw, sh);
             ui.fill_rect(sr, (sprite, sr, ScaleType::Fit, Color::new(1., 1., 1., alpha)));
 
             // ADOFAI 原版布局（对照游戏截图）：判定刻点在主条**外侧**、指针 ∧ 在主条**内侧**
-            let tick_off = 22. * px; // 刻点中心：条外侧 (条半厚 9 + 缝 3 + 半个刻点)
-            let hand_off = -76. * px; // 指针画布中心：条内侧，∧ 正好贴在条下缘
+            // 刻点中心：条外侧（彩色条半厚 6.5 + 缝 3 + 刻点可见半高 9.5）
+            let tick_off = 19. * px;
+            // 指针画布 30×140，∧ 本体只占画布顶部 14px（中心上方 65px）；
+            // 画布中心放在条内侧 71.5px 处时，∧ 尖端正好搭在条的内缘。
+            let hand_off = -71.5 * px;
             let (tick_w, tick_h) = (9.5 * px, 26. * px);
             let (hand_w, hand_h) = (30. * px, 140. * px);
             let deg = 2.5 * px; // 直线形：每度 2.5px（±60° 正好到主条两端）
-            // 弧形贴图：圆心在贴图 (200, 298)px、半径 250px，彩色弧端点约 ±51°
-            let arc_r = 250. * px;
-            let arc_phi = 51.13f32.to_radians();
+            // 弧形贴图实测（拟合彩色像素）：圆心在贴图 (199.5, 197.9)px、半径 151px、
+            // 彩色弧端点 ±63.5°。此前按 250px / ±51° 摆放，半径大了近一倍，
+            // 刻点会浮在弧上方、两头还甩出贴图外，看着就是「偏了」。
+            let arc_r = 151. * px;
+            let arc_phi = 63.5f32.to_radians();
             // 角度 a（-60..60）→ 中心点 + 旋转角（弧形沿半径旋转）；d = 沿半径向外的偏移
             let place = |a: f32, d: f32| -> (Vec2, f32) {
                 if curved {
