@@ -343,6 +343,10 @@ impl MainScene {
         if std::env::var_os("PHIRA_HOME_CARD").is_some() {
             crate::get_data_mut().character = crate::character::Character::from_builtin("shee");
         }
+        // 调试：进主页后强制当成未登录，看右上角用户信息条
+        if std::env::var_os("PHIRA_FORCE_LOGGED_OUT").is_some() {
+            crate::get_data_mut().me = None;
+        }
         sf.pages.push(Box::new(HomePage::new().await?));
         if std::env::var("PHIRA_PAGE").ok().as_deref() == Some("phigros") {
             sf.pages.push(Box::new(PhigrosLibraryPage::new()));

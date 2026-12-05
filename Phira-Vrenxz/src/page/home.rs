@@ -933,20 +933,23 @@ impl Page for HomePage {
                     self.btn_user.build(ui, t, panel, |ui, _| {
                         // 名字底条：名字长的时候整条往左延；右端按「上边右端」的约定压进头像底下。
                         // 注意 draw_parallelogram 的 rect.right() 是上边右端，右下角还要减 高度×斜率。
-                        if let Some(me) = &get_data().me {
-                            let name_right = av.left() - 0.01;
-                            let mut t0 = ui.text(&me.name).pos(name_right, panel.center().y).anchor(1., 0.5).size(0.54);
-                            let m = t0.measure();
-                            drop(t0);
-                            let bar_x = name_right - m.w - panel.h * slope - 0.01;
-                            let bar_right = av.left() + av.h * slope + 0.02;
-                            prpr::ext::draw_parallelogram(
-                                Rect::new(bar_x, panel.y, bar_right - bar_x, panel.h),
-                                None,
-                                bar_c,
-                                false,
-                            );
-                        }
+                        // 未登录也照样铺这条底，不然「未登录」三个字是直接浮在立绘上的。
+                        let name_right = av.left() - 0.01;
+                        let (label, label_size) = match &get_data().me {
+                            Some(me) => (me.name.clone(), 0.54),
+                            None => (tl!("not-logged-in").to_string(), 0.5),
+                        };
+                        let mut t0 = ui.text(&label).pos(name_right, panel.center().y).anchor(1., 0.5).size(label_size);
+                        let text_w = t0.measure().w;
+                        drop(t0);
+                        let bar_x = name_right - text_w - panel.h * slope - 0.01;
+                        let bar_right = av.left() + av.h * slope + 0.02;
+                        prpr::ext::draw_parallelogram(
+                            Rect::new(bar_x, panel.y, bar_right - bar_x, panel.h),
+                            None,
+                            bar_c,
+                            false,
+                        );
                         prpr::ext::draw_parallelogram(panel, None, bar_c, false);
                         // 白色 RKS 条 + 黑字
                         prpr::ext::draw_parallelogram(sub, None, WHITE, false);
@@ -984,12 +987,9 @@ impl Page for HomePage {
                             };
                             prpr::ext::draw_parallelogram(av, Some((*tex, tex_rect)), WHITE, true);
                         }
-                        // 名字
-                        if let Some(me) = &get_data().me {
-                            prpr::ext::draw_text_aligned(ui, &me.name, av.left() - 0.01, panel.center().y, (1., 0.5), 0.54, WHITE);
-                        } else {
-                            prpr::ext::draw_text_aligned(ui, &tl!("not-logged-in"), av.left() - 0.01, panel.center().y, (1., 0.5), 0.5, semi_white(0.8));
-                        }
+                        // 名字 / 未登录
+                        let label_color = if get_data().me.is_some() { WHITE } else { semi_white(0.8) };
+                        prpr::ext::draw_text_aligned(ui, &label, name_right, panel.center().y, (1., 0.5), label_size, label_color);
                     });
                 });
             });
