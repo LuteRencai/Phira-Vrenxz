@@ -20,6 +20,9 @@ pub use anim::{Anim, AnimFloat, AnimVector, Keyframe};
 mod block;
 pub use block::{block_touch_blocked, touch_inset_world, BlockArea, BlockMoveEvent, BlockPhase, BlockRotateEvent, BlockScaleEvent, BlockTransform};
 
+mod easing_curve;
+pub use easing_curve::{CustomEasing, EasingCurve, PreparedCurve};
+
 mod block_shader;
 pub(crate) use block_shader::prepare_block_effects;
 pub(crate) use block_shader::{prepare_block_geometry, clear_prepared_block_geometry};

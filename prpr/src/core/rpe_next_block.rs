@@ -4,6 +4,8 @@ use super::{Vector, Zone};
 use anyhow::{ensure, Context, Result};
 use serde::Deserialize;
 
+use super::easing_curve::{CustomEasing, PreparedCurve};
+
 const EPS: f64 = 1e-9;
 const UNIT: f64 = 2. / 1350.;
 
@@ -106,6 +108,9 @@ struct Event {
     transform_end: Option<f64>,
     #[serde(default)]
     transform_step: bool,
+    /// RPE 2.5 的手绘缓动曲线，给了就优先于 easingType / bezier。
+    #[serde(default)]
+    custom_easing: Option<CustomEasing>,
 }
 
 #[derive(Default, Deserialize)]
@@ -200,6 +205,7 @@ struct TimedEvent {
     start: f64,
     end: f64,
     prefix: Affine,
+    curve: Option<PreparedCurve>,
 }
 struct Track {
     events: Vec<TimedEvent>,
@@ -218,17 +224,24 @@ impl Track {
             let end = tempo.time(data.end_time)?;
             ensure!(start <= end, "event starts after its end");
             ensure!(data.start.is_finite() && data.end.is_finite(), "non-finite event value");
-            ensure!((1..=29).contains(&data.easing_type), "easingType must be 1..29");
-            ensure!(data.easing_left >= 0. && data.easing_right <= 1. && data.easing_left < data.easing_right, "invalid easing bounds");
-            ensure!(!data.inst.get()? || data.start == data.end, "inst requires equal start/end values");
-            if data.bezier.get()? {
+            let curve = data.custom_easing.as_ref().and_then(|it| it.prepare());
+            // 手绘曲线的谱面往往不写 easingType，此时内置缓动的那些约束不适用。
+            if curve.is_none() {
+                ensure!((1..=29).contains(&data.easing_type), "easingType must be 1..29");
                 ensure!(
-                    data.bezier_points.iter().all(|v| v.is_finite())
-                        && (0. ..=1.).contains(&data.bezier_points[0])
-                        && (0. ..=1.).contains(&data.bezier_points[2]),
-                    "invalid bezierPoints"
+                    data.easing_left >= 0. && data.easing_right <= 1. && data.easing_left < data.easing_right,
+                    "invalid easing bounds"
                 );
+                if data.bezier.get()? {
+                    ensure!(
+                        data.bezier_points.iter().all(|v| v.is_finite())
+                            && (0. ..=1.).contains(&data.bezier_points[0])
+                            && (0. ..=1.).contains(&data.bezier_points[2]),
+                        "invalid bezierPoints"
+                    );
+                }
             }
+            ensure!(!data.inst.get()? || data.start == data.end, "inst requires equal start/end values");
             if axis.anchored() {
                 let a = data.anchor.context("missing transform anchor")?;
                 ensure!(a.x.is_finite() && a.y.is_finite(), "invalid anchor");
@@ -245,6 +258,7 @@ impl Track {
                 start,
                 end,
                 prefix: Affine::identity(),
+                curve,
             });
         }
         // Stable sorting preserves the order of instantaneous cumulative steps.
@@ -280,7 +294,9 @@ impl Track {
         } else {
             ((time - entry.start) / (entry.end - entry.start)).clamp(0., 1.)
         };
-        let eased = if e.bezier.get().unwrap() {
+        let eased = if let Some(curve) = &entry.curve {
+            curve.eval(p)
+        } else if e.bezier.get().unwrap() {
             bezier_progress(p, e.bezier_points)
         } else {
             let f = |v: f64| curve(e.easing_type, v);

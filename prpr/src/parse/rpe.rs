@@ -11,9 +11,9 @@ use super::pgr::{parse_block_areas, PgrBlockArea};
 use crate::{
     core::{
         Anim, AnimFloat, AnimVector, BezierTween, BlockArea, BlockMoveEvent, BlockRotateEvent, BlockScaleEvent, BpmList, Chart, ChartExtra,
-        ChartSettings, ClampedTween, CtrlObject, GeneralIntTween, GifFrames, HitSoundMap, IntClampedTween, IntStaticTween, JudgeLine,
-        JudgeLineCache, JudgeLineKind, Keyframe, Note, NoteKind, Object, StaticTween, Triple, TweenFunction, Tweenable, UIElement, Vector,
-        EPS, HEIGHT_RATIO,
+        ChartSettings, ClampedTween, CtrlObject, CustomEasing, GeneralIntTween, GifFrames, HitSoundMap, IntClampedTween, IntStaticTween, JudgeLine,
+        JudgeLineCache, JudgeLineKind, Keyframe, Note, NoteKind, Object, PreparedCurve, StaticTween, Triple, TweenFunction, Tweenable, UIElement,
+        Vector, EPS, HEIGHT_RATIO,
     },
     ext::{NotNanExt, SafeTexture},
     fs::FileSystem,
@@ -78,6 +78,22 @@ struct RPEEvent<T = f32> {
     end: T,
     start_time: Triple,
     end_time: Triple,
+    /// RPE 2.5 的手绘缓动曲线，给了就优先于 easingType / bezier。
+    #[serde(default)]
+    custom_easing: Option<CustomEasing>,
+}
+
+/// `customEasing` 曲线包成 tween：x 是事件内进度，y 是归一化后的缓动输出（可过冲）。
+struct CustomEasingTween(PreparedCurve);
+
+impl TweenFunction for CustomEasingTween {
+    fn y(&self, x: f32) -> f32 {
+        self.0.eval(x as f64) as f32
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
 }
 
 impl<T> RPEEvent<T> {
@@ -88,6 +104,9 @@ impl<T> RPEEvent<T> {
     }
 
     pub fn tween(&self, bezier_map: &BezierMap) -> Arc<dyn TweenFunction> {
+        if let Some(curve) = self.custom_easing.as_ref().and_then(|it| it.prepare()) {
+            return Arc::new(CustomEasingTween(curve));
+        }
         let tween = RPE_TWEEN_MAP.get(self.easing_type.max(1) as usize).copied().unwrap_or(RPE_TWEEN_MAP[0]);
         let left = self.easing_left.clamp(0., 1.);
         let right = self.easing_right.clamp(0., 1.);
@@ -461,9 +480,11 @@ fn parse_speed_events(r: &mut BpmList, rpe: &[RPEEventLayer], bezier_map: &Bezie
 
             push_kf(cursor, start_time, StaticTween::get_rc(2), last_speed);
             if end_time > start_time + EPS {
-                if event.easing_type == 0 {
+                // 给了手绘曲线就按曲线积分，不再套 easingType 的线性特例。
+                let custom = event.custom_easing.as_ref().and_then(|it| it.prepare()).is_some();
+                if !custom && event.easing_type == 0 {
                     push_kf(start_time, end_time, StaticTween::get_rc(2), start_speed);
-                } else if event.easing_type <= 1 {
+                } else if !custom && event.easing_type <= 1 {
                     if start_speed * end_speed < 0. {
                         let x = start_speed / (start_speed - end_speed);
                         let mid = f64::tween(&start_time, &end_time, x);
