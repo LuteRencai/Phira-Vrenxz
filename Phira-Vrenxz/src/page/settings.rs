@@ -3869,6 +3869,8 @@ struct CustomList {
     show_acc_btn: DRectButton,
     /// 进入 HUD 自定义编辑模式（从 General 移入）。
     hud_btn: DRectButton,
+    /// [老 UI] 主页回到 1.3.3PRO 之前的排布
+    legacy_home_ui_btn: DRectButton,
     home_bg_btn: ChooseButton,
     font_btn: ChooseButton,
     import_font_btn: DRectButton,
@@ -3877,7 +3879,7 @@ struct CustomList {
 }
 impl CustomList {
     /// 左栏必须正好放下「内置主页背景 … 重置背景」这些行，剩余行才从右栏开始。
-    const LEFT_ROWS: usize = 10;
+    const LEFT_ROWS: usize = 11;
     pub fn new() -> Self {
         Self {
             custom_bg_btn: DRectButton::new(),
@@ -3898,6 +3900,7 @@ impl CustomList {
             show_combo_btn: DRectButton::new(),
             show_acc_btn: DRectButton::new(),
             hud_btn: DRectButton::new(),
+            legacy_home_ui_btn: DRectButton::new(),
             home_bg_btn: ChooseButton::new()
                 .with_options(vec![
                     tl!("item-home-bg-default").to_string(),
@@ -3970,6 +3973,12 @@ impl CustomList {
         vec![
             // ---- 左栏 ----
             row_choose(tl!("item-home-bg"), None, &mut self.home_bg_btn, 0.22),
+            row_switch(
+                tl!("custom-legacy-home-ui"),
+                Some(tl!("custom-legacy-home-ui-sub")),
+                &mut self.legacy_home_ui_btn,
+                config.legacy_home_ui,
+            ),
             row_switch(tl!("custom-show-score"), None, &mut self.show_score_btn, config.show_score),
             row_switch(tl!("custom-show-combo"), None, &mut self.show_combo_btn, config.show_combo),
             row_switch(tl!("custom-show-acc"), None, &mut self.show_acc_btn, config.show_acc),
@@ -4113,6 +4122,10 @@ impl CustomList {
         }
         if self.custom_crash_btn.touch(touch, t) {
             self.custom_crash_requested = true;
+            return Ok(Some(true));
+        }
+        if self.legacy_home_ui_btn.touch(touch, t) {
+            config.legacy_home_ui ^= true;
             return Ok(Some(true));
         }
         if self.show_score_btn.touch(touch, t) {

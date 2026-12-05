@@ -132,6 +132,8 @@ about-content =
 
 custom-section-appearance = 介面外觀
 custom-ui-scale = UI 縮放
+custom-legacy-home-ui = 舊版主頁介面
+custom-legacy-home-ui-sub = 1.3.3PRO 之前的排布
 custom-show-score = 顯示分數
 custom-show-combo = 顯示連擊
 custom-show-acc = 顯示準確率

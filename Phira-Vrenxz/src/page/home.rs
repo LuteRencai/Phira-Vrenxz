@@ -439,10 +439,17 @@ impl HomePage {
         // 字标：起手就是开屏那一份（居中、大号），点进主页后收到左上角变小。
         // 起始位置/字号必须和开屏完全一致，切换那一刻才不会跳。
         let e = self.appear(rt, 0.0, 0.5);
+        let legacy = get_data().config.legacy_home_ui;
         s.render_fader(ui, |ui| {
             let size0 = if cfg!(target_os = "ios") { 1.28 } else { 1.50 };
             let size1 = if cfg!(target_os = "ios") { 0.52 } else { 0.58 };
             let cx0 = crate::splash_ui::sx(crate::splash_ui::CONTENT_CX);
+            if legacy {
+                // ==== 老 UI（1.3.3PRO 之前）====
+                // 字标就停在开屏原位，不缩到左上角。
+                crate::splash_ui::draw_logo(ui, cx0, -0.02, size0, 1.0);
+                return;
+            }
             let x_from = cx0 - crate::splash_ui::logo_width(ui, size0) * 0.5;
             let x_to = -0.945;
             let y_from = -0.02;
@@ -456,14 +463,15 @@ impl HomePage {
         // 菜单列：与字标同宽，右端和字标右缘对齐
         let x0 = crate::splash_ui::sx(0.620);
         let x1 = crate::splash_ui::sx(0.940);
-        // 字标缩到左上角后，菜单回到竖直居中，并且从下方滑上来
+        // 字标缩到左上角后，菜单回到竖直居中，并且从下方滑上来；
+        // 老 UI 则固定在字标下方（1.3.3PRO 之前的位置），不滑入。
         let e_menu = self.appear(rt, 0.06, 0.42);
-        let menu_top = -0.05 + (1. - e_menu) * 0.22;
+        let menu_top = if legacy { 0.112 } else { -0.05 + (1. - e_menu) * 0.22 };
 
         // ==== 游玩（主按钮）====
         // 右侧对齐线（红线）：斜边斜率 = MENU_SKEW，从「游玩」右上角往下延伸。
         // 每块的右边缘都落在这条线上——不越线，也不留缝。
-        let h_play = 0.125;
+        let h_play = if legacy { 0.135 } else { 0.125 };
         let line_x = x1 + h_play * MENU_SKEW; // 红线在 menu_top 处的 x
         let line_at = |y: f32| line_x - (y - menu_top) * MENU_SKEW;
         // 矩形的右边界：让它的斜边（右上角→右下角）正好压在这条红线上
@@ -493,10 +501,11 @@ impl HomePage {
         // ==== 第二行：查分 + 消息 / 成就 / 资源包 / 设置（同一行，右端对齐）====
         let btn = 0.088;
         let gap = 0.024;
-        let row_y = r_play.bottom() + 0.015;
-        // 右角对齐：每块都按自己的斜切量往回让，右上角统一落在 line_x 上
+        let row_y = r_play.bottom() + if legacy { 0.042 } else { 0.015 };
+        // 右角对齐：每块都按自己的斜切量往回让，右上角统一落在 line_x 上；
+        // 老 UI 保持 1.3.3PRO 之前的算法，右端点直接落在 x1。
         let score_w = 0.11;
-        let r_set = Rect::new(right_of(row_y, btn) - btn, row_y, btn, btn);
+        let r_set = Rect::new(if legacy { x1 - btn } else { right_of(row_y, btn) - btn }, row_y, btn, btn);
         let r_res = Rect::new(r_set.x - gap - btn, row_y, btn, btn);
         let r_ach = Rect::new(r_res.x - gap - btn, row_y, btn, btn);
         let r_msg = Rect::new(r_ach.x - gap - btn, row_y, btn, btn);
@@ -548,6 +557,8 @@ impl HomePage {
                     draw_icon(ui, r_set, &self.icons.settings, false, 0.36);
                 });
 
+                // ==== 查分 + 小游戏（老 UI 下不存在这两行）====
+                if !legacy {
                 // ==== 查分（第二行最左，和四个图标同一行，右端同样压在 x1 上）====
                 let r_score = prpr::hud::slot_or(ui, "home", "score", prpr::hud::Cap(true, true, true), r_score);
                 self.btn_score.build_para(ui, t, r_score, r_score.h * MENU_SKEW, |ui, _| {
@@ -580,6 +591,7 @@ impl HomePage {
                         .color(semi_white(0.8))
                         .draw();
                 });
+                }
             });
         });
         });
@@ -612,6 +624,7 @@ impl Page for HomePage {
     }
 
     fn touch(&mut self, touch: &Touch, s: &mut SharedState) -> Result<bool> {
+        let legacy = get_data().config.legacy_home_ui;
         if self.sf.transiting() {
             return Ok(true);
         }
@@ -673,11 +686,11 @@ impl Page for HomePage {
             self.next_page = Some(NextPage::Overlay(Box::new(AchievementPage::new()?)));
             return Ok(true);
         }
-        if self.btn_minigame.touch(touch, t) {
+        if !legacy && self.btn_minigame.touch(touch, t) {
             self.next_page = Some(NextPage::Overlay(Box::new(MinigamePage::new(Arc::clone(&self.icons)))));
             return Ok(true);
         }
-        if self.btn_score.touch(touch, t) {
+        if !legacy && self.btn_score.touch(touch, t) {
             self.next_page = Some(NextPage::Overlay(Box::new(PhiScorePage::new())));
             return Ok(true);
         }
@@ -693,7 +706,7 @@ impl Page for HomePage {
         //     }
         //     return Ok(true);
         // }
-    if self.btn_user.touch(touch, t) {
+    if !legacy && self.btn_user.touch(touch, t) {
         if let Some(me) = &get_data().me {
             self.need_back = true;
             self.sf.goto(t, ProfileScene::new(me.id, self.icons.user.clone(), s.icons.clone()));
@@ -912,6 +925,9 @@ impl Page for HomePage {
 
         self.render_home(ui, s);
 
+        // 老 UI（1.3.3PRO 之前）没有右上角用户条
+        let legacy = get_data().config.legacy_home_ui;
+        if !legacy {
         // 入场：跟结算页同一条曲线 (1 - ran)^3，从右侧滑入，只动 x 不缩放
         let e_user = ((rtime - 0.1) / 1.2).clamp(0., 1.);
         let dx_user = (1. - e_user).powi(3) * 2.;
@@ -1006,6 +1022,7 @@ impl Page for HomePage {
                 self.beian_btn.set(ui, r);
             }
         });
+        }
 
         self.login.render(ui, t);
         #[cfg(feature = "hykb")]

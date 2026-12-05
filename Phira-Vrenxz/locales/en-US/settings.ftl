@@ -159,6 +159,8 @@ about-content =
 
 custom-section-appearance = Appearance
 custom-ui-scale = UI Scale
+custom-legacy-home-ui = Legacy Home UI
+custom-legacy-home-ui-sub = Layout from before 1.3.3PRO
 custom-show-score = Show Score
 custom-show-combo = Show Combo
 custom-show-acc = Show Accuracy

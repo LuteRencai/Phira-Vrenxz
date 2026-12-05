@@ -210,6 +210,8 @@ about-content =
 
 custom-section-appearance = 界面外观
 custom-ui-scale = UI 比例
+custom-legacy-home-ui = 老版主页界面
+custom-legacy-home-ui-sub = 1.3.3PRO 之前的排布
 custom-show-score = 显示分数
 custom-show-combo = 显示连击
 custom-show-acc = 显示准确率
