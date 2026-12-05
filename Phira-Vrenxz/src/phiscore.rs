@@ -459,40 +459,38 @@ pub(crate) fn encode_path(s: &str) -> String {
     out
 }
 
+/// 本次运行内的曲绘缓存：只放内存，不落盘。
+/// 查分曲绘一律走网络，本地不留副本（`data/phi_ill` 里的旧缓存不再读写）。
+fn ill_mem() -> &'static std::sync::Mutex<HashMap<String, std::sync::Arc<image::RgbaImage>>> {
+    static MEM: OnceLock<std::sync::Mutex<HashMap<String, std::sync::Arc<image::RgbaImage>>>> = OnceLock::new();
+    MEM.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+}
+
 async fn load_ill(
     client: &reqwest::Client,
     id: &str,
 ) -> Option<std::sync::Arc<image::RgbaImage>> {
-    let dir = ill_dir()?;
-    let _ = std::fs::create_dir_all(&dir);
-    let safe: String = id
-        .chars()
-        .map(|c| if "\\/:*?\"<>|".contains(c) { '_' } else { c })
-        .collect();
-    let path = dir.join(format!("{safe}.png"));
-    let bytes = match std::fs::read(&path) {
-        Ok(b) => b,
-        Err(_) => {
-            let enc = encode_path(id);
-            let mut got: Option<Vec<u8>> = None;
-            for base in [ILL_DIRECT, ILL_PROXY] {
-                let url = format!("{base}/{enc}.png");
-                if let Ok(resp) = client.get(&url).send().await {
-                    if resp.status().is_success() {
-                        if let Ok(b) = resp.bytes().await {
-                            got = Some(b.to_vec());
-                            break;
-                        }
-                    }
+    if let Some(img) = ill_mem().lock().ok().and_then(|m| m.get(id).cloned()) {
+        return Some(img);
+    }
+    let enc = encode_path(id);
+    let mut got: Option<Vec<u8>> = None;
+    for base in [ILL_DIRECT, ILL_PROXY] {
+        let url = format!("{base}/{enc}.png");
+        if let Ok(resp) = client.get(&url).send().await {
+            if resp.status().is_success() {
+                if let Ok(b) = resp.bytes().await {
+                    got = Some(b.to_vec());
+                    break;
                 }
             }
-            let b = got?;
-            let _ = std::fs::write(&path, &b);
-            b
         }
-    };
-    let img = image::load_from_memory(&bytes).ok()?.into_rgba8();
-    Some(std::sync::Arc::new(img))
+    }
+    let img = std::sync::Arc::new(image::load_from_memory(&got?).ok()?.into_rgba8());
+    if let Ok(mut m) = ill_mem().lock() {
+        m.insert(id.to_string(), img.clone());
+    }
+    Some(img)
 }
 
 /// 给前 33 条补曲绘；失败就算了，卡片会退回纯色底
