@@ -93,7 +93,14 @@ pub fn register() {
     let filter = if std::env::var("RUST_LOG").is_ok() {
         EnvFilter::from_default_env()
     } else {
-        EnvFilter::try_new("hyper=info,rustls=info,debug").unwrap()
+        // 默认「依赖库只留 warn，自己的 crate 留 info」。
+        // 之前是 debug 全开：symphonia 解音频会逐字节打 probe 日志，切到带穹顶/视频背景的
+        // 页面时 BGM/音效重新加载，一次就刷几十上百行；reqwest / gilrs 也一样刷。
+        // 需要看依赖库细节时用 RUST_LOG=debug 启动即可覆盖这里。
+        EnvFilter::try_new(
+            "warn,prpr=info,prpr_miniquad=info,phira_vrenxz=info,symphonia=warn,symphonia_core=warn,symphonia_format_ogg=warn,symphonia_codec_vorbis=warn,symphonia_bundle_mp3=warn,reqwest=warn,hyper=warn,rustls=warn,gilrs=warn",
+        )
+        .unwrap()
     };
     tracing_subscriber::registry().with(CustomLayer).with(filter).init();
 }
