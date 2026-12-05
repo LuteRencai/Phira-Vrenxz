@@ -443,7 +443,7 @@ impl HomePage {
             let x_from = cx0 - crate::splash_ui::logo_width(ui, size0) * 0.5;
             let x_to = -0.945;
             let y_from = -0.02;
-            let y_to = -ui.top + 0.235;
+            let y_to = -ui.top + 0.090;
             let size = size0 + (size1 - size0) * e;
             let x = x_from + (x_to - x_from) * e;
             let cy = y_from + (y_to - y_from) * e;
@@ -456,7 +456,7 @@ impl HomePage {
         let w = x1 - x0;
         // 字标缩到左上角后，菜单回到竖直居中，并且从下方滑上来
         let e_menu = self.appear(rt, 0.06, 0.42);
-        let menu_top = -0.16 + (1. - e_menu) * 0.22;
+        let menu_top = -0.11 + (1. - e_menu) * 0.22;
 
         // ==== 游玩（主按钮）====
         let h_play = 0.125;
