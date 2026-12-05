@@ -57,6 +57,10 @@ pub struct HomePage {
     btn_user: DRectButton,
     btn_message: DRectButton,
     btn_achievements: DRectButton,
+    // 1.3.3PRO 新功能入口（1.3.2 原版主页没有这三项）
+    btn_score: DRectButton,
+    btn_minigame: DRectButton,
+    btn_challenge: DRectButton,
 
     next_page: Option<NextPage>,
 
@@ -121,6 +125,9 @@ impl HomePage {
             btn_user: DRectButton::new().with_delta(-0.003),
             btn_message: DRectButton::new().with_delta(-0.004).with_elevation(0.),
             btn_achievements: DRectButton::new().with_delta(-0.004).with_elevation(0.),
+            btn_score: DRectButton::new().with_delta(-0.004).with_elevation(0.),
+            btn_minigame: DRectButton::new().with_delta(-0.004).with_elevation(0.),
+            btn_challenge: DRectButton::new().with_delta(-0.004).with_elevation(0.),
 
             next_page: None,
 
@@ -348,6 +355,61 @@ impl HomePage {
                 });
             });
         });
+
+        // ==== 1.3.3PRO 新功能入口（查分 / 小游戏 / 课题）====
+        // 1.3.2 原版主页只有游玩、消息、成就、资源包、设置，这里在图标行上方
+        // 补一行胶囊按钮，样式沿用原版深色半透明块，点击后进入新版对应页面。
+        let pill_h = 0.085;
+        let pill_gap = 0.02;
+        let pill_y = bottom_y - pill_h - 0.03;
+        let pill_w = [0.16f32, 0.21, 0.16];
+        let pill_total: f32 = pill_w.iter().sum::<f32>() + pill_gap * (pill_w.len() - 1) as f32;
+        let mut pill_x = -pill_total / 2.;
+        let r_score = Rect::new(pill_x, pill_y, pill_w[0], pill_h);
+        pill_x += pill_w[0] + pill_gap;
+        let r_minigame = Rect::new(pill_x, pill_y, pill_w[1], pill_h);
+        pill_x += pill_w[1] + pill_gap;
+        let r_challenge = Rect::new(pill_x, pill_y, pill_w[2], pill_h);
+
+        // 与图标行同一套出现动画
+        fn render_pill(ui: &mut Ui, t: f32, btn: &mut DRectButton, r: Rect, label: &str) {
+            btn.render_shadow(ui, r, t, |ui, path| {
+                ui.fill_path(&path, semi_black(0.2));
+                ui.text(label)
+                    .pos(r.center().x, r.center().y)
+                    .anchor(0.5, 0.5)
+                    .size(0.32)
+                    .draw();
+            });
+        }
+
+        s.render_fader(ui, |ui| {
+            ui.scope(|ui| {
+                ui.dx(dx_msg);
+                ui.dy(dy_msg);
+                ui.alpha(p_msg, |ui| {
+                    render_pill(ui, t, &mut self.btn_score, r_score, "查分");
+                });
+            });
+        });
+        s.render_fader(ui, |ui| {
+            ui.scope(|ui| {
+                ui.dx(dx_msg);
+                ui.dy(dy_msg);
+                ui.alpha(p_msg, |ui| {
+                    render_pill(ui, t, &mut self.btn_minigame, r_minigame, "小游戏");
+                });
+            });
+        });
+        s.render_fader(ui, |ui| {
+            ui.scope(|ui| {
+                ui.dx(dx_msg);
+                ui.dy(dy_msg);
+                ui.alpha(p_msg, |ui| {
+                    render_pill(ui, t, &mut self.btn_challenge, r_challenge, "课题");
+                });
+            });
+        });
     }
 }
 
@@ -402,6 +464,26 @@ impl Page for HomePage {
         }
         if self.btn_achievements.touch(touch, t) {
             self.next_page = Some(NextPage::Overlay(Box::new(AchievementPage::new()?)));
+            return Ok(true);
+        }
+        // 1.3.3PRO 新功能入口：直接进入新版页面
+        if self.btn_score.touch(touch, t) {
+            self.next_page = Some(NextPage::Overlay(Box::new(crate::page::PhiScorePage::new())));
+            return Ok(true);
+        }
+        if self.btn_minigame.touch(touch, t) {
+            self.next_page = Some(NextPage::Overlay(Box::new(crate::page::MinigamePage::new(Arc::clone(
+                &self.icons,
+            )))));
+            return Ok(true);
+        }
+        if self.btn_challenge.touch(touch, t) {
+            let mut all = s.charts_local.clone();
+            all.extend(s.charts_builtin.iter().cloned());
+            self.next_page = Some(NextPage::Overlay(Box::new(crate::page::ChallengePage::new(
+                Arc::clone(&self.icons),
+                all,
+            )?)));
             return Ok(true);
         }
     if self.btn_user.touch(touch, t) {

@@ -150,6 +150,10 @@ pub struct SettingsPage {
     save_time: f32,
 
     icon: SafeTexture,
+    /// 语言图标，用于跳转新版设置页时再传一份
+    icon_lang: SafeTexture,
+    /// 待跳转的页面（老设置页里打开新版设置页用）
+    pending: Option<NextPage>,
 }
 
 impl SettingsPage {
@@ -157,7 +161,7 @@ impl SettingsPage {
 
     pub fn new(icon: SafeTexture, icon_lang: SafeTexture) -> Self {
         Self {
-            list_general: GeneralList::new(icon_lang),
+            list_general: GeneralList::new(icon_lang.clone()),
             list_audio: AudioList::new(),
             list_chart: ChartList::new(),
             list_custom: CustomList::new(),
@@ -176,6 +180,8 @@ impl SettingsPage {
             save_time: f32::INFINITY,
 
             icon,
+            icon_lang,
+            pending: None,
         }
     }
 }
@@ -225,6 +231,14 @@ impl Page for SettingsPage {
                 self.save_time = t;
             }
             self.scroll.y_scroller.halt();
+            return Ok(true);
+        }
+        // 老设置页 → 新版设置页（账号 / 视觉 HUD / 回放 / 插件 等 1.3.3PRO 后新增功能）
+        if self.list_custom.take_open_new_settings() {
+            self.pending = Some(NextPage::Overlay(Box::new(crate::page::SettingsPage::new(
+                self.icon.clone(),
+                self.icon_lang.clone(),
+            ))));
             return Ok(true);
         }
         Ok(false)
@@ -281,6 +295,9 @@ impl Page for SettingsPage {
     }
 
     fn next_page(&mut self) -> NextPage {
+        if let Some(p) = self.pending.take() {
+            return p;
+        }
         if matches!(self.tabs.selected(), SettingListType::Audio) {
             return self.list_audio.next_page().unwrap_or_default();
         }
@@ -1553,6 +1570,8 @@ struct CustomList {
     home_menu_y_slider: Slider,
     old_home_btn: DRectButton,
     legacy_ui_btn: DRectButton,
+    new_settings_btn: DRectButton,
+    open_new_settings: bool,
 }
 
 impl CustomList {
@@ -1586,11 +1605,17 @@ impl CustomList {
             home_menu_y_slider: Slider::new(-0.5..0.5, 0.01),
             old_home_btn: DRectButton::new(),
             legacy_ui_btn: DRectButton::new(),
+            new_settings_btn: DRectButton::new(),
+            open_new_settings: false,
         }
     }
 
     pub fn take_custom_crash_request(&mut self) -> bool {
         std::mem::take(&mut self.custom_crash_requested)
+    }
+
+    pub fn take_open_new_settings(&mut self) -> bool {
+        std::mem::take(&mut self.open_new_settings)
     }
 
     pub fn top_touch(&mut self, _touch: &Touch, _t: f32) -> bool {
@@ -1709,6 +1734,10 @@ impl CustomList {
             show_message(tl!("old-home-restart")).ok();
             return Ok(Some(true));
         }
+        if self.new_settings_btn.touch(touch, t) {
+            self.open_new_settings = true;
+            return Ok(Some(false));
+        }
         Ok(None)
     }
 
@@ -1788,6 +1817,12 @@ impl CustomList {
 
         let data = get_data();
         let config = &data.config;
+
+        h += render_section_title(ui, "1.3.3PRO 新增设置");
+        item! {
+            render_title(ui, "账号 / HUD / 回放 / 插件", Some("这些设置在新版界面里，点击右侧进入".into()));
+            self.new_settings_btn.render_text(ui, rr, t, "打开", 0.5, true);
+        }
 
         h += render_section_title(ui, tl!("custom-section-appearance"));
         item! {
