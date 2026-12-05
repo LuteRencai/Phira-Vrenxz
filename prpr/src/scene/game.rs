@@ -910,7 +910,8 @@ impl GameScene {
             noise_mod: res.config.noise_zone(),
             noise_zones: Vec::new(),
             noise_damage: HashMap::new(),
-            noise_idle: 0.,
+            // [噪域模式] 必须按住才能打：开局给 0.6s 缓冲，之后没按住就按 idle 判定暂停
+            noise_idle: -0.6,
             crash_sfx,
             fail_timer: None,
             retries_left: res.config.auto_retry,
@@ -1410,8 +1411,8 @@ impl GameScene {
     }
 
     /// [噪域模式] 每帧刷新噪域：Note 当前位置 = 判定线变换 × Note 自身变换的原点；
-    /// 指针（PC 鼠标 / 手机手指）落在噪域内扣 10 HP（同一噪域 0.6s 内不重复扣），
-    /// PC 上鼠标移出游戏窗口、手机上手指离开屏幕，都会强制暂停。
+    /// 指针（PC 鼠标左键按住 / 手机按住手指）落在噪域内扣 10 HP（同一噪域 0.6s 内不重复扣）。
+    /// 必须一直按住：松开鼠标 / 抬起手指（PC 上还有窗口失焦）都会强制暂停。
     fn update_noise_zone(&mut self, tm: &mut TimeManager) -> Result<()> {
         self.noise_zones.clear();
         self.chart.mod_zones.clear();
@@ -1488,20 +1489,13 @@ impl GameScene {
             }
         }
 
-        // 手指 / 鼠标位置：屏幕 (x, y) → 谱面坐标 (x, -y)
-        let mut points: Vec<Vector> = crate::judge::Judge::get_touches()
+        // 手指 / 按下中的鼠标位置：屏幕 (x, y) → 谱面坐标 (x, -y)
+        // [必须按住] 只认真正按下的触点：桌面端悬停的鼠标指针不再算作手指，
+        // 松开鼠标 / 抬起手指即视为「没按住」，交给下面的 idle 判定强制暂停。
+        let points: Vec<Vector> = crate::judge::Judge::get_touches()
             .iter()
             .map(|it| Vector::new(it.position.x, -it.position.y))
             .collect();
-        // 桌面端：鼠标指针本身就是手指（不用按住），指针移出游戏窗口 = 松手
-        if points.is_empty() && cursor_in_game_window() {
-            let vp = get_viewport();
-            let (mx, my) = mouse_position();
-            let x = (mx - vp.0 as f32) / vp.2 as f32 * 2. - 1.;
-            let y = ((my - (screen_height() - (vp.1 + vp.3) as f32)) / vp.3 as f32 * 2. - 1.)
-                / (vp.2 as f32 / vp.3 as f32);
-            points.push(Vector::new(x, -y));
-        }
 
         // 碰噪域扣血：把指针变换进噪域自身坐标系做矩形判定
         const GRACE: f64 = 0.6;
@@ -1559,10 +1553,33 @@ impl GameScene {
         Ok(())
     }
 
+    /// [噪域模式] 结算分数折算：`血量/400 * 分数 + 分数/2`。
+    /// HP 上限是 200，所以满血 = 原分（1/2 + 200/400 = 1），血空 = 半分。
+    /// 关卡进行中的右上角分数也用同一套折算，掉血时能直接看见分数往下走。
+    fn noise_adjusted_score(&self, score: u32) -> u32 {
+        if !self.noise_mod || self.hp_max <= 0. {
+            return score;
+        }
+        let s = score as f64;
+        let hp = self.hp.max(0.) as f64;
+        let out = hp / 400. * s + s / 2.;
+        if out.is_finite() {
+            out.round().clamp(0., u32::MAX as f64) as u32
+        } else {
+            score
+        }
+    }
+
     fn ui(&mut self, ui: &mut Ui, tm: &mut TimeManager) -> Result<()> {
         let time = tm.now();
         let p = self.pause_button_progress(tm);
         let pause_center = self.pause_button_center(p);
+        // [噪域模式] 右上角分数按 血量/400*分数 + 分数/2 折算显示（必须在借用 res 之前算）
+        let shown_score = if self.noise_mod {
+            self.noise_adjusted_score(self.judge.score())
+        } else {
+            self.judge.score()
+        };
         let res = &mut self.res;
         let eps = 2e-2 / res.aspect_ratio;
         let top = -1. / res.aspect_ratio;
@@ -1649,12 +1666,13 @@ impl GameScene {
             let score_slot = crate::hud::slot_or(ui, "game", "score", crate::hud::Cap(true, true, true), Rect::new(score_right - 0.75, score_top, 0.75, h + 0.3));
             let score_right = score_slot.right();
             let score_top = score_slot.y;
+            // [噪域模式] 右上角分数显示折算后的值，掉血立刻能看到
             let score = if res.config.roman_numerals {
-                format_number(self.judge.score() as u32, true, false)
+                format_number(shown_score as u32, true, false)
             } else if res.config.chinese_numerals {
-                format_number(self.judge.score() as u32, false, true)
+                format_number(shown_score as u32, false, true)
             } else {
-                format!("{:07}", self.judge.score())
+                format!("{:07}", shown_score)
             };
             let base_score_size = 0.8;
             let score_size = if res.config.roman_numerals || res.config.chinese_numerals {
@@ -2473,18 +2491,20 @@ impl GameScene {
             self.should_exit = true;
             return Ok(());
         }
-        let replay_result = {
-            let r = self.judge.result();
-            Some(crate::replay::ReplayResult {
-                score: r.score,
-                accuracy: r.accuracy,
-                max_combo: r.max_combo,
-                counts: r.counts,
-                full_combo: r.max_combo == r.num_of_notes && r.num_of_notes > 0,
-                early: r.early,
-                late: r.late,
-            })
-        };
+        // [噪域模式] 先把结算分数折算好，结算页 / 记录 / 上传走的都是这个值
+        let mut result = self.judge.result();
+        if self.noise_mod {
+            result.score = self.noise_adjusted_score(result.score);
+        }
+        let replay_result = Some(crate::replay::ReplayResult {
+            score: result.score,
+            accuracy: result.accuracy,
+            max_combo: result.max_combo,
+            counts: result.counts,
+            full_combo: result.max_combo == result.num_of_notes && result.num_of_notes > 0,
+            early: result.early,
+            late: result.late,
+        });
         if let Some(path) = crate::replay::finish(replay_result) {
             info!("replay saved: {}", path.display());
         }
@@ -2504,7 +2524,6 @@ impl GameScene {
                 }
             }
         }
-        let result = self.judge.result();
         let record = if self.track_skipped
             || self.dead
             || self.res.config.mods.intersects(Mods::UNRATED)
@@ -2556,7 +2575,7 @@ impl GameScene {
                     self.res.icon_proceed.clone(),
                     self.res.mod_icons.clone(),
                     self.res.info.clone(),
-                    self.judge.result(),
+                    result,
                     &self.res.config,
                     self.res.res_pack.ending.clone(),
                     self.upload_fn.as_ref().map(Arc::clone),
@@ -2953,6 +2972,10 @@ impl Scene for GameScene {
 
     fn resume(&mut self, tm: &mut TimeManager) -> Result<()> {
         if !matches!(self.state, State::Playing) {
+            // [噪域模式] 继续后给一小段缓冲，够玩家重新按下并按住，避免刚点完「继续」就又被判成没按住
+            if self.noise_mod {
+                self.noise_idle = -0.6;
+            }
             tm.resume();
             // 澶氫汉姝ｅ紡娓哥帺锛氬箍鎾€滃凡缁х画鈥濓紙涓庝笂闈㈢殑鐘舵€佸垏鎹竴涓€瀵瑰簲锛?
             notify_paused(self.pause_notify.as_ref(), false);
