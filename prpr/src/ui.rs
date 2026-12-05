@@ -474,8 +474,14 @@ impl DRectButton {
         if self.start_time.as_ref().is_some_and(|it| t > *it + Self::TIME) || PREFER_REDUCED_MOTION.load(Ordering::Relaxed) {
             self.start_time = None;
         }
+        // 必须夹在 [0, 1]：t 与 start_time 可能来自不同的时间基（切场景/回到页面后
+        // t 从 0 重新计时），差值会被放大成几十甚至上百。 `build` 里的缩放系数是
+        // `1 - (1 - p) * 0.04`，p 一旦越界就会变成负数，等于把按钮整块矩阵翻转 ——
+        // 表现就是按钮和文字先呈镜像/拉伸的「扭曲」状态，随着 t 追上 start_time 再
+        // 慢慢复原。夹紧后任何时间跳变都只影响一次动画进度。
         let p = if let Some(time) = &self.start_time {
-            (t - time) / Self::TIME
+            let p = (t - time) / Self::TIME;
+            if p.is_finite() { p.clamp(0., 1.) } else { 1. }
         } else {
             1.
         };

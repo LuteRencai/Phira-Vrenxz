@@ -1045,6 +1045,69 @@ pub extern "C" fn quad_main() {
         eprintln!("{msg}");
         return;
     }
+    // 内置谱面自检：`--probe-builtin`，不开窗、不进游戏，只按游戏内的 `builtin:` 解析
+    // 路径把每首内置谱面的 info / 曲绘 / 音频 / 谱面文件读一遍，打出来是哪首读不出来。
+    if std::env::args().any(|a| a == "--probe-builtin") {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let res = rt.block_on(async {
+            use prpr::fs::FileSystem;
+            let zip = crate::scene::open_builtin_level_zip()?;
+            let mut zip = zip;
+            let mut n = 0;
+            for entry in zip.list_dir("") {
+                let Some(dir) = entry.strip_suffix('/').filter(|it| !it.is_empty()) else {
+                    continue;
+                };
+                let dir = dir.to_owned();
+                let Ok(content) = zip.load_file(&format!("{dir}/Level.json")).await else {
+                    continue;
+                };
+                let Ok(data) = serde_json::from_slice::<Vec<serde_json::Value>>(&content) else {
+                    continue;
+                };
+                let Some(level) = data.iter().find_map(|v| v.get("level").and_then(|l| l.as_str())) else {
+                    continue;
+                };
+                for pez in level.split(',').map(|s| s.trim()).filter(|s| !s.is_empty()) {
+                    n += 1;
+                    let path = format!("builtin:{dir}/{pez}");
+                    let mut fs = match crate::scene::fs_from_path(&path) {
+                        Ok(it) => it,
+                        Err(err) => {
+                            eprintln!("[PROBE] {path}\n  fs ERR {err:#}");
+                            continue;
+                        }
+                    };
+                    let info = match prpr::fs::load_info(fs.as_mut()).await {
+                        Ok(it) => it,
+                        Err(err) => {
+                            eprintln!("[PROBE] {path}\n  info ERR {err:#}");
+                            continue;
+                        }
+                    };
+                    let illu = fs.load_file(&info.illustration).await.map(|b| b.len());
+                    let music = fs.load_file(&info.music).await.map(|b| b.len());
+                    let chart = fs.load_file(&info.chart).await.map(|b| b.len());
+                    eprintln!(
+                        "[PROBE] {path}\n  name={:?} illu={:?} music={:?} chart={:?}",
+                        info.name,
+                        illu.as_ref().map_err(|e| format!("{e:#}")),
+                        music.as_ref().map_err(|e| format!("{e:#}")),
+                        chart.as_ref().map_err(|e| format!("{e:#}")),
+                    );
+                }
+            }
+            eprintln!("[PROBE] done, {n} charts");
+            Ok::<(), anyhow::Error>(())
+        });
+        if let Err(err) = res {
+            eprintln!("[PROBE] failed: {err:#}");
+        }
+        return;
+    }
     macroquad::Window::from_config(build_global_window_conf(render_opts.as_ref()), async {
         if let Some(opts) = render_opts {
             if let Err(err) = render::run(opts).await {

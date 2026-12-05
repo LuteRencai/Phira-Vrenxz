@@ -4371,7 +4371,14 @@ impl Scene for SongScene {
 
         self.sf.render(ui, t);
 
-        if let Some(t0) = *prpr::scene::LAUNCH_FLASH.lock().unwrap() {
+        // 注意：先把 Option 拷出来，再进入 if let 分支。
+        // `if let Some(x) = *MUTEX.lock().unwrap() { ... }` 里 lock() 的守卫属于
+        // if let 的临时值，生命周期会延长到整个分支结束；分支内再 lock 同一把
+        // std::sync::Mutex 就会把自己锁死。加载页创建耗时超过 LAUNCH_FLASH_MAX
+        // （曲绘大 / 解码慢的谱面）时，选曲页正好走到「超时清掉白闪」这条分支，
+        // 于是整个渲染线程卡死在纯白那一帧 —— 表现就是点游玩后一直白屏不进游戏。
+        let flash = *prpr::scene::LAUNCH_FLASH.lock().unwrap();
+        if let Some(t0) = flash {
             let e = t as f64 - t0;
             if e >= LAUNCH_FLASH_MAX as f64 {
                 *prpr::scene::LAUNCH_FLASH.lock().unwrap() = None;
