@@ -11,7 +11,7 @@ mod pgr;
 pub use pgr::parse_phigros;
 
 mod rpe;
-pub use rpe::{lint, parse_rpe, RPE_HEIGHT, RPE_WIDTH};
+pub use rpe::{lint, parse_rpe, parse_rpe_with, RPE_HEIGHT, RPE_WIDTH};
 
 pub mod lyrics;
 

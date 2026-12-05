@@ -413,8 +413,9 @@ pub async fn spawn_task<R: Send + 'static>(f: impl FnOnce() -> Result<R> + Send 
     #[cfg(not(target_arch = "wasm32"))]
     {
         // The offline renderer has no Tokio reactor; run blocking file work
-        // inline instead of panicking in `spawn_blocking`.
-        if std::env::var_os("PHIRA_RENDER_SILENT").is_some() {
+        // inline instead of panicking in `spawn_blocking`.  同理，任何不在 Tokio
+        // runtime 里的调用（后台同步桥、主线程 pollster::block_on）也直接同步执行。
+        if std::env::var_os("PHIRA_RENDER_SILENT").is_some() || tokio::runtime::Handle::try_current().is_err() {
             return f();
         }
         tokio::task::spawn_blocking(f).await?

@@ -976,7 +976,12 @@ fn rpen_beat(v: &serde_json::Value) -> Option<f64> {
     Some(a[0].as_f64()? + a[1].as_f64()? / a[2].as_f64()?)
 }
 
-fn parse_rpen_effects(raw: &serde_json::Value, bpm: &mut BpmList) -> Vec<crate::core::Effect> {
+fn parse_rpen_effects(raw: &serde_json::Value, bpm: &mut BpmList, build: bool) -> Vec<crate::core::Effect> {
+    // 只在主线程（有 GL 上下文）构建 Effect：后台线程做谱面分析（PPSR 等）时
+    // load_material 会触发 miniquad 的 GL 线程断言直接 panic（crash.log 里 200+ 次）。
+    if !build {
+        return Vec::new();
+    }
     let mut events: Vec<&serde_json::Value> = Vec::new();
     for key in ["effects", "shaderEvents"] {
         events.extend(raw[key].as_array().into_iter().flatten());
@@ -1351,6 +1356,12 @@ fn parse_rpe_block_areas(r: &mut BpmList, list: Vec<RPEBlockArea>) -> Vec<BlockA
 }
 
 pub async fn parse_rpe(source: &str, fs: &mut dyn FileSystem, extra: ChartExtra, use_rpe_170_speed: bool) -> Result<Chart> {
+    parse_rpe_with(source, fs, extra, use_rpe_170_speed, true).await
+}
+
+/// `build_effects = false`：跳过 Effect 构建（需要 GL 上下文，只能在主线程），
+/// 供后台线程的谱面分析使用。
+pub async fn parse_rpe_with(source: &str, fs: &mut dyn FileSystem, extra: ChartExtra, use_rpe_170_speed: bool, build_effects: bool) -> Result<Chart> {
     let rpe: RPEChart = serde_json::from_str(source).with_context(|| ptl!("json-parse-failed"))?;
     let speed_mode = if rpe.meta.rpe_version >= 170 {
         SpeedEasingMode::Modern
@@ -1367,7 +1378,7 @@ pub async fn parse_rpe(source: &str, fs: &mut dyn FileSystem, extra: ChartExtra,
         .collect();
     let (block_areas, next_block_areas) = parse_embedded_blocks(rpe.block_area_list, &rpe.bpm_list, &layer_order)?;
     let mut r = BpmList::new(rpe.bpm_list.into_iter().map(|it| (it.start_time.beats(), it.bpm)).collect());
-    let global_effects = parse_rpen_effects(&raw_effects, &mut r);
+    let global_effects = parse_rpen_effects(&raw_effects, &mut r, build_effects);
     fn vec<T>(v: &Option<Vec<T>>) -> impl Iterator<Item = &T> {
         v.iter().flat_map(|it| it.iter())
     }

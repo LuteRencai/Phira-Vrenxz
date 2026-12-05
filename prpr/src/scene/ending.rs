@@ -468,7 +468,9 @@ impl Scene for EndingScene {
                 let bw = bh * 1456. / 194.; // 条宽（官方 7.5 倍条高）
                 let x_step = bw * 61. / 1456.; // 阶梯左移
                 let y_step = bh * 228. / 194.; // 阶梯下移
-                let band_right = 0.855; // 条 1 右缘
+                // 整体水平位置：用户反馈原来整体偏右，统一往左挪一点
+                let panel_dx = -0.07;
+                let band_right = 0.855 + panel_dx; // 条 1 右缘
                 let band_top = -0.677 * top; // 条 1 上缘
                 // ==== 三条结算条（SettleAccount）====
                 for row in 0..PER_PAGE {
@@ -552,7 +554,7 @@ impl Scene for EndingScene {
                 let sum_h = bh * 0.575;
                 let sum_w = sum_h * 6.22;
                 let band3_bottom = band_top + y_step * 2. + bh;
-                let sum_rect = Rect::new(0.471 - sum_w / 2., band3_bottom + 0.148 * top - sum_h / 2., sum_w, sum_h);
+                let sum_rect = Rect::new(0.471 + panel_dx - sum_w / 2., band3_bottom + 0.148 * top - sum_h / 2., sum_w, sum_h);
                 draw_parallelogram(sum_rect, None, c, true);
                 draw_text_aligned(ui, &format!("{:07}", ch.total_score), sum_rect.x + sum_w * 0.121, sum_rect.center().y, (0., 0.5), 0.98, WHITE);
                 let badge_s = bh * 1.35;
@@ -576,8 +578,8 @@ impl Scene for EndingScene {
                     let pg_cy = (sum_rect.bottom() + bh * 0.42).min(top - pg_h);
                     let prev_btn = Rect::new(sum_rect.x + sum_w * 0.12 - pg_w / 2., pg_cy - pg_h / 2., pg_w, pg_h);
                     let next_btn = Rect::new(sum_rect.x + sum_w * 0.88 - pg_w / 2., pg_cy - pg_h / 2., pg_w, pg_h);
-                    draw_parallelogram(prev_btn, None, Color::new(0.12, 0.13, 0.16, 1.), true);
-                    draw_parallelogram(next_btn, None, Color::new(0.12, 0.13, 0.16, 1.), true);
+                    draw_parallelogram(prev_btn, None, c, true);
+                    draw_parallelogram(next_btn, None, c, true);
                     let prev_color = if page > 0 { WHITE } else { Color::new(1., 1., 1., 0.35) };
                     let next_color = if page + 1 < pages { WHITE } else { Color::new(1., 1., 1., 0.35) };
                     draw_text_aligned(ui, "‹", prev_btn.center().x, prev_btn.center().y, (0.5, 0.5), 0.30, prev_color);

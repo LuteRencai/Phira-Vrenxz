@@ -630,11 +630,12 @@ impl GameScene {
         let chart = match format {
             ChartFormat::Pec => crate::parse::parse_pec(&String::from_utf8_lossy(&bytes), ChartExtra::default())?,
             ChartFormat::Pgr => crate::parse::parse_phigros(&String::from_utf8_lossy(&bytes), ChartExtra::default())?,
-            ChartFormat::Rpe => crate::parse::parse_rpe(
+            ChartFormat::Rpe => crate::parse::parse_rpe_with(
                 &String::from_utf8_lossy(&bytes),
                 fs,
                 ChartExtra::default(),
                 info.use_rpe_170_speed.unwrap_or_default(),
+                false, // 分析用：后台线程没有 GL 上下文，不能建 Effect
             ).await?,
             ChartFormat::Pbc => anyhow::bail!("PBC analysis is not supported"),
         };

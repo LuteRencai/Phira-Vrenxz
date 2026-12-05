@@ -98,7 +98,8 @@ impl FileSystem for ExternalFileSystem {
             // The offline renderer runs inside macroquad's single-threaded future
             // executor, which has no Tokio reactor.  Reading synchronously there
             // avoids `spawn_blocking` panicking when a resource pack is selected.
-            if std::env::var_os("PHIRA_RENDER_SILENT").is_some() {
+            // 没有 runtime 的任何线程（后台同步桥、主线程 pollster::block_on）同理。
+            if std::env::var_os("PHIRA_RENDER_SILENT").is_some() || tokio::runtime::Handle::try_current().is_err() {
                 let mut res = Vec::new();
                 file.read_to_end(&mut res)?;
                 return Ok(res);
