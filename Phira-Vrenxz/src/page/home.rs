@@ -919,23 +919,23 @@ impl Page for HomePage {
                 ui.alpha(p_user, |ui| {
                     // ==== 用户信息：照抄结算页那套（黑底条 + 名字 + 斜切头像 + 白色 RKS 条）====
                     let slope = prpr::ext::PARALLELOGRAM_SLOPE;
-                    let panel = Rect::new(1. - 0.28, -ui.top + 0.03, 0.35, 0.12);
+                    let panel = Rect::new(1. - 0.28, -ui.top + 0.03, 0.35, 0.1);
                     let bar_c = Color::new(0., 0., 0., 1.); // 纯黑底
-                    // 头像条跟主条同高、同 y，斜边角度才一致，接缝不会开口
-                    let av_h = panel.h;
+                    // 头像沿用结算页尺寸：比主条高（上下各露出 0.01），宽高比按 cover 裁切
+                    let av_h = 0.12;
                     let av_w = 0.223;
-                    let av = Rect::new(1. - 0.21 - av_w / 2., panel.y, av_w, av_h);
+                    let av = Rect::new(1. - 0.21 - av_w / 2., panel.center().y - av_h / 2., av_w, av_h);
                     let sub = Rect::new(1. - 0.13, panel.center().y + 0.01, 0.12, 0.03);
                     self.btn_user.build(ui, t, panel, |ui, _| {
-                        // 名字底条：名字长的时候整条往左延；右端压在头像底下
-                        // 注意 draw_parallelogram 的 rect.right() 是「上边右端」，下边右端要减斜切量
+                        // 名字底条：名字长的时候整条往左延；右端按「上边右端」的约定压进头像底下。
+                        // 注意 draw_parallelogram 的 rect.right() 是上边右端，右下角还要减 高度×斜率。
                         if let Some(me) = &get_data().me {
                             let name_right = av.left() - 0.01;
                             let mut t0 = ui.text(&me.name).pos(name_right, panel.center().y).anchor(1., 0.5).size(0.54);
                             let m = t0.measure();
                             drop(t0);
                             let bar_x = name_right - m.w - panel.h * slope - 0.01;
-                            let bar_right = av.left() + panel.h * slope + 0.02;
+                            let bar_right = av.left() + av.h * slope + 0.02;
                             prpr::ext::draw_parallelogram(
                                 Rect::new(bar_x, panel.y, bar_right - bar_x, panel.h),
                                 None,
