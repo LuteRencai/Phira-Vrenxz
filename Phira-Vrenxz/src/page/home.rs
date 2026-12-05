@@ -916,40 +916,72 @@ impl Page for HomePage {
                 ui.dx(dx_user);
                 ui.dy(dy_user);
                 ui.alpha(p_user, |ui| {
-                    let rad = 0.05;
-                    let ct = (0.92, -ui.top + 0.08);
-                    self.btn_user.config.radius = rad;
-                    let r = Rect::new(ct.0, ct.1, 0., 0.).feather(rad);
-                    self.btn_user.build(ui, t, r, |ui, _| {
-                        ui.avatar(
-                            ct.0,
-                            ct.1,
-                            r.w / 2.,
-                            t,
-                            get_data()
-                                .me
-                                .as_ref()
-                                .map(|user| UserManager::opt_avatar(user.id, &self.icons.user))
-                                .unwrap_or(Err(self.icons.user.clone())),
-                        );
+                    // ==== 用户信息：照抄结算页那套（黑底条 + 名字 + 斜切头像 + 白色 RKS 条）====
+                    let slope = prpr::ext::PARALLELOGRAM_SLOPE;
+                    let panel = Rect::new(1. - 0.28, -ui.top + 0.03, 0.35, 0.1);
+                    let bar_c = Color::new(0., 0., 0., 0.46);
+                    let av_h = 0.12;
+                    let av_w = 0.12 / 0.532 * 0.988;
+                    let av = Rect::new(1. - 0.21 - av_w / 2., panel.center().y - av_h / 2., av_w, av_h);
+                    let sub = Rect::new(1. - 0.13, panel.center().y + 0.01, 0.12, 0.03);
+                    self.btn_user.build(ui, t, panel, |ui, _| {
+                        // 名字底条：名字长的时候整条往左延，和主条同一个高度
+                        if let Some(me) = &get_data().me {
+                            let name_right = av.left() - 0.01;
+                            let mut t0 = ui.text(&me.name).pos(name_right, panel.center().y).anchor(1., 0.5).size(0.54);
+                            let m = t0.measure();
+                            drop(t0);
+                            prpr::ext::draw_parallelogram(
+                                Rect::new(
+                                    name_right - m.w - panel.h * slope - 0.01,
+                                    panel.y,
+                                    av.left() - 0.01 - (name_right - m.w) + panel.h * slope * 2. + 0.013,
+                                    panel.h,
+                                ),
+                                None,
+                                bar_c,
+                                false,
+                            );
+                        }
+                        prpr::ext::draw_parallelogram(panel, None, bar_c, false);
+                        // 白色 RKS 条 + 黑字
+                        prpr::ext::draw_parallelogram(sub, None, WHITE, false);
+                        if let Some(me) = &get_data().me {
+                            prpr::ext::draw_text_aligned(
+                                ui,
+                                &format!("{:.2}", me.rks),
+                                sub.center().x,
+                                sub.center().y,
+                                (0.5, 0.5),
+                                0.37,
+                                Color::new(0., 0., 0., 1.),
+                            );
+                        }
+                        // 头像（斜切贴图）
+                        let tex = get_data()
+                            .me
+                            .as_ref()
+                            .map(|user| UserManager::opt_avatar(user.id, &self.icons.user))
+                            .unwrap_or(Err(self.icons.user.clone()));
+                        let tex: Option<SafeTexture> = match tex {
+                            Ok(v) => v,
+                            Err(fb) => Some(fb),
+                        };
+                        if let Some(tex) = tex {
+                            prpr::ext::draw_parallelogram(
+                                av,
+                                Some((*tex, Rect::new(0., 0., 1., 1.))),
+                                WHITE,
+                                false,
+                            );
+                        }
+                        // 名字
+                        if let Some(me) = &get_data().me {
+                            prpr::ext::draw_text_aligned(ui, &me.name, av.left() - 0.01, panel.center().y, (1., 0.5), 0.54, WHITE);
+                        } else {
+                            prpr::ext::draw_text_aligned(ui, &tl!("not-logged-in"), av.left() - 0.01, panel.center().y, (1., 0.5), 0.5, semi_white(0.8));
+                        }
                     });
-                    let rtx = ct.0 - rad - 0.02;
-                    if let Some(me) = &get_data().me {
-                        ui.text(&me.name).pos(rtx, r.center().y + 0.002).anchor(1., 1.).size(0.6).draw();
-                        ui.text(format!("RKS {:.2}", me.rks))
-                            .pos(rtx, r.center().y + 0.008)
-                            .anchor(1., 0.)
-                            .size(0.4)
-                            .color(semi_white(0.6))
-                            .draw();
-                    } else {
-                        ui.text(tl!("not-logged-in"))
-                            .pos(rtx, r.center().y)
-                            .anchor(1., 0.5)
-                            .no_baseline()
-                            .size(0.6)
-                            .draw();
-                    }
                 });
             });
 
