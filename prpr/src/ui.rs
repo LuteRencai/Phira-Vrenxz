@@ -214,18 +214,27 @@ impl RectButton {
     }
 
     pub fn set(&mut self, ui: &mut Ui, rect: Rect) {
+        self.set_quad(
+            ui,
+            [
+                vec2(rect.x, rect.y),
+                vec2(rect.right(), rect.y),
+                vec2(rect.right(), rect.bottom()),
+                vec2(rect.x, rect.bottom()),
+            ],
+        );
+    }
+
+    /// 用任意四边形布置命中区：斜切按钮画出来是平行四边形，命中区也要跟着斜，
+    /// 否则按钮右上一截看得见却点不到、左下一截点得到却看不见。
+    pub fn set_quad(&mut self, ui: &mut Ui, pts: [Vec2; 4]) {
         self.epoch = hit_epoch_now();
         let mat = nalgebra_to_glm(&ui.transform) * ui.gl_transform;
-        let tr = |x: f32, y: f32| {
-            let pos = mat * vec4(x, y, 0., 1.);
+        let tr = |p: Vec2| {
+            let pos = mat * vec4(p.x, p.y, 0., 1.);
             pos.xy() / pos.w
         };
-        self.pts = Some([
-            tr(rect.x, rect.y),
-            tr(rect.right(), rect.y),
-            tr(rect.right(), rect.bottom()),
-            tr(rect.x, rect.bottom()),
-        ]);
+        self.pts = Some([tr(pts[0]), tr(pts[1]), tr(pts[2]), tr(pts[3])]);
     }
 
     pub fn touch(&mut self, touch: &Touch) -> bool {
@@ -329,6 +338,34 @@ impl DRectButton {
 
     pub fn build(&mut self, ui: &mut Ui, t: f32, r: Rect, f: impl FnOnce(&mut Ui, Path)) {
         self.inner.set(ui, r);
+
+        let ct = r.center();
+        let ct = Vector::new(ct.x, ct.y);
+        if PREFER_REDUCED_MOTION.load(Ordering::Relaxed) {
+            f(ui, r.rounded(self.config.radius));
+            return;
+        }
+        ui.with(
+            Matrix::new_translation(&-ct)
+                .append_scaling(1. - (1. - self.progress(t)) * 0.04)
+                .append_translation(&ct),
+            |ui| {
+                f(ui, r.rounded(self.config.radius));
+            },
+        );
+    }
+
+    /// 斜切（平行四边形）按钮：绘制与 `build` 相同，命中区改成上边右移 `sk` 的四边形。
+    pub fn build_para(&mut self, ui: &mut Ui, t: f32, r: Rect, sk: f32, f: impl FnOnce(&mut Ui, Path)) {
+        self.inner.set_quad(
+            ui,
+            [
+                vec2(r.x + sk, r.y),
+                vec2(r.right() + sk, r.y),
+                vec2(r.right(), r.bottom()),
+                vec2(r.x, r.bottom()),
+            ],
+        );
 
         let ct = r.center();
         let ct = Vector::new(ct.x, ct.y);

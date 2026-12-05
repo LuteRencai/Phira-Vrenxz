@@ -452,8 +452,9 @@ impl HomePage {
         let r_play = prpr::hud::slot_or(ui, "home", "play", prpr::hud::Cap(true, true, true), r_play);
         s.render_fader(ui, |ui| {
             ui.alpha(p, |ui| {
-                self.btn_play.build(ui, t, r_play, |ui, _| {
-                    let sk = r_play.h * MENU_SKEW;
+                // 斜切按钮的命中区跟可见的平行四边形一致（否则右上角看得见点不到）
+                let sk = r_play.h * MENU_SKEW;
+                self.btn_play.build_para(ui, t, r_play, sk, |ui, _| {
                     draw_menu_button(ui, r_play, true);
                     let dark = Color::new(0.06, 0.06, 0.08, 1.);
                     ui.text(tl!("play"))
@@ -508,16 +509,18 @@ impl HomePage {
                         ui.fill_path(&d.rounded(0.013), RED);
                     }
                 };
-                self.btn_message.build(ui, t, r_msg, |ui, _| {
+                let sk_icon = |r: Rect| r.h * MENU_SKEW;
+                let (sk_msg, sk_ach, sk_res, sk_set) = (sk_icon(r_msg), sk_icon(r_ach), sk_icon(r_res), sk_icon(r_set));
+                self.btn_message.build_para(ui, t, r_msg, sk_msg, |ui, _| {
                     draw_icon(ui, r_msg, &self.icons.msg, self.has_new, 0.46);
                 });
-                self.btn_achievements.build(ui, t, r_ach, |ui, _| {
+                self.btn_achievements.build_para(ui, t, r_ach, sk_ach, |ui, _| {
                     draw_icon(ui, r_ach, &self.icons.achievements, false, 0.42);
                 });
-                self.btn_respack.build(ui, t, r_res, |ui, _| {
+                self.btn_respack.build_para(ui, t, r_res, sk_res, |ui, _| {
                     draw_icon(ui, r_res, &self.icons.respack, false, 0.38);
                 });
-                self.btn_settings.build(ui, t, r_set, |ui, _| {
+                self.btn_settings.build_para(ui, t, r_set, sk_set, |ui, _| {
                     draw_icon(ui, r_set, &self.icons.settings, false, 0.36);
                 });
 
@@ -528,7 +531,7 @@ impl HomePage {
                 // HUD 自定义：查分入口长条（在小游戏左边）
                 let r_score = Rect::new(x1 - sub_w - 0.142, row_y + btn + 0.022, 0.13, sub_h);
                 let r_score = prpr::hud::slot_or(ui, "home", "score", prpr::hud::Cap(true, true, true), r_score);
-                self.btn_score.build(ui, t, r_score, |ui, _| {
+                self.btn_score.build_para(ui, t, r_score, r_score.h * MENU_SKEW, |ui, _| {
                     let sk = r_score.h * MENU_SKEW;
                     fill_para(ui, r_score, sk, Color::new(0.035, 0.037, 0.046, 0.88));
                     stroke_para(ui, r_score, sk, 0.0012, semi_white(0.16));
@@ -541,7 +544,7 @@ impl HomePage {
                 });
                 // HUD 自定义：小游戏入口长条
                 let r_mini = prpr::hud::slot_or(ui, "home", "minigame", prpr::hud::Cap(true, true, true), r_mini);
-                self.btn_minigame.build(ui, t, r_mini, |ui, _| {
+                self.btn_minigame.build_para(ui, t, r_mini, r_mini.h * MENU_SKEW, |ui, _| {
                     let sk = r_mini.h * MENU_SKEW;
                     fill_para(ui, r_mini, sk, Color::new(0.035, 0.037, 0.046, 0.88));
                     stroke_para(ui, r_mini, sk, 0.0012, semi_white(0.16));
