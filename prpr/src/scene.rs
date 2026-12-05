@@ -40,9 +40,23 @@ use std::{
     any::Any,
     borrow::Cow,
     cell::RefCell,
-    sync::{Arc, Mutex},
+    sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex},
 };
 use tracing::warn;
+
+/// 「用户把窗口放走了」——拉下通知栏、切到别的应用、Alt+Tab 都会置位。
+/// 由 `GameScene::update` 取走并自动暂停：只停时间轴和音频，帧循环照常跑，
+/// 这样暂停菜单还能画出来；玩家点「继续」才会重新开始。
+pub static AUTO_PAUSE_REQUEST: AtomicBool = AtomicBool::new(false);
+
+pub fn request_auto_pause() {
+    AUTO_PAUSE_REQUEST.store(true, Ordering::SeqCst);
+}
+
+/// 取走（并清空）自动暂停请求；只有真正在打的谱面会消费它。
+pub(crate) fn take_auto_pause_request() -> bool {
+    AUTO_PAUSE_REQUEST.swap(false, Ordering::SeqCst)
+}
 
 #[derive(Default)]
 pub enum NextScene {

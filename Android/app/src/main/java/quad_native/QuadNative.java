@@ -79,6 +79,9 @@ public final class QuadNative {
 
     public static native void prprActivityOnDestroy();
 
+    /** 窗口焦点变化：失焦（拉通知栏 / 来电 / 切走）时原生侧会把正在打的谱面自动暂停。 */
+    public static native void windowFocusChanged(boolean hasFocus);
+
     /** 设置数据目录（对应 getFilesDir()）。 */
     public static native void setDataPath(String path);
 

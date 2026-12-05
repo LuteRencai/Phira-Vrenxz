@@ -133,13 +133,17 @@ public class MainActivity extends Activity {
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
-        // 每次窗口获得焦点时重新应用全屏，避免系统栏重新出现
         if (hasFocus) {
+            // 每次窗口获得焦点时重新应用全屏，避免系统栏重新出现
             applyFullscreen();
+        } else {
+            // 拉下通知栏 / 来电 / 光标被别的应用抢走：让正在打的谱面自动暂停。
+            // 恢复焦点时不自动继续，原生侧会停在暂停菜单等玩家点「继续」。
+            QuadNative.windowFocusChanged(false);
         }
     }
 
-    /** 强制沉浸式全屏（隐藏状态栏与导航栏）。 */
+    /** 强制沉浸式全屏（隐藏状态栏与导航栏，并铺满挖孔区）。 */
     private void applyFullscreen() {
         View decorView = getWindow().getDecorView();
         if (Build.VERSION.SDK_INT >= 30) {
@@ -157,6 +161,20 @@ public class MainActivity extends Activity {
                     | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
                     | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
                     | View.SYSTEM_UI_FLAG_LAYOUT_STABLE);
+        }
+        // 横屏时挖孔默认会让出一条黑边（画面铺不满）。改成「侵入挖孔区」，
+        // 让画面真正铺满整块屏幕；Android 9/10 只能走 SHORT_EDGES。
+        WindowManager.LayoutParams lp = getWindow().getAttributes();
+        if (Build.VERSION.SDK_INT >= 30) {
+            if (lp.layoutInDisplayCutoutMode != WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS) {
+                lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
+                getWindow().setAttributes(lp);
+            }
+        } else if (Build.VERSION.SDK_INT >= 28) {
+            if (lp.layoutInDisplayCutoutMode != WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES) {
+                lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+                getWindow().setAttributes(lp);
+            }
         }
     }
 

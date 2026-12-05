@@ -2951,6 +2951,8 @@ impl Scene for GameScene {
         tm.speed = self.res.config.speed as _;
         tm.adjust_time = self.res.config.adjust_time;
         reset!(self, self.res, tm);
+        // 进谱前可能还残留着「拉通知栏」时的自动暂停请求，清掉，别一开局就暂停
+        crate::scene::take_auto_pause_request();
         set_camera(&self.res.camera);
         self.first_in = true;
         Ok(())
@@ -2998,6 +3000,18 @@ impl Scene for GameScene {
             return Ok(());
         }
         self.res.audio.recover_if_needed()?;
+        // 拉下通知栏 / 窗口被别的应用抢走：自动暂停到暂停菜单。
+        // 只停 tm+音频，不冻结帧循环（父层的「切后台」暂停会冻结，那样暂停菜单都画不出来）。
+        if crate::scene::take_auto_pause_request()
+            && self.res.config.interactive
+            && !self.dead
+            && self.pause_rewind.is_none()
+            && matches!(self.state, State::Playing | State::BeforeMusic)
+            && !tm.paused()
+        {
+            <Self as Scene>::pause(self, tm)?;
+            self.pause_need_blur = true;
+        }
         // [HP 血量模式] 失败演出：冻结游戏，推进红屏→黑屏计时，结束后退出进结算
         if let Some(t) = self.fail_timer {
             let nt = t + get_frame_time();

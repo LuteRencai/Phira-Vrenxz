@@ -775,6 +775,16 @@ async fn the_main() -> Result<()> {
                             tokio::spawn(import_dropped_chart(path));
                         }
                     }
+                    // 窗口不在前台（Alt+Tab / 最小化 / 被系统通知盖住）→ 谱面自动暂停
+                    let hwnd = crate::MAIN_HWND.load(Ordering::Relaxed);
+                    if hwnd != 0 {
+                        use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, IsIconic};
+                        let fg = unsafe { GetForegroundWindow() } as isize;
+                        let minimized = unsafe { IsIconic(hwnd as _) } != 0;
+                        if minimized || fg != hwnd {
+                            prpr::scene::request_auto_pause();
+                        }
+                    }
                 }
                 if is_key_pressed(KeyCode::F11) {
                     let data = get_data_mut();
@@ -1203,6 +1213,20 @@ pub extern "C" fn Java_quad_1native_QuadNative_prprActivityOnResume(_env: EnvUno
     sasa::set_global_paused(false);
     if let Some(tx) = MESSAGES_TX.lock().unwrap().as_mut() {
         let _ = tx.send(false);
+    }
+}
+
+/// 窗口焦点变化：拉下通知栏、来电、跳到别的应用都会失焦。
+/// 失焦时只发「自动暂停」请求（不冻结帧循环），恢复焦点不自动继续，停在暂停菜单等玩家点「继续」。
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "C" fn Java_quad_1native_QuadNative_windowFocusChanged(
+    _env: EnvUnowned,
+    _class: JClass,
+    focused: jni::sys::jboolean,
+) {
+    if focused == 0 {
+        prpr::scene::request_auto_pause();
     }
 }
 
