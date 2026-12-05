@@ -90,3 +90,9 @@ miniquad = { path = "vendor/prpr-miniquad" }
 [patch."https://github.com/Mivik/sasa"]
 sasa = { path = "vendor/sasa" }
 
+# 本地补丁：zip 8.x 遇到 0x7075 / 0x6375（Info-ZIP Unicode Path / Comment）的 CRC
+# 对不上会直接让 ZipArchive::new 报 "CRC32 checksum failed on Unicode extra field"，
+# 国内不少打包工具会把这两个字段写坏。vendor/zip 里改成「字段无效就忽略」。
+[patch.crates-io]
+zip = { path = "vendor/zip" }
+
