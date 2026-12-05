@@ -139,8 +139,15 @@ pub fn delete_plugin(plugin: &Plugin) -> Result<()> {
     Ok(())
 }
 
-/// exe 所在目录下的 plugins 目录路径（不存在时返回 None）
+/// exe 所在目录下的 plugins 目录路径（不存在时返回 None）。
+///
+/// 安卓 / iOS 的可执行文件在「只读」的应用包内，`current_exe()` 的上一级目录
+/// 不可写（`create_dir_all` 会直接返回 EROFS / os error 30），所以移动端改写到
+/// 可写数据目录下的 `data/plugins`。桌面端保持 exe 同级，继续绿色便携。
 pub fn plugins_dir() -> Option<PathBuf> {
+    if cfg!(any(target_os = "android", target_os = "ios")) {
+        return crate::dir::root().ok().map(|r| PathBuf::from(r).join("plugins"));
+    }
     let exe = std::env::current_exe().ok()?;
     let parent = exe.parent()?;
     Some(parent.join("plugins"))
@@ -336,7 +343,9 @@ pub fn import_plugin_archive(path: &Path) -> Result<Plugin> {
             crate::plugins::import(&tmp)?;
             crate::plugins::change(&id, Some(true), None, false)?;
             let _ = fs::remove_file(&tmp);
-            let dir = ensure_plugins_dir()?.join(sanitize_dir_name(&name));
+            // 插件本体已经进了 Pro 运行时的索引，这里只是给调用方回一个展示用目录，
+            // 建不出来也不能把「已导入成功」报成失败
+            let dir = ensure_plugins_dir().unwrap_or_default().join(sanitize_dir_name(&name));
             return Ok(Plugin { info: PluginInfo { name, version, author, description, plugin_type: Some("pvn".into()), supported_version_list: vec![], main_folder_name: None, assets_folder_name: None }, dir: dir.clone(), main_dir: dir.clone(), assets_dir: dir, entry_files: vec![], entry_ok: true, entry_error: None, pro_id: Some(id), pro_enabled: true });
         }
     }
@@ -373,7 +382,8 @@ pub fn import_plugin_archive(path: &Path) -> Result<Plugin> {
             crate::plugins::import(path)?;
             crate::plugins::change(&id, Some(true), None, false)?;
         }
-        let dir = ensure_plugins_dir()?.join(sanitize_dir_name(&name));
+        // 与 PVN 分支同理：插件本体已写入索引，展示目录失败不影响导入结果
+        let dir = ensure_plugins_dir().unwrap_or_default().join(sanitize_dir_name(&name));
         return Ok(Plugin {
             info: PluginInfo {
                 name,
