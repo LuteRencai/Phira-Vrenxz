@@ -855,9 +855,15 @@ async fn the_main() -> Result<()> {
         if fps_now != fps_time {
             fps_time = fps_now;
             if fps_times.len() == FPS_BUF_SIZE {
-                let actual_fps = 1. / (fps_time_sum / FPS_BUF_SIZE as f32);
-                let current_fps = 1. / (t - frame_start);
-                debug!("FPS {} (capped at {})", current_fps as u32, actual_fps as u32);
+                // 每秒一行，平时会一直刷控制台；要看得设 PVR_PERF_LOG=1
+                static FPS_LOG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+                if *FPS_LOG.get_or_init(|| {
+                    std::env::var_os("PVR_PERF_LOG").is_some_and(|v| v != "0")
+                }) {
+                    let actual_fps = 1. / (fps_time_sum / FPS_BUF_SIZE as f32);
+                    let current_fps = 1. / (t - frame_start);
+                    info!("FPS {} (capped at {})", current_fps as u32, actual_fps as u32);
+                }
             }
         }
 
