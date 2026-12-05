@@ -42,6 +42,10 @@ const BOARD_TRANSIT_TIME: f32 = 1.2;
 
 /// 主页菜单统一斜切量（相对按钮高度）
 const MENU_SKEW: f32 = 0.26;
+/// 主页菜单三行统一用的斜切量（绝对值，不随各行高度变）。
+/// 斜切量=高度*比例 时，行高不同的块右上角会互相错开 1~2px 级；
+/// 固定成同一个值后，三行的右上角、右下角都落在同两条竖线上，右端齐平。
+const MENU_SKEW_ABS: f32 = 0.088 * MENU_SKEW;
 
 /// 斜切矩形（上边右移 sk），与设置页/结算页同一套语言
 fn fill_para(ui: &mut Ui, r: Rect, sk: f32, color: Color) {
@@ -75,8 +79,7 @@ fn stroke_para(ui: &mut Ui, r: Rect, sk: f32, width: f32, color: Color) {
 
 
 /// 主页菜单按钮：主按钮白底黑字，次按钮黑底白字 + 右端白条
-fn draw_menu_button(ui: &mut Ui, r: Rect, primary: bool) {
-    let sk = r.h * MENU_SKEW;
+fn draw_menu_button(ui: &mut Ui, r: Rect, sk: f32, primary: bool) {
     if primary {
         fill_para(ui, r, sk, WHITE);
     } else {
@@ -466,9 +469,9 @@ impl HomePage {
         s.render_fader(ui, |ui| {
             ui.alpha(p, |ui| {
                 // 斜切按钮的命中区跟可见的平行四边形一致（否则右上角看得见点不到）
-                let sk = r_play.h * MENU_SKEW;
+                let sk = MENU_SKEW_ABS;
                 self.btn_play.build_para(ui, t, r_play, sk, |ui, _| {
-                    draw_menu_button(ui, r_play, true);
+                    draw_menu_button(ui, r_play, sk, true);
                     let dark = Color::new(0.06, 0.06, 0.08, 1.);
                     ui.text(tl!("play"))
                         .pos(r_play.x + 0.052 + sk * 0.5, r_play.center().y)
@@ -501,7 +504,7 @@ impl HomePage {
         s.render_fader(ui, |ui| {
             ui.alpha(p, |ui| {
                 let mut draw_icon = |ui: &mut Ui, r: Rect, tex: &SafeTexture, dot: bool, frac: f32| {
-                    let sk = r.h * MENU_SKEW;
+                    let sk = MENU_SKEW_ABS;
                     fill_para(ui, r, sk, Color::new(0.035, 0.037, 0.046, 0.88));
                     stroke_para(ui, r, sk, 0.0012, semi_white(0.16));
                     fill_band(ui, r, sk, 0.955, 1.0, WHITE);
@@ -525,8 +528,7 @@ impl HomePage {
                         ui.fill_path(&d.rounded(0.013), RED);
                     }
                 };
-                let sk_icon = |r: Rect| r.h * MENU_SKEW;
-                let (sk_msg, sk_ach, sk_res, sk_set) = (sk_icon(r_msg), sk_icon(r_ach), sk_icon(r_res), sk_icon(r_set));
+                let (sk_msg, sk_ach, sk_res, sk_set) = (MENU_SKEW_ABS, MENU_SKEW_ABS, MENU_SKEW_ABS, MENU_SKEW_ABS);
                 self.btn_message.build_para(ui, t, r_msg, sk_msg, |ui, _| {
                     draw_icon(ui, r_msg, &self.icons.msg, self.has_new, 0.46);
                 });
@@ -542,8 +544,8 @@ impl HomePage {
 
                 // ==== 查分（第二行最左，和四个图标同一行，右端同样压在 x1 上）====
                 let r_score = prpr::hud::slot_or(ui, "home", "score", prpr::hud::Cap(true, true, true), r_score);
-                self.btn_score.build_para(ui, t, r_score, r_score.h * MENU_SKEW, |ui, _| {
-                    let sk = r_score.h * MENU_SKEW;
+                self.btn_score.build_para(ui, t, r_score, MENU_SKEW_ABS, |ui, _| {
+                    let sk = MENU_SKEW_ABS;
                     fill_para(ui, r_score, sk, Color::new(0.035, 0.037, 0.046, 0.88));
                     stroke_para(ui, r_score, sk, 0.0012, semi_white(0.16));
                     ui.text("查分")
@@ -560,8 +562,8 @@ impl HomePage {
                 let r_mini = Rect::new(x1 - sub_w, row_y + btn + 0.015, sub_w, sub_h);
                 // HUD 自定义：小游戏入口长条
                 let r_mini = prpr::hud::slot_or(ui, "home", "minigame", prpr::hud::Cap(true, true, true), r_mini);
-                self.btn_minigame.build_para(ui, t, r_mini, r_mini.h * MENU_SKEW, |ui, _| {
-                    let sk = r_mini.h * MENU_SKEW;
+                self.btn_minigame.build_para(ui, t, r_mini, MENU_SKEW_ABS, |ui, _| {
+                    let sk = MENU_SKEW_ABS;
                     fill_para(ui, r_mini, sk, Color::new(0.035, 0.037, 0.046, 0.88));
                     stroke_para(ui, r_mini, sk, 0.0012, semi_white(0.16));
                     ui.text("小游戏")
