@@ -1368,7 +1368,14 @@ pub fn request_file(id: impl Into<String>) {
                         }
 
                         let dir = NSTemporaryDirectory();
-                        let path = format!("{}{}", dir, uuid::Uuid::new_v4());
+                        // 保留原始扩展名：字体 / 音频 / 视频等导入逻辑会按后缀判断类型、
+                        // 生成显示名，之前一律用无后缀的 uuid，iOS 上会识别不出来。
+                        let ext = url.pathExtension().map(|it| it.to_string()).unwrap_or_default();
+                        let path = if ext.is_empty() {
+                            format!("{}{}", dir, uuid::Uuid::new_v4())
+                        } else {
+                            format!("{}{}.{}", dir, uuid::Uuid::new_v4(), ext)
+                        };
                         data.writeToFile_atomically(&NSString::from_str(&path), true);
                         CHOSEN_FILE.lock().unwrap().1 = Some(path);
                     }
@@ -1388,20 +1395,23 @@ pub fn request_file(id: impl Into<String>) {
             let picker = if available!(ios = 14.0.0) {
                 use objc2_uniform_type_identifiers::UTType;
 
-                let ext = |e: &str| UTType::typeWithFilenameExtension(&NSString::from_str(e)).unwrap();
-                let types = NSArray::from_retained_slice(&[
-                    ext("zip"),
-                    ext("pez"),
-                    ext("jpg"),
-                    ext("png"),
-                    ext("jpeg"),
-                    ext("json"),
-                    ext("ttf"),
-                    ext("otf"),
-                    ext("ttc"),
-                    ext("mp3"),
-                    ext("ogg"),
-                ]);
+                // 白名单原来只有 zip/pez/图片/json/字体/mp3/ogg，其它后缀（.pvn 插件、
+                // .flac/.wav 音乐、.mp4/.webm 背景视频、.webp 图……）在 iOS 文件选择器里
+                // 会直接变灰选不了，玩家就「导入不了东西」。这里补齐常用后缀，
+                // 最后再补一个 public.data 兜底，任何文件都能选。
+                let exts = [
+                    "zip", "zips", "pvn", "pez", "7z", "json", "txt", "yml", "yaml", "bin", "pgr",
+                    "rpe", "jpg", "jpeg", "png", "webp", "bmp", "gif", "svg", "ttf", "otf", "ttc",
+                    "mp3", "ogg", "wav", "flac", "m4a", "aac", "mp4", "webm", "mov", "m4v",
+                ];
+                let mut types: Vec<Retained<UTType>> = exts
+                    .iter()
+                    .filter_map(|e| UTType::typeWithFilenameExtension(&NSString::from_str(e)))
+                    .collect();
+                if let Some(all) = UTType::typeWithIdentifier(&NSString::from_str("public.data")) {
+                    types.push(all);
+                }
+                let types = NSArray::from_retained_slice(&types);
                 UIDocumentPickerViewController::initForOpeningContentTypes(picker, &types)
             } else {
                 #[allow(deprecated)]
@@ -1409,7 +1419,7 @@ pub fn request_file(id: impl Into<String>) {
                     use objc2_ui_kit::UIDocumentPickerMode;
 
                     let ext = NSString::from_str;
-                    let types = NSArray::from_retained_slice(&[ext("public.image"), ext("public.archive")]);
+                    let types = NSArray::from_retained_slice(&[ext("public.data"), ext("public.item")]);
                     UIDocumentPickerViewController::initWithDocumentTypes_inMode(picker, &types, UIDocumentPickerMode::Import)
                 }
             };

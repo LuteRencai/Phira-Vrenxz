@@ -417,7 +417,14 @@ impl MpSession {
                 self.pages.room.chat_focus = false;
                 self.goto(Page::Manage(id), t)
             }
+            // Windows 用原生 EDIT 输入点接管键盘；安卓 / iOS 没有这套东西，
+            // 改成弹引擎的系统输入框，结果回到 handle_input("chat")。
+            #[cfg(target_os = "windows")]
             room::Action::ChatInput => self.pages.room.chat_focus = true,
+            #[cfg(not(target_os = "windows"))]
+            room::Action::ChatInput => {
+                request_input("chat", InputBox::new().default_text(&self.state.chat_text));
+            }
             room::Action::ChatSend => {
                 self.pages.room.chat_focus = false;
                 if self.state.chat_text.is_empty() {
