@@ -276,8 +276,6 @@ impl HomePage {
                             }
                             ui.fill_path(&path, (semi_black(0.7), (r.x, r.y), Color::default(), (r.x + 0.6, r.y)));
                             ui.text(tl!("play")).pos(r.x + pad, r.y + pad).draw();
-                            let r = Rect::new(r.x + 0.02, r.bottom() - 0.18, 0.17, 0.17);
-                            ui.fill_rect(r, (*self.icons.play, r, ScaleType::Fit, semi_white(0.6)));
                         });
                     });
                 });
@@ -298,7 +296,7 @@ impl HomePage {
                 ui.alpha(p_res, |ui| {
                     self.btn_respack.render_shadow(ui, r_res, t, |ui, path| {
                         ui.fill_path(&path, semi_black(0.2));
-                        let ir = r_res.feather(-0.02);
+                        let ir = r_res.feather(-0.026);
                         ui.fill_rect(ir, (*self.icons.respack, ir, ScaleType::Fit));
                     });
                 });
@@ -313,7 +311,7 @@ impl HomePage {
                 ui.alpha(p_set, |ui| {
                     self.btn_settings.render_shadow(ui, r_set, t, |ui, path| {
                         ui.fill_path(&path, semi_black(0.2));
-                        let ir = r_set.feather(-0.02);
+                        let ir = r_set.feather(-0.026);
                         ui.fill_rect(ir, (*self.icons.settings, ir, ScaleType::Fit));
                     });
                 });
@@ -361,10 +359,10 @@ impl HomePage {
         // 补一行胶囊按钮，样式沿用原版深色半透明块，点击后进入新版对应页面。
         let pill_h = 0.085;
         let pill_gap = 0.02;
-        let pill_y = bottom_y - pill_h - 0.03;
+        // 挂在「游玩」卡片正下方，左边缘与卡片对齐（原先是屏幕居中、悬在中间）
+        let pill_y = r.bottom() + 0.03;
         let pill_w = [0.16f32, 0.21, 0.16];
-        let pill_total: f32 = pill_w.iter().sum::<f32>() + pill_gap * (pill_w.len() - 1) as f32;
-        let mut pill_x = -pill_total / 2.;
+        let mut pill_x = r.x + 0.02;
         let r_score = Rect::new(pill_x, pill_y, pill_w[0], pill_h);
         pill_x += pill_w[0] + pill_gap;
         let r_minigame = Rect::new(pill_x, pill_y, pill_w[1], pill_h);
@@ -666,7 +664,7 @@ impl Page for HomePage {
                 ui.dx(dx_user);
                 ui.dy(dy_user);
                 ui.alpha(p_user, |ui| {
-                    let rad = 0.05;
+                    let rad = 0.056;
                     let ct = (0.92, -ui.top + 0.08);
                     self.btn_user.config.radius = rad;
                     let r = Rect::new(ct.0, ct.1, 0., 0.).feather(rad);
