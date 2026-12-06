@@ -63,6 +63,12 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
             build 2>&1 | tee build.log
+      - name: Annotate compile errors
+        if: failure()
+        run: |
+          grep -n -E "error(\[E[0-9]+\])?:|error:" build.log | head -n 20 | while IFS= read -r line; do
+            echo "::error::$line"
+          done
       - name: Show failure tail
         if: failure()
         run: |
