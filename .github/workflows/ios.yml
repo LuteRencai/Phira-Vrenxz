@@ -66,8 +66,11 @@ jobs:
       - name: Annotate compile errors
         if: failure()
         run: |
-          grep -n -E "error(\[E[0-9]+\])?:|error:" build.log | head -n 20 | while IFS= read -r line; do
+          awk 'f{print} /Undefined symbols|linker command failed|error: linking/{f=1}' build.log | head -n 40 | while IFS= read -r line; do
             echo "::error::$line"
+          done
+          grep -n -E "error(\[E[0-9]+\])?:" build.log | head -n 10 | while IFS= read -r line; do
+            echo "::notice::$line"
           done
       - name: Show failure tail
         if: failure()
