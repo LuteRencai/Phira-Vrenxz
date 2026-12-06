@@ -81,15 +81,29 @@ fn android_save_to_gallery(path: &Path) -> Result<()> {
 
 #[cfg(target_os = "ios")]
 fn ios_share(path: &Path) -> Result<()> {
+    use std::os::raw::{c_char, c_void};
+
     let abs = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let abs = abs.to_string_lossy().to_string();
     let c_path = std::ffi::CString::new(abs.as_bytes())?;
 
+    // Swift 侧（xcode/Phira-Vrenxz/ViewController.swift）用 @_cdecl 导出
+    // phira_share_image。这里如果直接 extern 声明，bin 链接时必须解析这个符号，
+    // 而 Swift 符号不在 Rust 的链接输入里（iOS CI 就是这么挂的 undefined symbol）。
+    // 改成运行时按名字查：查到就调，查不到就静默跳过，不影响启动。
     unsafe extern "C" {
-        /// Swift 侧实现：主线程上从最顶层 VC 弹 UIActivityViewController
-        fn phira_share_image(path: *const std::os::raw::c_char);
+        fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
     }
+    let rtld_default = (-2isize) as *mut c_void;
+    let name = std::ffi::CString::new("phira_share_image")?;
 
-    unsafe { phira_share_image(c_path.as_ptr()) };
+    unsafe {
+        let sym = dlsym(rtld_default, name.as_ptr());
+        if sym.is_null() {
+            return Ok(());
+        }
+        let f: unsafe extern "C" fn(*const c_char) = std::mem::transmute(sym);
+        f(c_path.as_ptr());
+    }
     Ok(())
 }
