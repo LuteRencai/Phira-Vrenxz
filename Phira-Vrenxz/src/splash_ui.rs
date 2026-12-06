@@ -241,6 +241,8 @@ impl Backdrop {
                     ("t".to_owned(), UniformType::Float1),
                     ("uAlpha".to_owned(), UniformType::Float1),
                     ("uAspect".to_owned(), UniformType::Float1),
+                    // 0 = 正常青蓝辉光，1 = 封禁状态下的红色辉光
+                    ("uBan".to_owned(), UniformType::Float1),
                 ],
                 textures: vec!["uTex".to_owned()],
                 ..Default::default()
@@ -307,6 +309,8 @@ impl Backdrop {
             m.set_uniform("t", time.rem_euclid(TRI_PERIOD));
             m.set_uniform("uAlpha", alpha);
             m.set_uniform("uAspect", full.w / full.h);
+            // 设备被封禁时，穹顶辉光整体转红
+            m.set_uniform("uBan", if crate::ban::is_banned() { 1.0f32 } else { 0.0f32 });
             let r = ui.rect_to_global(full);
             gl_use_material(*m);
             draw_rectangle(r.x, r.y, r.w, r.h, WHITE);
@@ -469,6 +473,7 @@ uniform sampler2D uTex;
 uniform float t;
 uniform float uAlpha;
 uniform float uAspect;
+uniform float uBan;
 
 void main() {
     // ---- TriGrid：斜切 + 平铺 + 时间脉冲 ----
@@ -483,11 +488,19 @@ void main() {
     // t 已由 CPU 按周期取模，这里保持小值，避免 mediump 的 sin 大参数精度问题
     float p = clamp((sin((uv2.y + t) * 1.6) - k) / (1.0 - k), 0.0, 1.0);
 
+    // 正常是青蓝辉光；uBan=1（设备被封禁）时整块穹顶转成红色辉光
+    vec3 glowA = mix(vec3(0.702, 0.9449554, 1.0), vec3(1.0, 0.30, 0.30), uBan);
+    vec3 glowB = mix(vec3(0.383, 0.8843222, 1.0), vec3(1.0, 0.10, 0.10), uBan);
+    // 网格本身的白色也在封禁时染红，否则只看那条很弱的辉光几乎看不出变化
+    vec3 gridTint = mix(vec3(1.0, 1.0, 1.0), vec3(1.0, 0.55, 0.55), uBan);
+    // 封禁时把脉冲辉光提亮，红色更明显
+    float glowBoost = 1.0 + uBan * 1.5;
+
     vec3 tri =
         vec3(0.018, 0.018, 0.018) +
-        vec3(1.0, 1.0, 1.0) * 0.4 * tc.r +
-        vec3(0.702, 0.9449554, 1.0) * 0.1 * tc.b * (p * 2.0) +
-        vec3(0.383, 0.8843222, 1.0) * (0.71 * tc.g * (p * 5.0));
+        vec3(1.0, 1.0, 1.0) * 0.4 * tc.r * gridTint +
+        glowA * 0.1 * tc.b * (p * 2.0) * glowBoost +
+        glowB * (0.71 * tc.g * (p * 5.0) * glowBoost);
     // 右侧更强、左侧几乎看不见
     tri *= mix(0.18, 1.0, smoothstep(0.15, 0.62, uv.x));
 
@@ -496,8 +509,9 @@ void main() {
     float d = length(q);
     float inside = 1.0 - smoothstep(0.42, 1.18, d);
 
-    // 暗场打底 + 网格加色（单 pass 合成）
-    vec3 rgb = vec3(0.060, 0.070, 0.090) + tri * 0.16;
+    // 暗场打底 + 网格加色（单 pass 合成）；封禁时底色只轻微偏暖，主要靠辉光和网格变红
+    vec3 base = mix(vec3(0.060, 0.070, 0.090), vec3(0.082, 0.042, 0.048), uBan);
+    vec3 rgb = base + tri * 0.16;
     float a = clamp(inside * 0.95 + 0.10 * (tri.r + tri.g + tri.b) * (1.0 - inside), 0.0, 1.0);
     gl_FragColor = vec4(rgb, a * uAlpha);
 }"#;

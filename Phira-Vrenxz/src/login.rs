@@ -217,7 +217,8 @@ impl Login {
             btn_login: DRectButton::new(),
             btn_forget_pwd: RectButton::new(),
             btn_srv: DRectButton::new().with_radius(0.012).with_elevation(0.004),
-            use_local: false,
+            // 默认走官方；PHIRA_LOGIN_LOCAL=1 可直接以 PV 服务器状态打开（截图/调试用）。
+            use_local: std::env::var_os("PHIRA_LOGIN_LOCAL").is_some(),
 
             t_email: String::new(),
             t_pwd: String::new(),
@@ -519,13 +520,19 @@ impl Login {
         if let Some(error) = validate_username(&name) {
             return Some(error);
         }
-        if !EMAIL_REGEX.is_match(&email) {
+        let local = self.use_local;
+        // PV 服务器没有邮箱体系：本地注册只要求一个账号名，不做邮箱格式校验。
+        if local {
+            let acc = email.trim();
+            if acc.is_empty() || acc.chars().count() > 32 || acc.contains(char::is_whitespace) {
+                return Some(tl!("illegal-account").into_owned());
+            }
+        } else if !EMAIL_REGEX.is_match(&email) {
             return Some(tl!("illegal-email").into_owned());
         }
         if !(8..=32).contains(&pwd.len()) {
             return Some(tl!("pwd-length-req", "min" => PWD_LEN_MIN, "max" => PWD_LEN_MAX));
         }
-        let local = self.use_local;
         self.start("register", async move {
             if local {
                 Client::register_local(&email, &name, &pwd).await?;
@@ -1091,7 +1098,14 @@ impl Login {
                         );
                         let pad = 0.035;
                         let mut r = Rect::new(wr.x + pad, r.bottom() + 0.05, wr.w - pad * 2., 0.1);
-                        self.input_reg_email.render_input(ui, r, t, &d_reg_email, tl!("email"), 0.62);
+                        self.input_reg_email.render_input(
+                            ui,
+                            r,
+                            t,
+                            &d_reg_email,
+                            if self.use_local { tl!("account") } else { tl!("email") },
+                            0.62,
+                        );
                         #[cfg(target_os = "windows")]
                         if self.in_reg && self.start_time.is_nan() {
                             self.native_visible.push("login_reg_email");
@@ -1148,7 +1162,14 @@ impl Login {
                             .draw();
                         let pad = 0.037;
                         let mut r = Rect::new(wr.x + pad, r.bottom() + 0.06, wr.w - pad * 2., 0.1);
-                        self.input_email.render_input(ui, r, t, &d_email, tl!("email"), 0.62);
+                        self.input_email.render_input(
+                            ui,
+                            r,
+                            t,
+                            &d_email,
+                            if self.use_local { tl!("account") } else { tl!("email") },
+                            0.62,
+                        );
                         #[cfg(target_os = "windows")]
                         if !self.in_reg && self.start_time.is_nan() {
                             self.native_visible.push("login_email");

@@ -5,6 +5,8 @@ back-login = 返登入
 register = 註冊
 
 email = 電子郵箱
+account = 帳號
+illegal-account = 帳號不合 (一至三十二字，無空格)
 username = 用戶名
 password = 密碼
 forget-password = 忘密碼

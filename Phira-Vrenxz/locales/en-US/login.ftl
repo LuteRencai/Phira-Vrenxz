@@ -5,6 +5,8 @@ back-login = Back to Login
 register = Register
 
 email = Email
+account = Account
+illegal-account = Invalid account (1–32 characters, no spaces)
 username = Username
 password = Password
 forget-password = Forgot password?

@@ -294,6 +294,16 @@ impl Scene for StudioLogoScene {
         if self.enter_time.is_nan() {
             self.enter_time = tm.now() as f32;
         }
+        crate::ban::set_in_splash(true);
+        // 被封禁后踢回开屏：跳过 Logo / 白闪，直接停在 Login 阶段显示封禁提示，
+        // 否则玩家要再等十几秒开屏动画才看到「已被封禁」。
+        if crate::ban::is_banned() {
+            self.enter_time = tm.now() as f32 - (LOGIN_START + 0.5);
+            if self.flash_start.is_none() {
+                self.flash_start = Some(0.);
+            }
+            self.bgm_started = true;
+        }
         Ok(())
     }
 
@@ -325,7 +335,8 @@ impl Scene for StudioLogoScene {
         }
 
         // Login 阶段（白闪结束后）：点击「继续」才请求切换主界面，不自动进 Home
-        if !self.switch_pending && elapsed >= LOGIN_START {
+        // 被封禁 / 还在验证设备的机器码不能进入主页
+        if !self.switch_pending && elapsed >= LOGIN_START && !crate::ban::should_block_entry() {
             let any_input = std::env::var_os("PHIRA_AUTO_START").is_some()
                 || is_mouse_button_pressed(MouseButton::Left)
                 || is_key_pressed(KeyCode::Space)
@@ -374,7 +385,8 @@ impl Scene for StudioLogoScene {
                 return Ok(true);
             }
             // 仅 Login 阶段（白闪结束后）的触摸才触发切换「继续」；开屏/白闪期间触摸不提前白闪
-            if elapsed >= LOGIN_START && !self.switch_pending {
+            // 被封禁 / 验证中的机器码点击无效
+            if elapsed >= LOGIN_START && !self.switch_pending && !crate::ban::should_block_entry() {
                 self.switch_pending = true;
                 self.switch_start = Some(elapsed);
                 return Ok(true);
@@ -525,9 +537,64 @@ impl Scene for StudioLogoScene {
                 crate::splash_ui::draw_logo(ui, cx, -0.02, 1.50, alpha);
                 // 点击屏幕开始（轻微呼吸）
                 let blink = ((t * 1.6).sin() * 0.5 + 0.5) * 0.35 + 0.65;
-                let tap = tl!("startup-tap-to-continue");
-                let tw = crate::splash_ui::text_width(ui, &tap, 0.48, 0.0);
-                crate::splash_ui::draw_text_tracked(ui, &tap, cx - tw / 2., 0.15, 0.48, 0.0, semi_white(blink * alpha));
+                let ban = crate::ban::BAN_STATE.load();
+                if ban.banned {
+                    // 被封禁：就在「点击屏幕开始」的位置换成中英文封禁提示（不另加底板）
+                    // scope=ip 表示封的是网络出口（换机器也没用），文案要区分开
+                    let reason = ban.reason.trim().to_owned();
+                    let by_ip = ban.scope == "ip";
+                    let (en, zh) = match (by_ip, reason.is_empty()) {
+                        (false, true) => (
+                            "Your device has been banned.".to_owned(),
+                            "你的设备已被封禁。".to_owned(),
+                        ),
+                        (false, false) => (
+                            format!("Your device has been banned due to, reason:\"{reason}\""),
+                            format!("你的设备已被封禁,封禁原因:\"{reason}\""),
+                        ),
+                        (true, true) => (
+                            "Your network has been banned.".to_owned(),
+                            "你的网络已被封禁。".to_owned(),
+                        ),
+                        (true, false) => (
+                            format!("Your network has been banned due to, reason:\"{reason}\""),
+                            format!("你的网络已被封禁,封禁原因:\"{reason}\""),
+                        ),
+                    };
+                    let color = semi_white(blink * alpha);
+                    ui.text(en)
+                        .pos(0., 0.05)
+                        .anchor(0.5, 0.5)
+                        .max_width(1.5)
+                        .size(0.36)
+                        .color(color)
+                        .draw();
+                    ui.text(zh)
+                        .pos(0., 0.25)
+                        .anchor(0.5, 0.5)
+                        .max_width(1.5)
+                        .size(0.36)
+                        .color(color)
+                        .draw();
+                } else if !ban.checked {
+                    // 首次上报还没拿到结果：先不让点，避免被封禁的机器码抢在检查前进了主页
+                    ui.text("Verifying device...")
+                        .pos(0., 0.09)
+                        .anchor(0.5, 0.5)
+                        .size(0.30)
+                        .color(semi_white(blink * alpha))
+                        .draw();
+                    ui.text("正在验证设备…")
+                        .pos(0., 0.19)
+                        .anchor(0.5, 0.5)
+                        .size(0.30)
+                        .color(semi_white(blink * alpha))
+                        .draw();
+                } else {
+                    let tap = tl!("startup-tap-to-continue");
+                    let tw = crate::splash_ui::text_width(ui, &tap, 0.48, 0.0);
+                    crate::splash_ui::draw_text_tracked(ui, &tap, cx - tw / 2., 0.15, 0.48, 0.0, semi_white(blink * alpha));
+                }
             });
         }
 
@@ -583,6 +650,7 @@ impl Scene for StudioLogoScene {
             }
             // 优先切业务前置场景（登录 / 首次设置）
             if let Some(scene) = self.next_scene.take() {
+                crate::ban::set_in_splash(false);
                 return NextScene::Replace(scene);
             }
             // 默认路径：开屏期间主界面已后台加载完成，直接进入（不再经过独立加载场景）
@@ -591,6 +659,7 @@ impl Scene for StudioLogoScene {
                 if let Some(bgm) = self.bgm.take() {
                     crate::scene::carry_bgm(bgm);
                 }
+                crate::ban::set_in_splash(false);
                 return NextScene::Replace(scene);
             }
             // 主界面未就绪（如首次解压资源包）：保持 Login 画面等待加载完成后再切，避免黑屏断档

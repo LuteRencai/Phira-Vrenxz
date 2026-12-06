@@ -5,13 +5,22 @@ prpr_l10n::tl_file!("common" ttl crate::);
 mod inner;
 
 mod anim;
+/// 反作弊：注入 / 代码段 / 调试器检测
+mod anticheat;
 mod achievement;
 mod bgshot;
+/// 机器码上报与封禁
+pub mod ban;
 mod tips;
 mod censor;
 mod charts_view;
 pub mod character;
 mod client;
+
+/// 调试用：见 `client::net_probe`。
+pub fn net_probe() -> bool {
+    client::net_probe()
+}
 mod data;
 pub(crate) mod data_transfer;
 mod extra_l10n;
@@ -32,6 +41,8 @@ mod ppsr_features;
 pub mod phiscore;
 /// Phira 查分（官方 API，Best 池）
 pub mod phirascore;
+/// 本地成绩服务器的 RKS 排行榜
+pub mod board;
 /// 成绩图导出后的平台落地（安卓存相册 / iOS 系统分享）
 pub mod share;
 /// BEST 30 成绩图导出
@@ -537,6 +548,11 @@ async fn the_main() -> Result<()> {
     sync_data();
     save_data()?;
 
+    // 机器码上报 + 封禁检查（后台线程，开屏页等待它给出结果）
+    ban::start();
+    // 反作弊检测（注入 / 代码段完整性 / 调试器），命中即本地锁死并上报
+    anticheat::start();
+
 
     tokio::spawn(censor::preload());
 
@@ -610,6 +626,9 @@ async fn the_main() -> Result<()> {
     };
     MAIN_FONT.with(move |it| *it.borrow_mut() = Some(prpr::core::make_text_painter(main_font, fallback)));
 
+    // 被封禁踢回开屏时复用同一份字体
+    let kick_font = builtin_font.clone();
+
     let first_scene: Box<dyn prpr::scene::Scene> = {
 
         // 与 Phigros 一致：开屏（StudioLogoScene）为唯一启动场景，LoginScene 已删除并合并入开屏，
@@ -620,7 +639,6 @@ async fn the_main() -> Result<()> {
             } else {
                 None
             };
-
 
         let studio = StudioLogoScene::new(inner, builtin_font).await;
         #[cfg(not(target_os = "android"))]
@@ -856,6 +874,16 @@ async fn the_main() -> Result<()> {
             error!("uncaught error: {err:?}");
             show_error(err);
         }
+        // 游玩 / 主页中被服务器封禁：强制退回开屏页（开屏页会显示封禁原因）
+        if !ban::in_splash() && ban::is_banned() {
+            info!("device banned while in game, back to splash");
+            let studio = crate::scene::StudioLogoScene::new(None, kick_font.clone()).await;
+            if let Err(err) = main.reset_to_scene(Box::new(studio)) {
+                error!("failed to reset scene after ban: {err:?}");
+            }
+            ban::set_in_splash(true);
+        }
+
         if main.should_exit() {
             prpr::gamepad::shutdown();
             break 'app;

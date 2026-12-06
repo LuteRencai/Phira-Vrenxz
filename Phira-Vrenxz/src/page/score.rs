@@ -33,11 +33,13 @@ enum State {
     Failed(String),
 }
 
-/// 查哪个服的成绩：Phigros 云存档 / Phira 官方 API
+/// 查哪个服的成绩：Phigros 云存档 / Phira 官方 API / 本地服务器排行榜
 #[derive(Clone, Copy, PartialEq)]
 enum Source {
+    Mine,
     Phigros,
     Phira,
+    Board,
 }
 
 pub struct PhiScorePage {
@@ -59,6 +61,15 @@ pub struct PhiScorePage {
     global_btn: DRectButton,
     tab_phi_btn: DRectButton,
     tab_phira_btn: DRectButton,
+    tab_board_btn: DRectButton,
+    tab_mine_btn: DRectButton,
+    /// 自己服务器的成绩（rks 以它为准）
+    mine_rx: Option<mpsc::Receiver<Result<crate::board::MyB30>>>,
+    /// 排行榜：异步结果 / 错误 / 是否在拉
+    board_rx: Option<mpsc::Receiver<Result<Vec<crate::board::BoardRow>>>>,
+    board_rows: Vec<crate::board::BoardRow>,
+    board_err: Option<String>,
+    board_loading: bool,
     back_r: Rect,
     started: Option<std::time::Instant>,
     export_pending: bool,
@@ -69,7 +80,7 @@ impl PhiScorePage {
         let token = phiscore::load_token();
         let phira_user = crate::phirascore::load_user();
         let mut this = Self {
-            source: Source::Phigros,
+            source: Source::Mine,
             token,
             global: false,
             phira_user,
@@ -84,6 +95,13 @@ impl PhiScorePage {
             global_btn: DRectButton::new().with_delta(-0.003),
             tab_phi_btn: DRectButton::new().with_delta(-0.003),
             tab_phira_btn: DRectButton::new().with_delta(-0.003),
+            tab_board_btn: DRectButton::new().with_delta(-0.003),
+            tab_mine_btn: DRectButton::new().with_delta(-0.003),
+            mine_rx: None,
+            board_rx: None,
+            board_rows: Vec::new(),
+            board_err: None,
+            board_loading: false,
             back_r: Rect::default(),
             started: None,
             export_pending: false,
@@ -134,12 +152,15 @@ impl PhiScorePage {
             }
             return this;
         }
-        // 调试/直达：`PHIRA_SOURCE=phira` 直接落在 Phira 那一栏
-        if std::env::var_os("PHIRA_SOURCE")
-            .map(|v| v.to_string_lossy().eq_ignore_ascii_case("phira"))
-            .unwrap_or(false)
-        {
-            this.source = Source::Phira;
+        // 调试/直达：`PHIRA_SOURCE=mine|phira|board` 直接落在对应那一栏
+        if let Ok(v) = std::env::var("PHIRA_SOURCE") {
+            if v.eq_ignore_ascii_case("phira") {
+                this.source = Source::Phira;
+            } else if v.eq_ignore_ascii_case("board") {
+                this.source = Source::Board;
+            } else if v.eq_ignore_ascii_case("mine") {
+                this.source = Source::Mine;
+            }
         }
         if this.has_credential() {
             this.query();
@@ -163,8 +184,15 @@ impl PhiScorePage {
 
     fn has_credential(&self) -> bool {
         match self.source {
+            Source::Mine => crate::client::CLIENT_TOKEN
+                .load()
+                .as_ref()
+                .clone()
+                .map(|t| !t.trim().is_empty())
+                .unwrap_or(false),
             Source::Phigros => !self.token.trim().is_empty(),
             Source::Phira => !self.phira_user.trim().is_empty(),
+            Source::Board => true,
         }
     }
 
@@ -186,6 +214,8 @@ impl PhiScorePage {
                     .prompt("填数字 ID 最准，也可以填用户名")
                     .default_text(&self.phira_user),
             ),
+            Source::Board => {}
+            Source::Mine => {}
         }
     }
 
@@ -205,6 +235,19 @@ impl PhiScorePage {
 
     fn query(&mut self) {
         match self.source {
+            Source::Mine => {
+                let token = crate::client::CLIENT_TOKEN
+                    .load()
+                    .as_ref()
+                    .clone()
+                    .unwrap_or_default();
+                if token.trim().is_empty() {
+                    show_message("先在登录页登录本地账号").warn();
+                    self.state = State::Login;
+                    return;
+                }
+                self.mine_rx = Some(crate::board::spawn_mine(token));
+            }
             Source::Phigros => {
                 if self.token.trim().is_empty() {
                     show_message("先粘贴 sessionToken").warn();
@@ -219,14 +262,61 @@ impl PhiScorePage {
                 }
                 self.rx = Some(crate::phirascore::spawn(self.phira_user.clone()));
             }
+            Source::Board => {
+                self.board_rx = Some(crate::board::spawn());
+                self.board_rows.clear();
+                self.board_err = None;
+                self.board_loading = true;
+                self.started = Some(std::time::Instant::now());
+                return;
+            }
         }
         self.state = State::Loading;
         self.started = Some(std::time::Instant::now());
     }
 
     fn poll(&mut self) {
-        let Some(rx) = &self.rx else { return };
-        match rx.try_recv() {
+        // 排行榜单独一条 channel
+        if let Some(rx) = &self.board_rx {
+            match rx.try_recv() {
+                Ok(Ok(rows)) => {
+                    self.board_rx = None;
+                    self.board_loading = false;
+                    self.board_rows = rows;
+                }
+                Ok(Err(err)) => {
+                    self.board_rx = None;
+                    self.board_loading = false;
+                    self.board_err = Some(format!("{err:#}"));
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.board_rx = None;
+                    self.board_loading = false;
+                    self.board_err = Some("查询线程断开".into());
+                }
+            }
+        }
+        // 自己服务器的成绩
+        if let Some(rx) = &self.mine_rx {
+            match rx.try_recv() {
+                Ok(Ok(m)) => {
+                    self.mine_rx = None;
+                    self.state = State::Done(Self::mine_to_b30(m));
+                    self.build_thumbs();
+                }
+                Ok(Err(err)) => {
+                    self.mine_rx = None;
+                    self.state = State::Failed(format!("{err:#}"));
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.mine_rx = None;
+                    self.state = State::Failed("查询线程断开".into());
+                }
+            }
+        }
+        let Some(rx) = &self.rx else { return };        match rx.try_recv() {
             Ok(Ok(b30)) => {
                 self.rx = None;
                 self.state = State::Done(b30);
@@ -312,12 +402,24 @@ impl Page for PhiScorePage {
         {
             return Ok(false);
         }
+        if self.tab_mine_btn.touch(touch, t) {
+            self.switch_source(Source::Mine);
+            return Ok(true);
+        }
         if self.tab_phi_btn.touch(touch, t) {
             self.switch_source(Source::Phigros);
             return Ok(true);
         }
         if self.tab_phira_btn.touch(touch, t) {
             self.switch_source(Source::Phira);
+            return Ok(true);
+        }
+        if self.tab_board_btn.touch(touch, t) {
+            self.switch_source(Source::Board);
+            return Ok(true);
+        }
+        // 排行榜只需要返回和两个 tab，其余按钮不参与
+        if self.source == Source::Board {
             return Ok(true);
         }
         if self.field_btn.touch(touch, t) {
@@ -331,6 +433,8 @@ impl Page for PhiScorePage {
                 match self.source {
                     Source::Phigros => phiscore::save_token(&self.token),
                     Source::Phira => crate::phirascore::save_user(&self.phira_user),
+                    Source::Board => {}
+                    Source::Mine => {}
                 }
                 self.query();
             }
@@ -374,19 +478,22 @@ impl PhiScorePage {
         // 顶部金条，跟成绩图同一个调子
         ui.fill_rect(Rect::new(-1., -top, 2., 0.006), PHI_GOLD);
 
-        // 数据源切换：Phigros 云存档 / Phira 官方 API
+        // 数据源切换：Phigros 云存档 / Phira 官方 API / 本地排行榜
         {
             let ty = -top + 0.248;
-            let segs: [(Source, Rect, &str); 2] = [
-                (Source::Phigros, Rect::new(0.055, ty, 0.145, 0.058), "Phigros"),
-                (Source::Phira, Rect::new(0.205, ty, 0.145, 0.058), "Phira"),
+            let segs: [(Source, Rect, &str); 4] = [
+                (Source::Mine, Rect::new(0.045, ty, 0.098, 0.058), "我的"),
+                (Source::Board, Rect::new(0.151, ty, 0.112, 0.058), "排行榜"),
+                (Source::Phira, Rect::new(0.271, ty, 0.098, 0.058), "Phira"),
+                (Source::Phigros, Rect::new(0.377, ty, 0.112, 0.058), "Phigros"),
             ];
             for (src, r, name) in segs {
                 let on = self.source == src;
-                let btn = if src == Source::Phigros {
-                    &mut self.tab_phi_btn
-                } else {
-                    &mut self.tab_phira_btn
+                let btn = match src {
+                    Source::Mine => &mut self.tab_mine_btn,
+                    Source::Phigros => &mut self.tab_phi_btn,
+                    Source::Phira => &mut self.tab_phira_btn,
+                    Source::Board => &mut self.tab_board_btn,
                 };
                 btn.build(ui, t, r, |ui, path| {
                     ui.fill_path(
@@ -400,11 +507,16 @@ impl PhiScorePage {
                     ui.text(name)
                         .pos(r.center().x, r.center().y)
                         .anchor(0.5, 0.5)
-                        .size(0.24)
+                        .size(0.21)
                         .color(if on { BLACK } else { semi_white(0.72) })
                         .draw();
                 });
             }
+        }
+
+        if self.source == Source::Board {
+            self.render_board(ui, t);
+            return;
         }
 
         let done = if let State::Done(b) = &self.state { Some(b.clone()) } else { None };
@@ -489,16 +601,60 @@ impl PhiScorePage {
             }
             State::Failed(msg) => {
                 let msg = msg.clone();
-                self.render_login(ui, t, Some(msg.as_str()));
+                if self.source == Source::Mine {
+                    self.render_mine_hint(ui, Some(msg.as_str()));
+                } else {
+                    self.render_login(ui, t, Some(msg.as_str()));
+                }
             }
             _ => {
-                self.render_login(ui, t, None);
+                if self.source == Source::Mine {
+                    self.render_mine_hint(ui, None);
+                } else {
+                    self.render_login(ui, t, None);
+                }
             }
         }
     }
 }
 
 impl PhiScorePage {
+    /// 「我的」tab 没数据时的说明卡（rks 归本地服务器，不需要第三方账号）
+    fn render_mine_hint(&mut self, ui: &mut Ui, error: Option<&str>) {
+        let card = Rect::new(-0.52, -0.13, 1.04, 0.26);
+        ui.fill_rect(card, Color::new(0.05, 0.05, 0.06, 0.97));
+        ui.fill_rect(Rect::new(card.x, card.y, card.w, 0.006), PHI_GOLD);
+        ui.text("我的成绩")
+            .pos(card.x + 0.045, card.y + 0.062)
+            .anchor(0., 0.5)
+            .size(0.52)
+            .color(WHITE)
+            .draw();
+        ui.text("rks 由 Phira-Vrenxz 自己的服务器计算（不是 Phira / Phigros）")
+            .pos(card.x + 0.045, card.y + 0.118)
+            .anchor(0., 0.5)
+            .size(0.28)
+            .color(semi_white(0.55))
+            .max_width(card.w - 0.09)
+            .draw();
+        ui.text("先在登录页登录本地账号，再回到这里查询")
+            .pos(card.x + 0.045, card.y + 0.160)
+            .anchor(0., 0.5)
+            .size(0.27)
+            .color(semi_white(0.40))
+            .max_width(card.w - 0.09)
+            .draw();
+        if let Some(err) = error {
+            ui.text(err)
+                .pos(card.x + 0.045, card.bottom() - 0.032)
+                .anchor(0., 0.5)
+                .size(0.27)
+                .color(Color::new(1., 0.42, 0.42, 1.))
+                .max_width(card.w - 0.09)
+                .draw();
+        }
+    }
+
     fn render_login(&mut self, ui: &mut Ui, t: f32, error: Option<&str>) {
         let phira = self.source == Source::Phira;
         let card = Rect::new(-0.52, -0.20, 1.04, 0.40);
@@ -602,6 +758,174 @@ impl PhiScorePage {
         }
     }
 
+    /// 本地服务器排行榜：两列 × 10 行，前 3 名按金/银/铜上色
+    fn render_board(&mut self, ui: &mut Ui, _t: f32) {
+        let top = ui.top;
+        ui.text("RKS 排行榜")
+            .pos(-0.90, -top + 0.250)
+            .anchor(0., 0.5)
+            .size(0.46)
+            .color(WHITE)
+            .draw_using(&BOLD_FONT);
+        ui.text("本地成绩服务器 · 每谱取最佳，前 20 条按 1−0.02i 加权")
+            .pos(-0.898, -top + 0.302)
+            .anchor(0., 0.5)
+            .size(0.18)
+            .color(semi_white(0.36))
+            .draw();
+
+        if self.board_loading {
+            let secs = self.started.map(|s| s.elapsed().as_secs_f32()).unwrap_or(0.);
+            ui.text(format!("正在读取排行榜… {secs:.1}s"))
+                .pos(0., 0.)
+                .anchor(0.5, 0.5)
+                .size(0.55)
+                .color(semi_white(0.8))
+                .draw();
+            return;
+        }
+        if let Some(err) = self.board_err.clone() {
+            ui.text(err.as_str())
+                .pos(0., -0.02)
+                .anchor(0.5, 0.5)
+                .size(0.40)
+                .color(Color::new(1., 0.42, 0.42, 1.))
+                .max_width(1.6)
+                .draw();
+            ui.text("切到别的 tab 再切回来可以重试")
+                .pos(0., 0.06)
+                .anchor(0.5, 0.5)
+                .size(0.28)
+                .color(semi_white(0.45))
+                .draw();
+            return;
+        }
+        if self.board_rows.is_empty() {
+            ui.text("还没有计入 rks 的成绩")
+                .pos(0., 0.)
+                .anchor(0.5, 0.5)
+                .size(0.5)
+                .color(semi_white(0.7))
+                .draw();
+            return;
+        }
+
+        let list_top = -top + 0.372;
+        let row_h = 0.056f32;
+        let col_w = 0.90f32;
+        let total = self.board_rows.len();
+        for (i, row) in self.board_rows.iter().enumerate().take(20) {
+            let col = (i / 10) as f32;
+            let line = (i % 10) as f32;
+            let x = -0.92 + col * 0.96;
+            let y = list_top + line * row_h;
+            let r = Rect::new(x, y, col_w, row_h * 0.94);
+            let cy = r.center().y;
+            ui.fill_rect(r, Color::new(1., 1., 1., 0.035));
+
+            // 名次：前三名用奖牌色
+            let medal = match row.rank {
+                1 => Color::new(1., 0.84, 0.30, 1.),
+                2 => Color::new(0.80, 0.84, 0.90, 1.),
+                3 => Color::new(0.90, 0.62, 0.36, 1.),
+                _ => semi_white(0.55),
+            };
+            ui.fill_rect(Rect::new(x, y, 0.004, row_h * 0.94), medal);            ui.text(format!("{}", row.rank))
+                .pos(x + 0.020, cy)
+                .anchor(0., 0.5)
+                .size(0.30)
+                .color(medal)
+                .draw_using(&PGR_FONT);
+
+            ui.text(&row.name)
+                .pos(x + 0.085, cy)
+                .anchor(0., 0.5)
+                .size(0.32)
+                .color(if row.rank <= 3 { WHITE } else { semi_white(0.86) })
+                .max_width(0.44)
+                .draw();
+
+            ui.text(format!("{:.4}", row.rks))
+                .pos(x + col_w - 0.014, cy)
+                .anchor(1., 0.5)
+                .size(0.34)
+                .color(medal)
+                .draw_using(&PGR_FONT);
+        }
+
+        ui.text(format!(
+            "共 {} 人 · 显示前 {} 名",
+            total,
+            total.min(20)
+        ))
+        .pos(-0.92, top - 0.048)
+        .anchor(0., 0.5)
+        .size(0.24)
+        .color(semi_white(0.34))
+        .draw();
+    }
+
+    /// 本地服务器返回的 Best 30 → 页面通用的 B30 结构（rks 用服务器算的，不再走官方）
+    fn mine_to_b30(m: crate::board::MyB30) -> B30 {
+        let mut plays = Vec::new();
+        let mut level_counts = [0usize; 4];
+        let (mut clear, mut fc, mut phi) = (0usize, 0usize, 0usize);
+        for r in &m.records {
+            // 没有难度档位信息，按定数粗分：<8 EZ / <12 HD / <15 IN / 其余 AT
+            let level = if r.diff >= 15.0 {
+                3
+            } else if r.diff >= 12.0 {
+                2
+            } else if r.diff >= 8.0 {
+                1
+            } else {
+                0
+            };
+            let acc = if r.accuracy > 1.5 { r.accuracy / 100.0 } else { r.accuracy };
+            level_counts[level] += 1;
+            if r.score >= 700_000 {
+                clear += 1;
+            }
+            if r.full_combo {
+                fc += 1;
+            }
+            if r.score >= 1_000_000 {
+                phi += 1;
+            }
+            plays.push(phiscore::Play {
+                id: r.chart.to_string(),
+                song: if r.name.is_empty() {
+                    format!("谱面 #{}", r.chart)
+                } else {
+                    r.name.clone()
+                },
+                level,
+                diff: r.diff,
+                score: r.score as i32,
+                acc,
+                fc: r.full_combo,
+                rating: r.rating,
+                ill: phiscore::cached_ill(&r.chart.to_string()),
+            });
+        }
+        plays.sort_by(|a, b| b.rating.total_cmp(&a.rating));
+        B30 {
+            nickname: if m.name.is_empty() {
+                format!("#{}", m.player)
+            } else {
+                m.name.clone()
+            },
+            rks: m.rks,
+            plays,
+            total: m.plays.max(0) as usize,
+            level_counts,
+            clear,
+            fc,
+            phi,
+            phira: true,
+        }
+    }
+
     fn render_list(&mut self, ui: &mut Ui, t: f32, b30: &B30) {
         let top = ui.top;
         let list_top = -top + 0.492;
@@ -701,7 +1025,12 @@ impl PhiScorePage {
         ui.text(format!(
             "共 {} 条成绩 · 来自 {}",
             b30.total,
-            if b30.phira { "Phira OpenAPI" } else { "Phigros 云存档" }
+            match self.source {
+                Source::Mine => "Phira-Vrenxz 服务器",
+                Source::Phira => "Phira OpenAPI",
+                Source::Phigros => "Phigros 云存档",
+                Source::Board => "Phira-Vrenxz 服务器",
+            }
         ))
             .pos(-0.90, top - 0.022)
             .anchor(0., 0.5)
@@ -722,7 +1051,7 @@ impl PhiScorePage {
         });
 
         // 刷新
-        let rr = Rect::new(0.42, -top + 0.248, 0.175, 0.058);
+        let rr = Rect::new(0.498, -top + 0.248, 0.132, 0.058);
         self.retry_btn.build(ui, t, rr, |ui, path| {
             ui.fill_path(&path, Color::new(0.16, 0.16, 0.18, 1.));
             ui.text("刷新")
@@ -734,7 +1063,7 @@ impl PhiScorePage {
         });
 
         // 导出成绩图
-        let er = Rect::new(0.615, -top + 0.248, 0.295, 0.058);
+        let er = Rect::new(0.640, -top + 0.248, 0.290, 0.058);
         self.export_btn.build(ui, t, er, |ui, path| {
             ui.fill_path(&path, Color::new(0.93, 0.93, 0.94, 1.));
             ui.text(crate::share::deliver_label())

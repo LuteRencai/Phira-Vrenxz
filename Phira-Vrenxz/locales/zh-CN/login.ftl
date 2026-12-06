@@ -4,9 +4,11 @@ login-sub = 登录以加入活跃的在线社区
 back-login = 返回登录
 register = 注册
 srv-official = 官方
-srv-local = 本地
+srv-local = PV
 
 email = 电子邮箱
+account = 账号
+illegal-account = 账号不合法 (1-32 位，不能含空格)
 username = 用户名
 password = 密码
 forget-password = 忘记密码

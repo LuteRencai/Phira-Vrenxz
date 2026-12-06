@@ -41,8 +41,42 @@ fn client_locale() -> String {
     get_data().language.clone().unwrap_or(LANG_IDENTS[0].to_string())
 }
 
+/// 自建服务器 / frp 隧道专用 client：一间一连接、不复用。
+///
+/// SakuraFrp 会把 HTTP/1.0 的响应行改写成 `HTTP/1.1` 并抹掉 `Connection: close`，
+/// reqwest 因此以为连接还能复用，把下一个请求（登录后紧接的 `/me`）发到 frp 侧
+/// 已经关掉的后端连接上，读到的 body 会在半截处 EOF
+/// （`premature end of input`）。这里直接禁止空闲连接复用，代价可以忽略。
+static LOCAL_CLIENT: Lazy<ArcSwap<reqwest::Client>> =
+    Lazy::new(|| ArcSwap::from_pointee(build_local_client_inner(None)));
+
+fn build_local_client_inner(access_token: Option<&str>) -> reqwest::Client {
+    // 不读 get_data()：探针/自检可能在数据加载之前就跑起来。
+    let mut headers = header::HeaderMap::new();
+    if let Some(token) = access_token {
+        if let Ok(mut auth_value) = header::HeaderValue::from_str(&format!("Bearer {token}")) {
+            auth_value.set_sensitive(true);
+            headers.insert(header::AUTHORIZATION, auth_value);
+        }
+    }
+    reqwest::ClientBuilder::new()
+        .danger_accept_invalid_certs(true)
+        .http1_only()
+        .pool_max_idle_per_host(0)
+        .timeout(std::time::Duration::from_secs(60))
+        .default_headers(headers)
+        .build()
+        .unwrap_or_default()
+}
+
+/// 取自建服务器用的 client（已带当前登录 token）。
+pub fn local_client() -> Arc<reqwest::Client> {
+    LOCAL_CLIENT.load().clone()
+}
+
 fn build_client(access_token: Option<&str>) -> Result<Arc<reqwest::Client>> {
     CLIENT_TOKEN.store(access_token.map(str::to_owned).into());
+    LOCAL_CLIENT.store(Arc::new(build_local_client_inner(access_token)));
     let mut headers = header::HeaderMap::new();
     headers.append(header::ACCEPT_LANGUAGE, header::HeaderValue::from_str(&client_locale())?);
     if let Some(token) = access_token {
@@ -61,6 +95,127 @@ pub fn set_access_token_sync(access_token: Option<&str>) -> Result<()> {
 async fn set_access_token(access_token: &str) -> Result<()> {
     CLIENT.store(build_client(Some(access_token))?);
     Ok(())
+}
+
+/// 调试：`PHIRA_NET_PROBE=<url>` 时只发一次请求，把状态/协议版本/body 写到
+/// `PHIRA_PROBE_OUT`（默认 net_probe.txt）后退出，用于排查隧道返回被截断。
+pub fn net_probe() -> bool {
+    let Ok(url) = std::env::var("PHIRA_NET_PROBE") else {
+        return false;
+    };
+    let token = std::env::var("PHIRA_PROBE_TOKEN").unwrap_or_default();
+    let out = std::env::var("PHIRA_PROBE_OUT").unwrap_or_else(|_| "net_probe.txt".to_string());
+    let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+        Ok(rt) => rt,
+        Err(err) => {
+            let _ = std::fs::write(&out, format!("runtime error: {err}"));
+            return true;
+        }
+    };
+    let text = rt.block_on(async move {
+        // PHIRA_PROBE_LEGACY=1 时用「默认协商（可能走 h2）」的 client，用来对比。
+        let client = if std::env::var_os("PHIRA_PROBE_LEGACY").is_some() {
+            reqwest::ClientBuilder::new()
+                .danger_accept_invalid_certs(true)
+                .build()
+                .unwrap_or_else(|_| local_client().as_ref().clone())
+        } else {
+            local_client().as_ref().clone()
+        };
+        let mut log = String::new();
+        // PHIRA_PROBE_SEQ=1 时复刻登录流程：先 POST /login，再 GET /me（同一个 client）。
+        if std::env::var_os("PHIRA_PROBE_SEQ").is_some() {
+            let login_url = url.replace("/me", "/login");
+            let user = std::env::var("PHIRA_PROBE_USER").unwrap_or_default();
+            let pwd = std::env::var("PHIRA_PROBE_PWD").unwrap_or_default();
+            let resp = client
+                .post(&login_url)
+                .json(&serde_json::json!({ "email": user, "password": pwd }))
+                .send()
+                .await;
+            match resp {
+                Ok(r) => {
+                    let status = r.status();
+                    let version = r.version();
+                    let body = r.text().await.unwrap_or_default();
+                    log.push_str(&format!("login status={status} version={version:?} bytes={}\n", body.len()));
+                }
+                Err(err) => log.push_str(&format!("login error: {err:#}\n")),
+            }
+        }
+        let mut req = client.get(&url).header(header::ACCEPT, "application/json");
+        if !token.is_empty() {
+            req = req.bearer_auth(token);
+        }
+        match req.send().await {
+            Ok(resp) => {
+                let status = resp.status();
+                let version = resp.version();
+                match resp.text().await {
+                    Ok(t) => {
+                        log.push_str(&format!("me status={status} version={version:?} bytes={} body={t}", t.len()));
+                        if std::env::var_os("PHIRA_PROBE_PARSE_USER").is_some() {
+                            log.push_str(&format!(
+                                "\nparse<User> = {:?}",
+                                serde_json::from_str::<User>(&t).map(|u| (u.id, u.name, u.rks))
+                            ));
+                        }
+                    }
+                    Err(err) => log.push_str(&format!("me status={status} version={version:?} read error: {err:#}")),
+                }
+            }
+            Err(err) => log.push_str(&format!("me send error: {err:#}")),
+        }
+        log
+    });
+    let _ = std::fs::write(&out, text);
+    true
+}
+
+/// 往 `data/net_debug.log` 追加一行网络诊断（排查隧道返回被截断）。
+fn debug_log(msg: &str) {
+    let Ok(root) = crate::dir::root() else {
+        return;
+    };
+    let path = format!("{root}/net_debug.log");
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(f, "[{secs}] {msg}");
+    }
+}
+
+/// 读 JSON 响应，并把协议版本、Content-Length、实际字节数、尾部片段记进日志。
+async fn read_json_logged<T: serde::de::DeserializeOwned>(resp: Response, tag: &str) -> Result<T> {
+    let status = resp.status();
+    let version = resp.version();
+    let hdr_len = resp
+        .headers()
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("-")
+        .to_owned();
+    let hdr_te = resp
+        .headers()
+        .get(header::TRANSFER_ENCODING)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("-")
+        .to_owned();
+    let text = resp.text().await.context("读取响应失败")?;
+    let tail: String = {
+        let chars: Vec<char> = text.chars().collect();
+        chars[chars.len().saturating_sub(60)..].iter().collect()
+    };
+    debug_log(&format!(
+        "{tag} status={status} version={version:?} hdr_len={hdr_len} te={hdr_te} bytes={} tail={tail:?}",
+        text.len()
+    ));
+    serde_json::from_str::<T>(&text).map_err(|err| {
+        anyhow!("{tag} 返回不完整（收到 {} 字节，尾部 {tail:?}）：{err}", text.len())
+    })
 }
 
 pub async fn recv_raw(request: RequestBuilder) -> Result<Response> {
@@ -140,13 +295,13 @@ impl Client {
     /// 向指定 base URL 发起 POST（用于自定义成绩上传服务器，绕过固定 API_URL）。
     #[inline]
     pub fn post_to<T: Serialize>(base: &str, path: impl AsRef<str>, data: &T) -> RequestBuilder {
-        CLIENT.load().post(base.to_string() + path.as_ref()).json(data)
+        local_client().post(base.to_string() + path.as_ref()).json(data)
     }
 
     /// 向指定 base URL 发起 GET（用于自定义服务器拉取排行榜，绕过固定 API_URL）。
     #[inline]
     pub fn get_to(base: &str, path: impl AsRef<str>) -> RequestBuilder {
-        CLIENT.load().get(base.to_string() + path.as_ref())
+        local_client().get(base.to_string() + path.as_ref())
     }
 
     #[inline]
@@ -401,8 +556,7 @@ impl Client {
     /// 向指定 base URL 发起 raw body POST（用于上传谱面 zip 等），携带全局鉴权头。
     #[inline]
     pub fn post_raw(base: &str, path: impl AsRef<str>, body: Vec<u8>) -> RequestBuilder {
-        CLIENT
-            .load()
+        local_client()
             .post(base.to_string() + path.as_ref())
             .header(header::CONTENT_TYPE, "application/octet-stream")
             .body(body)
@@ -446,7 +600,7 @@ impl Client {
             token: String,
             refresh_token: String,
         }
-        let resp: Resp = recv_raw(Self::post_to(
+        let resp = recv_raw(Self::post_to(
             crate::score_upload::UPLOAD_BASE,
             "/login",
             &json!({
@@ -455,10 +609,9 @@ impl Client {
                 "clientVersion": env!("CARGO_PKG_VERSION"),
             }),
         ))
-        .await?
-        .json()
         .await?;
-        Self::store_login(resp.id, resp.token, resp.refresh_token).await?;
+        let logged = read_json_logged::<Resp>(resp, "POST /login").await?;
+        Self::store_login(logged.id, logged.token, logged.refresh_token).await?;
         Ok(())
     }
 
@@ -522,10 +675,8 @@ impl Client {
 
     /// 获取本地服务器当前登录用户信息：GET {UPLOAD_BASE}/me（Bearer）。
     pub async fn get_me_local() -> Result<User> {
-        Ok(recv_raw(Self::get_to(crate::score_upload::UPLOAD_BASE, "/me"))
-            .await?
-            .json()
-            .await?)
+        let resp = recv_raw(Self::get_to(crate::score_upload::UPLOAD_BASE, "/me")).await?;
+        read_json_logged::<User>(resp, "GET /me").await
     }
 
     /// 本地服务器使用自签证书，先兜底开启忽略证书校验并重建 client（与上传成绩路径一致）。

@@ -1853,6 +1853,16 @@ impl Main {
         self.scenes.push(Box::new(scene));
         Ok(())
     }
+
+    /// 清空整个场景栈，替换成给定场景（设备被封禁时强制退回开屏页用）。
+    pub fn reset_to_scene(&mut self, mut scene: Box<dyn Scene>) -> Result<()> {
+        DIALOG.with(|it| *it.borrow_mut() = None);
+        scene.enter(&mut self.tm, self.target_chooser.choose())?;
+        self.scenes.clear();
+        self.times.clear();
+        self.scenes.push(scene);
+        Ok(())
+    }
 }
 
 pub fn set_loading_art_root(path: std::path::PathBuf) {

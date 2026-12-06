@@ -3,6 +3,8 @@ login-sub = 登入以加入活躍的線上社區
 back-login = 返回登入
 register = 註冊
 email = 電子郵件地址
+account = 帳號
+illegal-account = 帳號不合法 (1-32 位，不能含空格)
 username = 使用者名稱
 password = 密碼
 forget-password = 忘記密碼？
@@ -56,7 +58,7 @@ startup-loading = 載入中...
 
 srv-official = 官方
 
-srv-local = 本地
+srv-local = PV
 startup-init-failed = 初始化失败
 startup-chart-resource = 谱面资源
 startup-expansion-package = 扩展资源包
