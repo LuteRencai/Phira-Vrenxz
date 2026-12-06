@@ -147,9 +147,13 @@ fn windows_machine_guid() -> Option<String> {
 
 #[cfg(target_os = "ios")]
 fn ios_vendor_id() -> Option<String> {
+    use objc2::MainThreadMarker;
     use objc2_ui_kit::UIDevice;
     unsafe {
-        let device = UIDevice::currentDevice();
+        // UIDevice 的 currentDevice / identifierForVendor 是线程安全的（Apple 文档），
+        // 这里只在冷启动取一次设备码，不碰任何 UI 对象，所以不强制要求主线程标记。
+        let mtm = MainThreadMarker::new_unchecked();
+        let device = UIDevice::currentDevice(mtm);
         let id = device.identifierForVendor()?;
         Some(id.UUIDString().to_string())
     }
