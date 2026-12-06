@@ -419,19 +419,38 @@ fn parse_events<T: Tweenable, V: Clone + Into<T>>(
     if rpe.is_empty() {
         return Ok(Anim::default());
     }
+    // RPE 编辑器允许把事件的时间拖成倒挂（endTime 早于 startTime），这种事件区间为空、
+    // 播放时不出效果。但如果照着 JSON 原顺序写关键帧，时间轴会来回倒退，Anim 的游标
+    // 卡在两帧之间出不来，该判定线后面所有事件（典型就是判定线闪烁的透明度事件）都会失效。
+    // 所以这里统一按开始时间排序，并丢掉倒挂/零长度的事件。
+    let mut events: Vec<(f64, f64, &RPEEvent<V>)> = Vec::with_capacity(rpe.len());
+    for e in rpe {
+        let st = r.time(&e.start_time);
+        let et = r.time(&e.end_time);
+        events.push((st, et, e));
+    }
+    events.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+
     let mut kfs = Vec::new();
     if let Some(default) = default {
-        if rpe[0].start_time.beats() != 0.0 {
+        let starts_at_zero = events.first().map(|it| it.2.start_time.beats()).unwrap_or(0.) == 0.0;
+        if !starts_at_zero {
             kfs.push(Keyframe::new(0.0, default, 0));
         }
     }
-    for e in rpe {
+    for (st, et, e) in events {
+        if !(et > st) {
+            continue;
+        }
         kfs.push(Keyframe {
-            time: r.time(&e.start_time),
+            time: st,
             value: e.start.clone().into(),
             tween: e.tween(bezier_map),
         });
-        kfs.push(Keyframe::new(r.time(&e.end_time), e.end.clone().into(), 0));
+        kfs.push(Keyframe::new(et, e.end.clone().into(), 0));
+    }
+    if kfs.is_empty() {
+        return Ok(Anim::default());
     }
     Ok(Anim::new(kfs))
 }
