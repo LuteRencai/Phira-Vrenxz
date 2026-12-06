@@ -276,7 +276,21 @@ impl JudgeLine {
                         let mut color = color.unwrap_or(res.judge_line_color);
                         color.a *= alpha.max(0.0);
                         let len = res.info.line_length;
-                        draw_line(-len, 0., len, 0., if line_scaled { 0.0076 } else { 0.01 }, color);
+                        let sy_anim = &self.object.scale.1;
+                        let sy_varying = sy_anim.keyframes.len() > 1
+                            && sy_anim
+                                .keyframes
+                                .iter()
+                                .any(|k| (k.value - sy_anim.keyframes[0].value).abs() > 1e-4);
+                        let thickness = if sy_varying {
+                            let sy = sy_anim.now_opt().unwrap_or(1.0);
+                            (sy * (2.0 / 900.0)).max(0.002)
+                        } else if line_scaled {
+                            0.0076
+                        } else {
+                            0.01
+                        };
+                        draw_line(-len, 0.0, len, 0.0, thickness, color);
                     }
                     JudgeLineKind::Texture(texture, _) => {
                         let mut color = color.unwrap_or(WHITE);
@@ -586,3 +600,4 @@ pub(crate) fn run_line_note_pass(frame: &FrameGeo, view: &LineNoteView, ctrl: &m
     });
     cfg.last_h
 }
+
