@@ -33,7 +33,7 @@ multi-select-all = Alle auswählen
 multi-select-invert = Auswahl umkehren
 fav-created = Favoriten Ordner erstellt
 
-loc-srv = Lokaler Server
+loc-srv = PV-Server
 builtin = Built-in
 multi-download = Download
 multi-download-all-exists = All selected charts are already downloaded

@@ -900,8 +900,17 @@ impl Login {
                             }
                         } else {
                             if let Some(user) = user {
-                                UserManager::request(user.id);
-                                get_data_mut().me = Some(user);
+                                // PV 服账号的 id 是自建服自己的编号，不能拿去查 Phira 官方用户表
+                                let local = self.use_local && matches!(*action, "login" | "register");
+                                if !local {
+                                    UserManager::request(user.id);
+                                }
+                                {
+                                    let data = get_data_mut();
+                                    data.me = Some(user);
+                                    data.local_account = local;
+                                    data.pv_checked = true;
+                                }
                                 save_data()?;
                                 Client::sync_current_account();
                             }
@@ -979,6 +988,7 @@ impl Login {
 
                 get_data_mut().me = None;
                 get_data_mut().tokens = None;
+                get_data_mut().local_account = false;
                 save_data()?;
                 crate::sync_data();
                 self.show = false;

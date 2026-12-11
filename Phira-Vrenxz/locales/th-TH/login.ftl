@@ -37,7 +37,7 @@ startup-loading = กำลังโหลด...
 
 srv-official = ทางการ
 
-srv-local = ท้องถิ่น
+srv-local = PV
 hykb-login-cancelled = 3839 Games login cancelled.
 login-method-title = Choose login method
 login-method-email = Log in with email

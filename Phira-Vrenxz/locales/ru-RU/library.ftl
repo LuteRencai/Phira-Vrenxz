@@ -33,7 +33,7 @@ multi-export-no-file = Пожалуйста, загрузите все чарт�
 multi-removed-from-fav = Удалены из избранных
 fav-created = Избранные созданы
 
-loc-srv = Локальный сервер
+loc-srv = PV-сервер
 builtin = Built-in
 multi-download = Download
 multi-download-all-exists = All selected charts are already downloaded

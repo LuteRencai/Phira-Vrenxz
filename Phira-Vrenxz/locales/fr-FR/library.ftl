@@ -17,7 +17,7 @@ offline-mode = Impossible de charger les partitions en ligne en mode hors-ligne
 
 must-login = Vous devez vous connecter pour voir les partitions en ligne
 
-loc-srv = Serveur local
+loc-srv = Serveur PV
 builtin = Built-in
 order-by = Order by: { $order }
 order-asc = Ascending

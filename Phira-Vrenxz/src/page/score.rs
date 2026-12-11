@@ -33,7 +33,7 @@ enum State {
     Failed(String),
 }
 
-/// 查哪个服的成绩：Phigros 云存档 / Phira 官方 API / 本地服务器排行榜
+/// 查哪个服的成绩：Phigros 云存档 / Phira 官方 API / PV服排行榜
 #[derive(Clone, Copy, PartialEq)]
 enum Source {
     Mine,
@@ -619,7 +619,7 @@ impl PhiScorePage {
 }
 
 impl PhiScorePage {
-    /// 「我的」tab 没数据时的说明卡（rks 归本地服务器，不需要第三方账号）
+    /// 「我的」tab 没数据时的说明卡（rks 归PV服，不需要第三方账号）
     fn render_mine_hint(&mut self, ui: &mut Ui, error: Option<&str>) {
         let card = Rect::new(-0.52, -0.13, 1.04, 0.26);
         ui.fill_rect(card, Color::new(0.05, 0.05, 0.06, 0.97));
@@ -758,7 +758,7 @@ impl PhiScorePage {
         }
     }
 
-    /// 本地服务器排行榜：两列 × 10 行，前 3 名按金/银/铜上色
+    /// PV服排行榜：两列 × 10 行，前 3 名按金/银/铜上色
     fn render_board(&mut self, ui: &mut Ui, _t: f32) {
         let top = ui.top;
         ui.text("RKS 排行榜")
@@ -865,7 +865,7 @@ impl PhiScorePage {
         .draw();
     }
 
-    /// 本地服务器返回的 Best 30 → 页面通用的 B30 结构（rks 用服务器算的，不再走官方）
+    /// PV服返回的 Best 30 → 页面通用的 B30 结构（rks 用服务器算的，不再走官方）
     fn mine_to_b30(m: crate::board::MyB30) -> B30 {
         let mut plays = Vec::new();
         let mut level_counts = [0usize; 4];

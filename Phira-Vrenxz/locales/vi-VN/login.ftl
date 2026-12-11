@@ -36,7 +36,7 @@ startup-loading = Đang tải...
 
 srv-official = Chính thức
 
-srv-local = Địa phương
+srv-local = PV
 forget-password = Forgot password?
 hykb-login-cancelled = 3839 Games login cancelled.
 login-method-title = Choose login method

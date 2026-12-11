@@ -65,4 +65,4 @@ library-aspect-ratio = 寬高之比
 library-force-aspect = 強制寬高之比
 library-new-speed-easing = 新速度緩動
 library-ui-attach-fix = UI 綁定修復
-loc-srv = 本地伺服器
+loc-srv = PV服

@@ -1112,7 +1112,12 @@ fn render_account(ui: &mut Ui, r: Rect, t: f32, icon: &SafeTexture, logout: &mut
                 av.center().y,
                 av.w / 2.,
                 t,
-                crate::client::UserManager::opt_avatar(me.id, icon),
+                if get_data().local_account {
+                    // PV 服没有 Phira 那套头像，别按 id 去官方拉（会拉成别人）
+                    Err(icon.clone())
+                } else {
+                    crate::client::UserManager::opt_avatar(me.id, icon)
+                },
             );
         }
         None => {
@@ -1379,11 +1384,23 @@ impl SettingsPage {
             let cur_tag = if is_cur { tl!("sx-account-current").into_owned() } else { String::new() };
             let avatar_id = acc.id;
             let icon_for_row = icon.clone();
+            // PV 服账号没有官方头像，别按 id 去 Phira 官方拉（会拉成同号的别人）
+            let acc_local = acc.local;
             // 当前账号行也做成按钮（点了没反应），保证行的视觉一致
             self.account_rows[i].build(ui, t, row, |ui, _| {
                 let d = row.h * 0.70;
                 let cx = row.x + 0.012 + d * 0.5;
-                ui.avatar(cx, row.center().y, d * 0.5, t, crate::client::UserManager::opt_avatar(avatar_id, &icon_for_row));
+                ui.avatar(
+                    cx,
+                    row.center().y,
+                    d * 0.5,
+                    t,
+                    if acc_local {
+                        Err(icon_for_row.clone())
+                    } else {
+                        crate::client::UserManager::opt_avatar(avatar_id, &icon_for_row)
+                    },
+                );
                 let tx = row.x + 0.012 + d + 0.028;
                 ui.text(&name)
                     .pos(tx, row.center().y - 0.016)
@@ -1571,6 +1588,7 @@ impl Page for SettingsPage {
                     let data = get_data_mut();
                     data.me = None;
                     data.tokens = None;
+                    data.local_account = false;
                     save_data()?;
                     show_message(tl!("sx-logged-out")).ok();
                     return Ok(true);

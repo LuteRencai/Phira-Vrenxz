@@ -71,4 +71,4 @@ library-force-aspect = 强制宽高比
 library-new-speed-easing = 新速度缓动
 library-ui-attach-fix = UI绑定修复
 
-loc-srv = 本地服务器
+loc-srv = PV服

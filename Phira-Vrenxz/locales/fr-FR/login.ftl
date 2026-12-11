@@ -36,7 +36,7 @@ startup-loading = Chargement...
 
 srv-official = Officiel
 
-srv-local = Local
+srv-local = PV
 forget-password = Forgot password?
 hykb-login-cancelled = 3839 Games login cancelled.
 login-method-title = Choose login method

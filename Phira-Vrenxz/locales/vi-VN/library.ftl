@@ -17,7 +17,7 @@ offline-mode = Bạn đang bật chế độ Offline
 
 must-login = Bạn phải đăng nhập để xem thư viện
 
-loc-srv = Máy chủ nội bộ
+loc-srv = Máy chủ PV
 builtin = Built-in
 order-by = Order by: { $order }
 order-asc = Ascending

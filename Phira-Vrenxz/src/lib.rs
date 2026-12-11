@@ -1422,6 +1422,7 @@ pub fn force_logout() {
     hykb_logout();
     get_data_mut().me = None;
     get_data_mut().tokens = None;
+    get_data_mut().local_account = false;
     let _ = save_data();
     sync_data();
 }

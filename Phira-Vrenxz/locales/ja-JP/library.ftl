@@ -19,7 +19,7 @@ xcsim-logging-in = ログイン中...
 filter-rpe-charts = RPE譜面 (*.pez)
 filter-zip-charts = ZIP譜面 (*.zip)
 
-loc-srv = ローカルサーバー
+loc-srv = PVサーバー
 label = LIBRARY
 builtin = Built-in
 offline-mode = All online functionality is disabled due to Offline Mode (settings).

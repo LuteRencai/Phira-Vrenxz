@@ -71,4 +71,4 @@ library-force-aspect = Force Aspect Ratio
 library-new-speed-easing = New Speed Easing
 library-ui-attach-fix = UI Attach Fix
 
-loc-srv = Local Server
+loc-srv = PV Server

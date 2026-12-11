@@ -100,9 +100,19 @@ pub struct ProfileScene {
 
 impl ProfileScene {
     pub fn new(id: i32, icon_user: SafeTexture, rank_icons: [SafeTexture; 8]) -> Self {
-        let _ = UserManager::clear_cache(id);
-        UserManager::request(id);
-        let load_task = Some(Task::new(Client::load(id)));
+        // PV 服账号的 id 与 Phira 官方不是一套编号：资料、记录都只能走 PV 服接口
+        let local_self = get_data().local_account && get_data().me.as_ref().is_some_and(|it| it.id == id);
+        if !local_self {
+            let _ = UserManager::clear_cache(id);
+            UserManager::request(id);
+        }
+        let load_task = Some(Task::new(async move {
+            if local_self {
+                Client::get_me_local().await.map(Arc::new)
+            } else {
+                Client::load(id).await
+            }
+        }));
         let mut s = Self {
             id,
             user: None,
@@ -140,7 +150,10 @@ impl ProfileScene {
             delete_task: None,
 
             scroll: Scroll::new(),
-            record_task: Some(Task::new(async move {
+            record_task: if local_self {
+                None
+            } else {
+                Some(Task::new(async move {
                 let records: Vec<Record> = recv_raw(Client::get(format!("/record?player={id}"))).await?.json().await?;
                 Ok(records
                     .into_iter()
@@ -174,7 +187,8 @@ impl ProfileScene {
                         }
                     })
                     .collect())
-            })),
+                }))
+            },
             record_items: None,
 
             sf: SFader::new(),
@@ -286,6 +300,7 @@ impl Scene for ProfileScene {
                             hykb_logout();
                             get_data_mut().me = None;
                             get_data_mut().tokens = None;
+                            get_data_mut().local_account = false;
                             save_data()?;
                             sync_data();
                             self.sf.next(t, NextScene::Pop);
@@ -387,7 +402,7 @@ impl Scene for ProfileScene {
             }
             return Ok(true);
         }
-        if self.btn_open_web.touch(touch, t) {
+        if !get_data().local_account && self.btn_open_web.touch(touch, t) {
             open_url(&format!("https://phira.moe/user/{}", self.id))?;
             return Ok(true);
         }
@@ -395,6 +410,7 @@ impl Scene for ProfileScene {
             hykb_logout();
             get_data_mut().me = None;
             get_data_mut().tokens = None;
+            get_data_mut().local_account = false;
             let _ = save_data();
             sync_data();
             show_message(tl!("logged-out")).ok();
@@ -490,7 +506,19 @@ impl Scene for ProfileScene {
                     let cx = r.center().x;
                     let radius = 0.12;
 
-                    let r = ui.avatar(cx, r.y + radius + 0.05, radius, t, UserManager::opt_avatar(self.id, &self.icon_user));
+                    // PV 服账号没有官方头像，用默认图标，别按 id 去官方拉
+                    let local_self_avatar = get_data().local_account && get_data().me.as_ref().is_some_and(|it| it.id == self.id);
+                    let r = ui.avatar(
+                        cx,
+                        r.y + radius + 0.05,
+                        radius,
+                        t,
+                        if local_self_avatar {
+                            Err(self.icon_user.clone())
+                        } else {
+                            UserManager::opt_avatar(self.id, &self.icon_user)
+                        },
+                    );
                     self.avatar_btn.set(ui, r);
 
                     let avatar_center = (r.center().x, r.center().y);
@@ -564,18 +592,20 @@ impl Scene for ProfileScene {
                     let hw = 0.2;
                     let mut r = Rect::new(r.center().x - hw, r.bottom() + 0.02, hw * 2., 0.1);
 
-                    self.btn_open_web.render_shadow(ui, r, t, |ui, _path| {
-                        let btn_shear = 0.025;
-                        ui.fill_path(&parallelogram(r, btn_shear), Color::from_rgba(76, 132, 255, 200));
-                        ui.text(ttl!("open-in-web"))
-                            .pos(r.center().x, r.center().y)
-                            .anchor(0.5, 0.5)
-                            .no_baseline()
-                            .size(0.45)
-                            .color(WHITE)
-                            .draw();
-                    });
-                    r.y += r.h + 0.02;
+                    if !get_data().local_account {
+                        self.btn_open_web.render_shadow(ui, r, t, |ui, _path| {
+                            let btn_shear = 0.025;
+                            ui.fill_path(&parallelogram(r, btn_shear), Color::from_rgba(76, 132, 255, 200));
+                            ui.text(ttl!("open-in-web"))
+                                .pos(r.center().x, r.center().y)
+                                .anchor(0.5, 0.5)
+                                .no_baseline()
+                                .size(0.45)
+                                .color(WHITE)
+                                .draw();
+                        });
+                        r.y += r.h + 0.02;
+                    }
 
                     if get_data().me.as_ref().is_some_and(|it| it.id == self.id) {
                         self.btn_logout.render_shadow(ui, r, t, |ui, _path| {

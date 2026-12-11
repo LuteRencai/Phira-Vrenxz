@@ -36,7 +36,7 @@ startup-loading = Memuat...
 
 srv-official = Resmi
 
-srv-local = Lokal
+srv-local = PV
 forget-password = Forgot password?
 hykb-login-cancelled = 3839 Games login cancelled.
 login-method-title = Choose login method

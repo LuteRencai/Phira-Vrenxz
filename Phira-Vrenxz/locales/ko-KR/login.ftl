@@ -36,7 +36,7 @@ startup-loading = 로딩 중...
 
 srv-official = 공식
 
-srv-local = 로컬
+srv-local = PV
 forget-password = Forgot password?
 hykb-login-cancelled = 3839 Games login cancelled.
 login-method-title = Choose login method

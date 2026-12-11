@@ -45,7 +45,7 @@ xcsim-logging-in = 登入中...
 filter-rpe-charts = RPE 譜面 (*.pez)
 filter-zip-charts = ZIP 譜面 (*.zip)
 
-loc-srv = 本地伺服器
+loc-srv = PV服
 builtin = 内置
 multi-download = 批量下载
 multi-download-all-exists = 所有选中的谱面已下载

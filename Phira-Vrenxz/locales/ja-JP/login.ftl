@@ -38,7 +38,7 @@ startup-init-failed = 初期化に失敗
 
 srv-official = 公式
 
-srv-local = ローカル
+srv-local = PV
 forget-password = Forgot password?
 hykb-login-cancelled = 3839 Games login cancelled.
 login-method-title = Choose login method

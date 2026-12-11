@@ -161,11 +161,21 @@ pub struct HomePage {
 
 impl HomePage {
     pub async fn new() -> Result<Self> {
+        // 旧存档兼容：1.3.31 之前没有 local_account 标记，先探测一次
+        Client::migrate_local_account_flag().await;
         let update_task = if get_data().config.offline_mode {
             None
         } else if let Some(u) = &get_data().me {
-            UserManager::request(u.id);
-            Some(Task::new(async {
+            // PV 服账号只刷新 PV 服会话；绝不能拿这个 id 去查 Phira 官方用户表
+            let local = get_data().local_account;
+            let uid = u.id;
+            if !local {
+                UserManager::request(uid);
+            }
+            Some(Task::new(async move {
+                if local {
+                    return Client::get_me_local().await;
+                }
                 Client::login(LoginParams::RefreshToken {
                     token: &get_data().tokens.as_ref().unwrap().1,
                 })
@@ -786,6 +796,7 @@ impl Page for HomePage {
                         if format!("{err:?}").contains("invalid token") {
                             get_data_mut().me = None;
                             get_data_mut().tokens = None;
+                            get_data_mut().local_account = false;
                             let _ = save_data();
                             sync_data();
                         }
@@ -980,12 +991,16 @@ impl Page for HomePage {
                                 Color::new(0., 0., 0., 1.),
                             );
                         }
-                        // 头像（斜切贴图）
-                        let tex = get_data()
-                            .me
-                            .as_ref()
-                            .map(|user| UserManager::opt_avatar(user.id, &self.icons.user))
-                            .unwrap_or(Err(self.icons.user.clone()));
+                        // 头像（斜切贴图）；PV 服账号没有官方头像，直接用默认图标，别按 id 去官方拉
+                        let tex = if get_data().local_account {
+                            Err(self.icons.user.clone())
+                        } else {
+                            get_data()
+                                .me
+                                .as_ref()
+                                .map(|user| UserManager::opt_avatar(user.id, &self.icons.user))
+                                .unwrap_or(Err(self.icons.user.clone()))
+                        };
                         let tex: Option<SafeTexture> = match tex {
                             Ok(v) => v,
                             Err(fb) => Some(fb),

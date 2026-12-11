@@ -59,7 +59,7 @@ startup-extracting = 正在解 { $desc }…
 startup-extract-done = 解畢
 startup-extract-done-partial = 解畢（有失）
 srv-official = 官方
-srv-local = Local
+srv-local = PV
 hykb-choice-sub =
   This is your first time logging in with your 3839 Games account.
   If this is your first time playing, choose [Create new player data] to start.

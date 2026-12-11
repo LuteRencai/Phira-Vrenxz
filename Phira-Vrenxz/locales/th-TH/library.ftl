@@ -33,7 +33,7 @@ multi-select-all = เลือกทั้งหมด
 multi-select-invert = เลือกแบบย้อนกลับ
 fav-created = สร้าง Favorites แล้ว
 
-loc-srv = เซิร์ฟเวอร์ท้องถิ่น
+loc-srv = เซิร์ฟเวอร์ PV
 builtin = Built-in
 multi-download = Download
 multi-download-all-exists = All selected charts are already downloaded

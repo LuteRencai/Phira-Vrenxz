@@ -10,7 +10,7 @@ import = Импорт
 offline-mode = Офлайн горимоор онлайн бийтмапуудыг ачаалах боломжгүй
 must-login = Онлайн бийтмапуудын харахын тулд нэвтэрсэн байх ёстой
 
-loc-srv = Орон нутгийн сервер
+loc-srv = PV сервер
 builtin = Built-in
 order-by = Order by: { $order }
 order-asc = Ascending

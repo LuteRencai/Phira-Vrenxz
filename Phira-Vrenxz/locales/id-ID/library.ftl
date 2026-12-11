@@ -7,7 +7,7 @@ not-opened = Belum tersedia
 failed-to-load-online = Gagal memuat chart online
 import = Import
 
-loc-srv = Server Lokal
+loc-srv = Server PV
 label = LIBRARY
 builtin = Built-in
 offline-mode = All online functionality is disabled due to Offline Mode (settings).

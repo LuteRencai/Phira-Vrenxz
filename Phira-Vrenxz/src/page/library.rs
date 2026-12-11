@@ -69,7 +69,7 @@ enum ChartListType {
     Popular,
 }
 
-/// 本地服务器 GET /chart/list 返回的单条记录。
+/// PV服 GET /chart/list 返回的单条记录。
 #[derive(Deserialize)]
 struct LocSrvChart {
     id: i32,
@@ -861,7 +861,7 @@ impl LibraryPage {
         }));
     }
 
-    /// 加载本地服务器谱面列表（公开接口，无需登录）。
+    /// 加载PV服谱面列表（公开接口，无需登录）。
     /// GET UPLOAD_BASE/chart/list 一次返回全部，客户端做关键词过滤并按 id 排序，
     /// 单页全量展示（列表滚动查看，不做分页）。
     fn load_loc_srv(&mut self) {
@@ -1758,7 +1758,7 @@ impl Page for LibraryPage {
         if let Some(task) = &mut self.loc_srv_task {
             if let Some(res) = task.take() {
                 match res {
-                    Err(err) => show_error(err.context("Failed to load local server charts")),
+                    Err(err) => show_error(err.context("Failed to load PV server charts")),
                     Ok((charts, total_page)) => {
                         self.online_total_page = total_page as u64;
                         self.tabs.selected_mut().view.set(t, charts);

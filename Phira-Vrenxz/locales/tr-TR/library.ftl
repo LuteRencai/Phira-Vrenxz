@@ -17,7 +17,7 @@ offline-mode = Çevrimdışıyken çevrimiçi müzikler kullanılamaz
 
 must-login = Çevrimiçi özellikleri görmek için giriş yapmalısınız
 
-loc-srv = Yerel Sunucu
+loc-srv = PV Sunucusu
 builtin = Built-in
 order-by = Order by: { $order }
 order-asc = Ascending

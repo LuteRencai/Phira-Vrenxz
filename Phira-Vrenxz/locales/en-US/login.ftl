@@ -72,4 +72,4 @@ startup-extract-done-partial = Extraction complete (partial failure)
 
 srv-official = Official
 
-srv-local = Local
+srv-local = PV

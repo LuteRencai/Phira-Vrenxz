@@ -17,7 +17,7 @@ offline-mode = Não é possível carregar beatmaps online no modo offline
 
 must-login = Você deve fazer login para visualizar gráficos on-line
 
-loc-srv = Servidor local
+loc-srv = Servidor PV
 builtin = Built-in
 order-by = Order by: { $order }
 order-asc = Ascending

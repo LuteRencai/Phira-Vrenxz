@@ -16,7 +16,7 @@ offline-mode = 오프라인 모드에서는 온라인 비트맵을 로드할 수
 
 must-login = 온라인 차트를 보려면 로그인해야 합니다.
 
-loc-srv = 로컬 서버
+loc-srv = PV 서버
 builtin = Built-in
 order-by = Order by: { $order }
 order-asc = Ascending

@@ -526,6 +526,7 @@ impl Client {
         if user.hykb_uid.is_none() {
             get_data_mut().me = None;
             get_data_mut().tokens = None;
+            get_data_mut().local_account = false;
             save_data()?;
             crate::sync_data();
             bail!("{}", crate::ttl!("hykb-not-bound-logout"));
@@ -562,7 +563,7 @@ impl Client {
             .body(body)
     }
 
-    /// 本地服务器注册：POST {UPLOAD_BASE}/auth/register {email,password,nick}，
+    /// PV服注册：POST {UPLOAD_BASE}/auth/register {email,password,nick}，
     /// 成功返回并落盘本地会话（id/token/refreshToken），协议对齐本地 server.py。
     pub async fn register_local(email: &str, username: &str, password: &str) -> Result<()> {
         Self::ensure_local_client().await?;
@@ -589,7 +590,7 @@ impl Client {
         Ok(())
     }
 
-    /// 本地服务器登录：POST {UPLOAD_BASE}/login {email,password,clientVersion}，
+    /// PV服登录：POST {UPLOAD_BASE}/login {email,password,clientVersion}，
     /// 成功返回并落盘本地会话（id/token/refreshToken），协议对齐本地 server.py。
     pub async fn login_local(email: &str, password: &str) -> Result<()> {
         Self::ensure_local_client().await?;
@@ -627,6 +628,7 @@ impl Client {
             rks: me.rks,
             token,
             refresh_token,
+            local: data.local_account,
         };
         match data.saved_accounts.iter_mut().find(|it| it.id == acc.id) {
             Some(it) => *it = acc,
@@ -639,18 +641,59 @@ impl Client {
 
     /// 切换到已保存的账号：换 token → 拉一次 /me 校验新身份 → 落盘。
     pub async fn switch_to(id: i32) -> Result<()> {
-        let (token, refresh_token) = get_data()
+        let (token, refresh_token, local) = get_data()
             .saved_accounts
             .iter()
             .find(|it| it.id == id)
-            .map(|it| (it.token.clone(), it.refresh_token.clone()))
+            .map(|it| (it.token.clone(), it.refresh_token.clone(), it.local))
             .ok_or_else(|| anyhow!("account not found: {id}"))?;
         set_access_token(&token).await?;
         {
             let data = get_data_mut();
             data.tokens = Some((token, refresh_token));
+            data.local_account = local;
+            data.pv_checked = true;
         }
-        let me = Self::get_me_unchecked().await?;
+        if local {
+            // PV 服账号：只向 PV 服校验身份，绝不拿这个 id 去查 Phira 官方
+            Self::ensure_local_client().await?;
+            let me = Self::get_me_local().await?;
+            {
+                let data = get_data_mut();
+                data.me = Some(me.clone());
+                if let Some(acc) = data.saved_accounts.iter_mut().find(|it| it.id == me.id) {
+                    acc.name = me.name.clone();
+                    acc.rks = me.rks;
+                }
+            }
+            save_data()?;
+            return Ok(());
+        }
+        let me = match Self::get_me_unchecked().await {
+            Ok(me) => me,
+            Err(err) => {
+                // 旧存档里的账号没有 local 标记，实际可能是 PV 服账号：官方校验失败就回退探一次
+                Self::ensure_local_client().await.ok();
+                if let Ok(u) = Self::get_me_local().await {
+                    if u.id == id {
+                        {
+                            let data = get_data_mut();
+                            data.me = Some(u.clone());
+                            data.local_account = true;
+                            data.pv_checked = true;
+                            if let Some(acc) = data.saved_accounts.iter_mut().find(|it| it.id == u.id) {
+                                acc.name = u.name.clone();
+                                acc.rks = u.rks;
+                                acc.local = true;
+                            }
+                        }
+                        save_data()?;
+                        return Ok(());
+                    }
+                }
+                return Err(err);
+            }
+        };
         UserManager::request(me.id);
         {
             let data = get_data_mut();
@@ -673,13 +716,34 @@ impl Client {
         }
     }
 
-    /// 获取本地服务器当前登录用户信息：GET {UPLOAD_BASE}/me（Bearer）。
+    /// 旧存档兼容：1.3.31 之前数据里没有 `local_account` 标记。
+    /// 用当前 token 探一次 PV 服 `/me`，若返回的 id 与本地 `me` 一致，就判定这是 PV 服账号。
+    /// 无论是哪边，探测完都记下标记，避免每次启动都多打一次请求。
+    pub async fn migrate_local_account_flag() {
+        if get_data().pv_checked || get_data().me.is_none() {
+            return;
+        }
+        // PV 服可能没开（或穿透断了）：探测加超时，别把主页卡住
+        let probe = tokio::time::timeout(std::time::Duration::from_secs(4), Self::get_me_local()).await;
+        if let Ok(Ok(u)) = probe {
+            if get_data().me.as_ref().is_some_and(|it| it.id == u.id) {
+                get_data_mut().local_account = true;
+            }
+        }
+        get_data_mut().pv_checked = true;
+        if let Err(err) = save_data() {
+            tracing::warn!(?err, "migrate_local_account_flag: save failed");
+        }
+    }
+
+    /// 获取 PV 服当前登录用户信息：GET {UPLOAD_BASE}/me（Bearer）。
     pub async fn get_me_local() -> Result<User> {
+        Self::ensure_local_client().await?;
         let resp = recv_raw(Self::get_to(crate::score_upload::UPLOAD_BASE, "/me")).await?;
         read_json_logged::<User>(resp, "GET /me").await
     }
 
-    /// 本地服务器使用自签证书，先兜底开启忽略证书校验并重建 client（与上传成绩路径一致）。
+    /// PV服使用自签证书，先兜底开启忽略证书校验并重建 client（与上传成绩路径一致）。
     async fn ensure_local_client() -> Result<()> {
         if !get_data().accept_invalid_cert {
             get_data_mut().accept_invalid_cert = true;

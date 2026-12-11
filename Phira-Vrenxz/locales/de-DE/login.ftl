@@ -58,7 +58,7 @@ startup-loading = Laden...
 
 srv-official = Offiziell
 
-srv-local = Lokal
+srv-local = PV
 startup-init-failed = Initialization failed
 startup-chart-resource = Chart Resources
 startup-expansion-package = Expansion Package
