@@ -638,7 +638,7 @@ impl SetupScene {
         };
         prpr::scene::request_input(
             id,
-            prpr::scene::InputBox::new()
+            inputbox::InputBox::new()
                 .title(title)
                 .prompt(hint)
                 .mode(mode)
