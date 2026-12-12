@@ -29,15 +29,13 @@ const BEFORE_TIME: f32 = 1.0;
 const TRANSITION_TIME: f32 = 1.4;
 const WAIT_TIME: f32 = 0.4;
 
-const ENTER_BG_TIME: f32 = 0.30;
-const ENTER_PANEL_DELAY: f32 = 0.08;
-const ENTER_PANEL_TIME: f32 = 0.34;
-const ENTER_COVER_DELAY: f32 = 0.16;
-const ENTER_COVER_TIME: f32 = 0.30;
+const ENTER_BG_TIME: f32 = 0.20;
+const ENTER_PANEL_DELAY: f32 = 0.06;
+const ENTER_PANEL_TIME: f32 = 0.22;
+const ENTER_COVER_DELAY: f32 = 0.10;
+const ENTER_COVER_TIME: f32 = 0.22;
 
-const PANEL_IN_OFFSET: f32 = -0.06;
-
-const FLASH_FADE_TIME: f32 = 0.45;
+const PANEL_IN_OFFSET: f32 = 0.;
 
 fn fade(c: Color, a: f32) -> Color {
     Color { a: c.a * a, ..c }
@@ -515,12 +513,18 @@ impl Scene for LoadingScene {
             }
         };
         let bg_p = seg(0., ENTER_BG_TIME);
-        let bg_off = 2. * (1. - bg_p);
+        let bg_off = 0.;
         let panel_p = seg(ENTER_PANEL_DELAY, ENTER_PANEL_TIME);
         let panel_off = PANEL_IN_OFFSET * (1. - panel_p);
         let cover_p = seg(ENTER_COVER_DELAY, ENTER_COVER_TIME);
+        // Phigros 式分级入场：曲名卡与曲绘同时进 → 难度块抽出 → 谱师 / 画师 → Tip → Loading
+        let _diff_p = seg(ENTER_PANEL_DELAY, 0.14);
+        let chart_p = seg(0.38, 0.35);
+        let illu_p = seg(0.66, 0.35);
+        let tip_p = seg(0.88, 0.35);
+        let load_p = seg(0.88, 0.35);
 
-        ui.fill_rect(Rect::new(-1., -top, 2., top * 2.), semi_black(0.25 + 0.65 * bg_p));
+        ui.fill_rect(Rect::new(-1., -top, 2., top * 2.), semi_black(0.55));
 
         if bg_off != 0. {
             gl.push_model_matrix(Mat4::from_translation(vec3(bg_off, 0., 0.)));
@@ -540,11 +544,6 @@ impl Scene for LoadingScene {
             gl.push_model_matrix(Mat4::from_translation(vec3(dx, 0., 0.)));
         }
 
-        if panel_off != 0. {
-            gl.push_model_matrix(Mat4::from_translation(vec3(panel_off, 0., 0.)));
-        }
-        let a = panel_p;
-
         let vo = -top / 10.;
         // HUD 自定义：封面（默认 13:7 斜切插画，可移动 / 缩放）
         let cover_slot = crate::hud::slot_or(
@@ -554,6 +553,7 @@ impl Scene for LoadingScene {
             crate::hud::Cap(true, true, true),
             Rect::new(0.38 - 0.494, vo - 0.266, 0.988, 0.532),
         );
+        // 曲绘：原地淡入，不跟着曲名卡从左边滑
         let r = draw_illustration(
             *self.illustration,
             cover_slot.center().x,
@@ -562,6 +562,12 @@ impl Scene for LoadingScene {
             cover_slot.h / 0.532,
             fade(WHITE, cover_p),
         );
+
+        // 曲名卡（含难度块）：点开始那一刻从屏幕左边缘滑出来，整块仍是斜切的平行四边形
+        if panel_off != 0. {
+            gl.push_model_matrix(Mat4::from_translation(vec3(panel_off, 0., 0.)));
+        }
+        let a = panel_p;
         let h = r.h / 3.6;
         // HUD 自定义：曲目信息块（曲名 / 作者 / 难度 / 谱师 / 画师，可移动 / 缩放）
         let main = crate::hud::slot_or(
@@ -599,45 +605,63 @@ impl Scene for LoadingScene {
         let sub = Rect::new(main.x + main.w * 0.71, main.y - main.h * ext, main.w * 0.26, main.h * (1. + ext * 2.));
         let mut ct = sub.center();
         ct.x += sub.w * 0.02;
+        // 难度块：和曲名卡一起直接到位，不做弹出
         draw_parallelogram(sub, None, fade(WHITE, a), false);
-        ui.text(&(self.info.difficulty as u32).to_string())
-            .pos(ct.x, ct.y + sub.h * 0.05)
-            .anchor(0.5, 1.)
-            .size(0.88)
-            .color(fade(BLACK, a))
-            .draw();
-        ui.text(self.info.level.split_whitespace().next().unwrap_or_default())
-            .pos(ct.x, ct.y + sub.h * 0.09)
-            .anchor(0.5, 0.)
-            .size(0.34)
-            .color(fade(BLACK, a))
-            .draw();
+        if a > 0. {
+            ui.text(&(self.info.difficulty as u32).to_string())
+                .pos(ct.x, ct.y + sub.h * 0.05)
+                .anchor(0.5, 1.)
+                .size(0.88)
+                .color(fade(BLACK, a))
+                .draw();
+            ui.text(self.info.level.split_whitespace().next().unwrap_or_default())
+                .pos(ct.x, ct.y + sub.h * 0.09)
+                .anchor(0.5, 0.)
+                .size(0.34)
+                .color(fade(BLACK, a))
+                .draw();
+        }
 
+        // 谱师 / 画师：从「原位置往左偏一点」的地方滑回原位，同时淡入
+        let chart_dx = -0.035 * (1. - chart_p);
+        if chart_dx != 0. {
+            gl.push_model_matrix(Mat4::from_translation(vec3(chart_dx, 0., 0.)));
+        }
         let t = ui.text("Chart")
             .pos(main.x + main.w / 6., main.y + main.h * 1.2)
             .anchor(0., 0.)
             .size(0.3)
-            .color(fade(WHITE, a))
+            .color(fade(WHITE, chart_p))
             .draw();
         ui.text(&self.charter)
             .pos(t.x, t.y + top / 20.)
             .anchor(0., 0.)
             .size(0.47)
-            .color(fade(WHITE, a))
+            .color(fade(WHITE, chart_p))
             .draw();
+        if chart_dx != 0. {
+            gl.pop_model_matrix();
+        }
+        let illu_dx = -0.035 * (1. - illu_p);
+        if illu_dx != 0. {
+            gl.push_model_matrix(Mat4::from_translation(vec3(illu_dx, 0., 0.)));
+        }
         let w = 0.027;
         let t = ui.text("Illustration")
             .pos(t.x - w, t.y + w / 0.13 / 13. * 5.)
             .anchor(0., 0.)
             .size(0.3)
-            .color(fade(WHITE, a))
+            .color(fade(WHITE, illu_p))
             .draw();
         ui.text(&self.info.illustrator)
             .pos(t.x, t.y + top / 20.)
             .anchor(0., 0.)
             .size(0.47)
-            .color(fade(WHITE, a))
+            .color(fade(WHITE, illu_p))
             .draw();
+        if illu_dx != 0. {
+            gl.pop_model_matrix();
+        }
 
         // HUD 自定义：提示文本（tip）。没有 tip 的谱面也登记槽位，方便统一排版。
         let tip_slot = crate::hud::slot_or(
@@ -649,23 +673,41 @@ impl Scene for LoadingScene {
         );
         if let Some(tip) = &self.info.tip {
             let k = (tip_slot.h / 0.5).clamp(0.25, 4.);
+            let tip_dx = 0.;
+            if tip_dx != 0. {
+                gl.push_model_matrix(Mat4::from_translation(vec3(tip_dx, 0., 0.)));
+            }
             ui.text(tip)
                 .pos(tip_slot.x, tip_slot.bottom())
                 .anchor(0., 1.)
                 .size(0.47 * k)
-                .color(fade(WHITE, a))
+                .color(fade(WHITE, tip_p))
                 .draw();
+            if tip_dx != 0. {
+                gl.pop_model_matrix();
+            }
         }
 
         let load_text = "Loading...";
         let m = ui.text(load_text).size(0.44).measure();
         // HUD 自定义：加载进度文本（可移动；默认矩形基于原位置）。
         let load_slot = crate::hud::slot_or(ui, "loading", "loading", crate::hud::Cap(true, false, false), Rect::new(0.87 - m.w, top * 0.92 - 0.2, m.w, 0.2));
+        // Loading 最后淡入，并带一点由小到大的弹性
+        let load_k = 1.;
+        let load_scaling = false;
+        if load_scaling {
+            let c = load_slot.center();
+            gl.push_model_matrix(
+                Mat4::from_translation(vec3(c.x, c.y, 0.))
+                    * Mat4::from_scale(vec3(load_k, load_k, 1.))
+                    * Mat4::from_translation(vec3(-c.x, -c.y, 0.)),
+            );
+        }
         let t = ui.text(load_text)
             .pos(load_slot.right(), load_slot.bottom())
             .anchor(1., 1.)
             .size(0.44)
-            .color(fade(WHITE, a))
+            .color(fade(WHITE, load_p))
             .draw();
         let we = 0.2;
         let he = 0.5;
@@ -678,16 +720,19 @@ impl Scene for LoadingScene {
         let en = 1. - (1. - t_val.min(1.)).powi(3);
 
         let mut progress_r = Rect::new(r.x + r.w * st, r.y, r.w * (en - st), r.h);
-        ui.fill_rect(progress_r, fade(WHITE, a));
+        ui.fill_rect(progress_r, fade(WHITE, load_p));
         progress_r.x += dx;
         ui.scissor(progress_r, |ui| {
             ui.text(load_text)
                 .pos(load_slot.right(), load_slot.bottom())
                 .anchor(1., 1.)
                 .size(0.44)
-                .color(fade(BLACK, a))
+                .color(fade(BLACK, load_p))
                 .draw();
         });
+        if load_scaling {
+            gl.pop_model_matrix();
+        }
 
         if panel_off != 0. {
             gl.pop_model_matrix();
@@ -696,27 +741,9 @@ impl Scene for LoadingScene {
             gl.pop_model_matrix();
         }
 
-        {
-            let mut flash = *crate::scene::LAUNCH_FLASH.lock().unwrap();
-            if flash.is_some() {
-                let held = ENTER_PANEL_DELAY + ENTER_PANEL_TIME;
-                let a = if PREFER_REDUCED_MOTION.load(Ordering::Relaxed) {
-                    0.
-                } else if enter < held {
-                    1.
-                } else {
-                    let p = ((enter - held) / FLASH_FADE_TIME).clamp(0., 1.);
-                    if p >= 1. {
-                        flash = None;
-                    }
-                    1. - p
-                };
-                *crate::scene::LAUNCH_FLASH.lock().unwrap() = flash;
-                if a > 0. {
-                    ui.fill_rect(Rect::new(-1., -top, 2., top * 2.), Color::new(1., 1., 1., a));
-                }
-            }
-        }
+        // 原来的整屏白闪已移除。转场的暗场由选曲页那边完成（按下游玩后 0.14s 压黑），
+        // 加载页这里直接用自身的深色底 + 背景淡入接上去，就是 Phigros 那种「黑下去再亮起」的节奏。
+        *crate::scene::LAUNCH_FLASH.lock().unwrap() = None;
 
         if crate::hud::edit_active() {
             crate::hud::editor_render(ui);

@@ -25,6 +25,7 @@ mod data;
 pub(crate) mod data_transfer;
 mod extra_l10n;
 mod extension;
+mod hot_update;
 mod icons;
 mod images;
 mod lanzou;
@@ -165,6 +166,18 @@ pub fn sync_data() {
         get_data_mut().language = Some(LANG_IDENTS[0].to_string());
     }
     set_prefered_locale(get_data().language.as_ref().and_then(|it| it.parse().ok()));
+    // 课题牌子跟着账号走：登录 PV 服时，本地配置里的牌子必须就是这个号的那块。
+    // 旧存档里可能留着别的号（或测试）拿到的牌子，不清掉的话结算页会显示它。
+    if get_data().local_account {
+        if let Some(me) = get_data().me.as_ref() {
+            let (color, rank) = (me.challenge_color, me.challenge_rank);
+            if get_data().config.challenge_rank != rank || get_data().config.challenge_color != color {
+                let config = &mut get_data_mut().config;
+                config.challenge_color = color;
+                config.challenge_rank = rank;
+            }
+        }
+    }
     let _ = client::set_access_token_sync(get_data().tokens.as_ref().map(|it| &*it.0));
 }
 

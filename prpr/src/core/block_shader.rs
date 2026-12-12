@@ -428,6 +428,8 @@ pub(crate) fn draw_layer_at(res: &mut Resource, aspect: f32, zones: &[Zone], tim
     FRAME.with(|frame| {
         let mut frame = frame.borrow_mut();
         let (width, height) = (viewport.2.max(1) as usize, viewport.3.max(1) as usize);
+        // [噪域性能] 噪域模式下遮罩每帧全量重建，用半分辨率网格兜住掉帧。
+        frame.masks.coarse = res.config.noise_zone();
         frame.masks.render_displaced(width, height, aspect, zones, time);
         blk_dbg(format_args!(
             "disabled={disabled} viewport={viewport:?} scene={width}x{height} masks={}x{} zones={} active={} ready={} touchvis={}",
@@ -443,12 +445,8 @@ pub(crate) fn draw_layer_at(res: &mut Resource, aspect: f32, zones: &[Zone], tim
         }
         let hover = !disabled && frame.touch.visible();
         if !hover {
-            let visible = if disabled {
-                frame.masks.rgba.chunks_exact(4).any(|p| p[3] != 0)
-            } else {
-                frame.masks.rgba.chunks_exact(4).any(|p| p[..3] != [0, 0, 0]) || frame.masks.aux_rgba.chunks_exact(4).any(|p| p[..2] != [0, 0])
-            };
-            if !visible {
+            // render_displaced 重建时已经统计过「有无内容」，不必每帧再整张扫两遍。
+            if !frame.masks.has_content {
                 return;
             }
         }
@@ -712,30 +710,32 @@ fn apply_noise_style(m: &Material, config: &Config, disabled: bool) {    let (cr
             m.set_uniform("_FillColor", fill);
             m.set_uniform("_GlowColor", glow);
             m.set_uniform("_NoiseTint", tint);
-            m.set_uniform("_EdgeOpacity", 0.8);
-            m.set_uniform("_FillStrength", 0.667);
-            m.set_uniform("_FillOpacity", 0.667);
-            m.set_uniform("_GlowIntensity", 0.8);
-            m.set_uniform("_DisplaceStrength", 0.5);
-            m.set_uniform("_NoiseDisplaceStrength", 3.2);
-            m.set_uniform("_NoiseEvoSpeed", 1.2);
-            m.set_uniform("_NoiseSmoothness", 1.);
-            m.set_uniform("_NoiseRadius", 1.);
+            m.set_uniform("_EdgeOpacity", 0.8_f32);
+            m.set_uniform("_FillStrength", 0.667_f32);
+            m.set_uniform("_FillOpacity", 0.667_f32);
+            m.set_uniform("_GlowIntensity", 0.8_f32);
+            m.set_uniform("_DisplaceStrength", 0.5_f32);
+            m.set_uniform("_NoiseDisplaceStrength", 3.2_f32);
+            m.set_uniform("_NoiseEvoSpeed", 1.2_f32);
+            m.set_uniform("_NoiseSmoothness", 1.0_f32);
+            m.set_uniform("_NoiseRadius", 1.0_f32);
         }
         (_, _, 1) => {
             m.set_uniform("_EdgeColor", edge);
             m.set_uniform("_FillColor", fill);
             m.set_uniform("_GlowColor", glow);
             m.set_uniform("_NoiseTint", tint);
-            m.set_uniform("_EdgeOpacity", 0.8);
-            m.set_uniform("_FillStrength", 0.667);
-            m.set_uniform("_FillOpacity", 0.667);
-            m.set_uniform("_GlowIntensity", 0.8);
-            m.set_uniform("_DisplaceStrength", 0.15);
-            m.set_uniform("_NoiseDisplaceStrength", 1.);
-            m.set_uniform("_NoiseEvoSpeed", 0.03);
-            m.set_uniform("_NoiseSmoothness", 1.);
-            m.set_uniform("_NoiseRadius", 1.);
+            m.set_uniform("_EdgeOpacity", 0.8_f32);
+            m.set_uniform("_FillStrength", 0.667_f32);
+            m.set_uniform("_FillOpacity", 0.667_f32);
+            m.set_uniform("_GlowIntensity", 0.8_f32);
+            m.set_uniform("_DisplaceStrength", 0.15_f32);
+            m.set_uniform("_NoiseDisplaceStrength", 1.0_f32);
+            m.set_uniform("_NoiseEvoSpeed", 0.03_f32);
+            m.set_uniform("_NoiseSmoothness", 1.0_f32);
+            // 与材质默认值一致：这一支过去因为 f64 尺寸不符从未真正生效，
+            // 屏幕上一直看到的是 FLOATS 里的 0.48，这里保持原观感不变。
+            m.set_uniform("_NoiseRadius", 0.48_f32);
         }
         _ => {}
     }

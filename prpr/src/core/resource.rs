@@ -537,6 +537,7 @@ pub struct Resource {
     pub background: SafeTexture,
     pub illustration: SafeTexture,
     pub icons: [SafeTexture; 8],
+    pub challenge_icons: [SafeTexture; 6],
     pub arc_icon: SafeTexture,
     pub mod_icons: [SafeTexture; 7],
     pub res_pack: ResourcePack,
@@ -592,8 +593,18 @@ impl Resource {
             "rank/phi.png"
         ])
     }
+    /// 课题模式徽章：顺序与 `config::ChallengeModeColor::index` 一致（白/绿/蓝/红/金/彩）
+    pub async fn load_challenge_icons() -> Result<[SafeTexture; 6]> {
+        Ok(loads![
+            "rank/white.png",
+            "rank/green.png",
+            "rank/blue.png",
+            "rank/red.png",
+            "rank/golden.png",
+            "rank/rainbow.png"
+        ])
+    }
     pub async fn load_mod_icons() -> Result<[SafeTexture; 7]> {
-
         Ok(loads![
             "mod/flip_x.png",
             "mod/fade_out.png",
@@ -679,6 +690,7 @@ impl Resource {
             background,
             illustration,
             icons: Self::load_icons().await?,
+            challenge_icons: Self::load_challenge_icons().await?,
             arc_icon: load_tex!("rank/FC_ARC.png"),
             mod_icons: Self::load_mod_icons().await?,
             res_pack,

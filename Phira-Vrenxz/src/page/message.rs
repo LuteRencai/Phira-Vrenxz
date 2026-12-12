@@ -1,4 +1,4 @@
-﻿prpr_l10n::tl_file!("message");
+prpr_l10n::tl_file!("message");
 
 use std::{borrow::Cow, sync::Arc};
 
@@ -63,12 +63,25 @@ impl MessagePage {
             return;
         }
         let before = self.msgs.as_ref().and_then(|it| it.last().map(|it| it.0.time));
+        // 两边的消息共存：PV 服公告（/message/list 走自建服）+ Phira 官方消息。
+        // 本地账号没有官方令牌，官方那条会失败，静默忽略即可，不能因此把公告也吞了。
         self.load_task = Some(Task::new(async move {
+            let mut list: Vec<Message> = Vec::new();
+            if let Ok(msgs) = Client::fetch_local_messages(before).await {
+                list.extend(msgs);
+            }
             let mut req = Client::get("/message/list");
             if let Some(before) = before {
                 req = req.query(&[("before", before)]);
             }
-            Ok(recv_raw(req).await?.json().await?)
+            if let Ok(resp) = recv_raw(req).await {
+                if let Ok(msgs) = resp.json::<Vec<Message>>().await {
+                    list.extend(msgs);
+                }
+            }
+            // 时间倒序，翻页时 before 取最后一条
+            list.sort_by(|a, b| b.time.cmp(&a.time));
+            Ok(list)
         }));
     }
 
@@ -102,7 +115,7 @@ impl MessagePage {
                         return Ok(());
                     }
                 };
-                self.sf.goto(t, ProfileScene::new(id, self.icons.user.clone(), self.rank_icons.clone()));
+                self.sf.goto(t, ProfileScene::new(id, self.icons.user.clone(), self.rank_icons.clone(), false));
             }
             _ => {
                 warn!("unknown action type: {ty}");

@@ -46,6 +46,9 @@ struct Version {
     date: NaiveDate,
     description: String,
     url: String,
+    /// PV 服热更新包的 sha256（官方接口没有，缺省即可）
+    #[serde(default)]
+    sha256: Option<String>,
 }
 
 pub struct HomePage {
@@ -82,6 +85,8 @@ pub struct HomePage {
     has_new: bool,
 
     check_update_task: Option<Task<Result<Option<Version>>>>,
+    /// 玩家点「更新」后的下载/应用任务（Windows 上成功会直接重启）
+    hot_update_task: Option<Task<Result<()>>>,
     check_bold_font_update_task: Option<BoldFontUpdateTask>,
 
     btn_play_3d: ThreeD,
@@ -159,11 +164,19 @@ impl HomePage {
             has_new: false,
 
             check_update_task: Some(Task::new(async move {
-                Ok(recv_raw(Client::get("/check-update").query(&[("version", env!("CARGO_PKG_VERSION")), ("flavor", &flavor)]))
-                    .await?
-                    .json()
-                    .await?)
+                // 旧版主页也一样问 PV 服，别再去官方查版本
+                Ok(recv_raw(
+                    Client::get_to(crate::score_upload::UPLOAD_BASE, "/check-update").query(&[
+                        ("version", env!("CARGO_PKG_VERSION")),
+                        ("flavor", flavor.as_str()),
+                        ("platform", crate::hot_update::PLATFORM),
+                    ]),
+                )
+                .await?
+                .json()
+                .await?)
             })),
+            hot_update_task: None,
             check_bold_font_update_task: {
                 let cksum = BOLD_FONT_CKSUM.with(|it| it.borrow().clone());
                 Some(Task::new(async move {
@@ -497,7 +510,7 @@ impl Page for HomePage {
     if self.btn_user.touch(touch, t) {
         if let Some(me) = &get_data().me {
             self.need_back = true;
-            self.sf.goto(t, ProfileScene::new(me.id, self.icons.user.clone(), s.icons.clone()));
+            self.sf.goto(t, ProfileScene::new(me.id, self.icons.user.clone(), s.icons.clone(), false));
         } else {
             self.login.enter(t);
         }
@@ -603,6 +616,8 @@ impl Page for HomePage {
                     }
                     Ok(Some(ver)) => {
                         if get_data().ignored_version.as_ref().is_none_or(|it| it < &ver.version) {
+                            let url = ver.url.clone();
+                            let sha256 = ver.sha256.clone();
                             Dialog::plain(
                                 tl!("update", "version" => ver.version.to_string()),
                                 tl!("update-desc", "date" => ver.date.to_string(), "desc" => ver.description),
@@ -619,7 +634,11 @@ impl Page for HomePage {
                                         let _ = save_data();
                                     }
                                     2 => {
-                                        let _ = open_url(&ver.url);
+                                        if cfg!(target_os = "windows") {
+                                            crate::hot_update::request(url.clone(), sha256.clone());
+                                        } else {
+                                            let _ = open_url(&url);
+                                        }
                                     }
                                     _ => {}
                                 }
@@ -631,6 +650,25 @@ impl Page for HomePage {
                     _ => {}
                 }
                 self.check_update_task = None;
+            }
+        }
+        // 热更新：玩家点过「更新」就起任务下载，Windows 上成功后进程会自己重启
+        if self.hot_update_task.is_none() {
+            if let Some((url, sha256)) = crate::hot_update::take_pending() {
+                self.hot_update_task = Some(Task::new(async move {
+                    crate::hot_update::download_and_apply(&url, sha256.as_deref()).await
+                }));
+            }
+        }
+        if let Some(task) = &mut self.hot_update_task {
+            if let Some(res) = task.take() {
+                self.hot_update_task = None;
+                if let Err(err) = res {
+                    warn!("hot update failed: {err:?}");
+                    Dialog::plain("更新失败", format!("{err:#}"))
+                        .buttons(vec![tl!("confirm").into_owned()])
+                        .show();
+                }
             }
         }
         if let Some(task) = &mut self.check_bold_font_update_task {

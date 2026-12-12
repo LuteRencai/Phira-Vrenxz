@@ -9,6 +9,7 @@ use crate::{
     anim::Anim,
     client::{recv_raw, Client, LoginParams, User, UserManager},
     dir, get_data, get_data_mut,
+    hot_update,
     icons::Icons,
     login::Login,
     save_data,
@@ -93,6 +94,9 @@ struct Version {
     date: NaiveDate,
     description: String,
     url: String,
+    /// PV 服热更新包的 sha256（官方接口没有这个字段，缺省即可）
+    #[serde(default)]
+    sha256: Option<String>,
 }
 
 pub struct HomePage {
@@ -134,6 +138,8 @@ pub struct HomePage {
     has_new: bool,
 
     check_update_task: Option<Task<Result<Option<Version>>>>,
+    /// 玩家点「更新」后正在下载/应用热更新（Windows 上成功时会直接重启进程）
+    hot_update_task: Option<Task<Result<()>>>,
     check_bold_font_update_task: Option<BoldFontUpdateTask>,
 
     btn_play_3d: ThreeD,
@@ -245,13 +251,20 @@ impl HomePage {
             has_new: false,
 
             check_update_task: Some(Task::new(async move {
-                Ok(recv_raw(Client::get("/check-update").query(&[("version", env!("CARGO_PKG_VERSION")), ("flavor", &flavor)]))
-                    .await?
-                    .json()
-                    .await?)
+                // 版本检查改指向 PV 服（官方接口只会劝你装回官方 Phira）
+                Ok(recv_raw(
+                    Client::get_to(crate::score_upload::UPLOAD_BASE, "/check-update").query(&[
+                        ("version", env!("CARGO_PKG_VERSION")),
+                        ("flavor", flavor.as_str()),
+                        ("platform", hot_update::PLATFORM),
+                    ]),
+                )
+                .await?
+                .json()
+                .await?)
             })),
-            check_bold_font_update_task: {
-                let cksum = BOLD_FONT_CKSUM.with(|it| it.borrow().clone());
+            hot_update_task: None,
+            check_bold_font_update_task: {                let cksum = BOLD_FONT_CKSUM.with(|it| it.borrow().clone());
                 Some(Task::new(async move {
                     let resp = Client::get("/font-bold")
                         .query(&[("cksum", cksum)])
@@ -293,12 +306,24 @@ impl HomePage {
     }
 
     fn fetch_has_new(&mut self) {
-        if get_data().config.offline_mode || get_data().me.is_none() || get_data().tokens.is_none() {
+        if get_data().config.offline_mode || get_data().me.is_none() {
             self.has_new_task = None;
             self.has_new = false;
             return;
         }
         let time = get_data().message_check_time.unwrap_or_default();
+        // PV 服账号：红点看自建服的公告；官方账号走官方接口
+        if get_data().local_account {
+            self.has_new_task = Some(Task::new(async move {
+                Ok(Client::has_new_local_message(time).await.unwrap_or(false))
+            }));
+            return;
+        }
+        if get_data().tokens.is_none() {
+            self.has_new_task = None;
+            self.has_new = false;
+            return;
+        }
         self.has_new_task = Some(Task::new(async move {
             #[derive(Deserialize)]
             struct Resp {
@@ -719,7 +744,7 @@ impl Page for HomePage {
     if !legacy && self.btn_user.touch(touch, t) {
         if let Some(me) = &get_data().me {
             self.need_back = true;
-            self.sf.goto(t, ProfileScene::new(me.id, self.icons.user.clone(), s.icons.clone()));
+            self.sf.goto(t, ProfileScene::new(me.id, self.icons.user.clone(), s.icons.clone(), false));
         } else {
             self.login.enter(t);
         }
@@ -872,6 +897,8 @@ impl Page for HomePage {
                     }
                     Ok(Some(ver)) => {
                         if get_data().ignored_version.as_ref().is_none_or(|it| it < &ver.version) {
+                            let url = ver.url.clone();
+                            let sha256 = ver.sha256.clone();
                             Dialog::plain(
                                 tl!("update", "version" => ver.version.to_string()),
                                 tl!("update-desc", "date" => ver.date.to_string(), "desc" => ver.description),
@@ -888,7 +915,13 @@ impl Page for HomePage {
                                         let _ = save_data();
                                     }
                                     2 => {
-                                        let _ = open_url(&ver.url);
+                                        if cfg!(target_os = "windows") {
+                                            // 热更新：后台下载整包 → 解压 → 等本进程退出后覆盖并重启
+                                            hot_update::request(url.clone(), sha256.clone());
+                                        } else {
+                                            // 移动端不能自替换，交给浏览器下载安装包
+                                            let _ = open_url(&url);
+                                        }
                                     }
                                     _ => {}
                                 }
@@ -900,6 +933,25 @@ impl Page for HomePage {
                     _ => {}
                 }
                 self.check_update_task = None;
+            }
+        }
+        // 热更新：玩家点过「更新」就起任务下载，Windows 上成功后进程会自己重启
+        if self.hot_update_task.is_none() {
+            if let Some((url, sha256)) = hot_update::take_pending() {
+                self.hot_update_task = Some(Task::new(async move {
+                    hot_update::download_and_apply(&url, sha256.as_deref()).await
+                }));
+            }
+        }
+        if let Some(task) = &mut self.hot_update_task {
+            if let Some(res) = task.take() {
+                self.hot_update_task = None;
+                if let Err(err) = res {
+                    warn!("hot update failed: {err:?}");
+                    Dialog::plain("更新失败", format!("{err:#}"))
+                        .buttons(vec![tl!("confirm").into_owned()])
+                        .show();
+                }
             }
         }
         if let Some(task) = &mut self.check_bold_font_update_task {
@@ -991,9 +1043,16 @@ impl Page for HomePage {
                                 Color::new(0., 0., 0., 1.),
                             );
                         }
-                        // 头像（斜切贴图）；PV 服账号没有官方头像，直接用默认图标，别按 id 去官方拉
+                        // 头像（斜切贴图）：PV 服账号优先用服务器上存的自定义头像，
+                        // 没设过或还在下载就先用默认图标；官方账号照旧走官方接口。
                         let tex = if get_data().local_account {
-                            Err(self.icons.user.clone())
+                            match get_data().me.as_ref().and_then(|it| it.pv_avatar.as_deref()) {
+                                Some(path) => match UserManager::pv_avatar(path) {
+                                    Some(Ok(tex)) => Ok(Some(tex)),
+                                    _ => Err(self.icons.user.clone()),
+                                },
+                                None => Err(self.icons.user.clone()),
+                            }
                         } else {
                             get_data()
                                 .me
@@ -1021,6 +1080,36 @@ impl Page for HomePage {
                         // 名字 / 未登录
                         let label_color = if get_data().me.is_some() { WHITE } else { semi_white(0.8) };
                         prpr::ext::draw_text_aligned(ui, &label, name_right, panel.center().y, (1., 0.5), label_size, label_color);
+                        // 课题牌子：头像右侧、RKS 上方（与结算页同一套坐标与尺寸，原版素材当底板）。
+                        // 还没拿到牌子时就是白色 + 0。
+                        {
+                            // 登录 PV 服账号时以账号牌子为准：服务器给的是 0 就显示白色 0，
+                            // 不再被本地 config 里上一块牌子（哪怕是别的号留下的）盖住。
+                            let data = get_data();
+                            let (badge_color, badge_rank) = match data.me.as_ref() {
+                                Some(me) if data.local_account => (me.challenge_color, me.challenge_rank),
+                                _ => data.config.challenge_badge(),
+                            };
+                            // 数字 0 = 还没牌子：强制白色 0（服务器下发的 0 也是白 0）
+                            let badge_color = if badge_rank == 0 {
+                                prpr::config::ChallengeModeColor::White
+                            } else {
+                                badge_color
+                            };
+                            let idx = badge_color.index().min(5);
+                            let tex = &self.icons.rank_icons[idx];
+                            let ct = (1. - 0.1 + 0.043, panel.center().y - 0.034 + 0.02);
+                            let (bw, bh) = (0.09 * tex.width() / 78., 0.04 * tex.height() / 38.);
+                            let r = Rect::new(ct.0 - bw / 2., ct.1 - bh / 2., bw, bh);
+                            ui.fill_rect(r, (**tex, r, ScaleType::Fit, WHITE));
+                            let c = r.center();
+                            ui.text(badge_rank.to_string())
+                                .pos(c.x, c.y)
+                                .anchor(0.5, 1.)
+                                .size(0.46)
+                                .color(WHITE)
+                                .draw();
+                        }
                     });
                 });
             });

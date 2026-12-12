@@ -6,7 +6,7 @@ prpr_l10n::tl_file!("game");
 mod life_bar;
 
 use super::{
-    challenge::{ChallengeEndData, ChallengeRoundRecord, HpConfig, HpLoseCondition, rank_index, grade}, draw_background,
+    challenge::{ChallengeEndData, ChallengeRoundRecord, HpConfig, HpLoseCondition, badge_num, rank_index, grade}, draw_background,
     ending::RecordUpdateState,
     loading::{BasicPlayer, FinishedStats, LoadingScene, SaveFn, UpdateFn, UploadFn},
     request_input, return_input, show_message, take_input, ChallengeConfig, EndingScene, NextScene, Scene,
@@ -1486,6 +1486,14 @@ impl GameScene {
         // Note 本体尺寸：宽度 = note_width，高度按贴图比例
         let double_hint = self.res.config.double_hint;
         let base_scale = self.res.note_width;
+        // [噪域性能] 贴图宽高比每帧只查一次：原先在 note 循环里对每个 note
+        // 都走一遍 style_for 取贴图，密集谱面一帧上千次。
+        let ratio_of = |multi: bool| -> f32 {
+            let tex = &self.res.res_pack.style_for(double_hint && multi, false).click;
+            tex.height() / tex.width().max(1.)
+        };
+        let ratio_single = ratio_of(false);
+        let ratio_multi = ratio_of(true);
         // 先取好每条线的当前变换，避免后面可变借用 lines 时冲突
         let line_trs: Vec<Matrix> = self
             .chart
@@ -1508,9 +1516,21 @@ impl GameScene {
                 if dt > 8.0 || dt < -0.3 {
                     continue;
                 }
-                note.object.set_time(t);
                 let spd = note.speed * speed_mul;
                 let base = ((note.height - line_h as f64) / aspect * spd) as f32;
+                let y_lim = 1. / self.res.aspect_ratio;
+                // [噪域性能] 先用「不含 Note 自身位移动画」的纵坐标粗筛：还在画面
+                // 上方很远处（还没落下来）的直接丢，先把 tween 求值和矩阵乘法
+                // 省掉。dt 窗口有 8 秒，密集谱面这里一帧能有两三千个 note，
+                // 逐个 set_time 再被屏幕剔除掉是纯浪费。留 0.85 的余量兜住
+                // 位移动画把 Note 拉进画面的情况。
+                {
+                    let probe = line_tr.transform_point(&Point::new(0., base));
+                    if probe.y > y_lim + 1.10 {
+                        continue;
+                    }
+                }
+                note.object.set_time(t);
                 let local = Point::new(
                     note.object.translation.0.now(),
                     note.object.translation.1.now() + base,
@@ -1520,7 +1540,6 @@ impl GameScene {
                     continue;
                 }
                 // 屏幕外（上方还没下来 / 下方已经过去）不生成噪域
-                let y_lim = 1. / self.res.aspect_ratio;
                 if p.y > y_lim + 0.25 || p.y < -y_lim - 0.3 {
                     continue;
                 }
@@ -1528,14 +1547,10 @@ impl GameScene {
                 let rot_m = line_tr * note.object.now_rotation();
                 let angle = f32::atan2(rot_m[(1, 0)], rot_m[(0, 0)]);
                 // 噪域大小 = Note 贴图大小再稍微放大一点，保证噪域纹理能看清
-                let tex = &self
-                    .res
-                    .res_pack
-                    .style_for(double_hint && note.multiple_hint, false)
-                    .click;
+                let tex_ratio = if double_hint && note.multiple_hint { ratio_multi } else { ratio_single };
                 let widen = 1.15;
                 let half_x = base_scale * widen;
-                let half_y = (base_scale * tex.height() / tex.width().max(1.) * widen).max(0.05);
+                let half_y = (base_scale * tex_ratio * widen).max(0.05);
                 let zone = Zone {
                     center: Vector::new(p.x, p.y),
                     half: Vector::new(half_x, half_y),
@@ -2142,7 +2157,12 @@ impl GameScene {
             let panel_gap = 0.04;
 
             // 闈㈡澘1锛歁ax Combo / Accuracy
-            let s1_y = 0.16 + res_off_y;
+            // 练习题：结算统计面板不能被玩家的「面板偏移」推到控制条上，练习模式下至少压在进度条下面
+            let s1_y = if self.mode == GameMode::Exercise {
+                (0.16 + res_off_y).max(0.20)
+            } else {
+                0.16 + res_off_y
+            };
             let s1 = Rect::new(panel_x, s1_y, panel_w, panel_h);
             ui.fill_path(&s1.rounded(0.01), Color::new(0., 0., 0., 0.4));
             {
@@ -2241,7 +2261,7 @@ impl GameScene {
             if let Some(cfg) = &self.challenge {
                 let label = if cfg.re { "Re" } else { "课题" };
                 let top = if matches!(self.mode, GameMode::Exercise | GameMode::TweakOffset) {
-                    -0.3f32
+                    -0.56f32
                 } else {
                     0f32
                 };
@@ -2255,7 +2275,13 @@ impl GameScene {
             // 鎸夐挳闂磋窛瀵归綈 phire锛坵 = 0.05锛夛細涓夊浘鏍囦腑蹇冮棿璺?= 2s + w = 0.17
             let btn_gap = 0.05f32;
             // 缁冧範 / 璋冩暣鍋忕Щ妯″紡涓嬫暣鎺掓寜閽笅绉伙紝閬垮紑閫熷害婊戞潯涓庣粌涔犺繘搴︽潯锛堝榻?phire 鐨?o = -0.3锛?
-            let btn_y = if matches!(self.mode, GameMode::Exercise | GameMode::TweakOffset) { -0.3f32 } else { 0f32 };
+            // 练习模式把整排按钮提到最上面（速度滑条、进度条、时间码都在它下面），
+            // 否则按钮会压住「起点 至 终点」那两个时间徽标。
+            let btn_y = match self.mode {
+                GameMode::Exercise => -0.47f32,
+                GameMode::TweakOffset => -0.3f32,
+                _ => 0f32,
+            };
             let btn_icons_arr = [*res.icon_back, *res.icon_retry, *res.icon_resume];
             let mut btn_disabled = [false, no_retry, self.dead];
             let mut btn_rects = [Rect::default(); 3];
@@ -2365,13 +2391,12 @@ impl GameScene {
                     touch.position *= asp;
                 }
                 // 灏嗙粌涔犳ā寮忔帶鍒跺厓绱犳斁鍦ㄦ挱鏀炬寜閽笅鏂癸紝閬垮厤涓庣粺璁￠潰鏉垮拰璋遍潰閲嶅彔
-                ui.dy(-0.22);
+                ui.dy(-0.16);
                 ui.scope(|ui| {
                     ui.dx(0.3);
-                    ui.dy(-0.28);
+                    ui.dy(-0.19);
                     ui.slider(tl!("speed"), 0.5..2.0, 0.05, &mut self.res.config.speed, Some(0.5));
                 });
-                ui.dy(0.06);
                 let hw = 0.7;
                 let h = 0.06;
                 let eh = 0.12;
@@ -2446,7 +2471,7 @@ impl GameScene {
                         }
                     }
                 }
-                ui.dy(-0.14);
+                ui.dy(-0.12);
                 let r = ui.text(tl!("to")).size(0.8).anchor(0.5, 0.).draw();
                 let mut tx = ui
                     .text(fmt_time(self.exercise_range.start as f32))
@@ -2616,7 +2641,8 @@ impl GameScene {
             if let Some(upload_fn) = &self.upload_fn {
                 if !self.res.config.offline_mode
                     && !self.res.config.mods.intersects(Mods::UNRATED)
-                    && !self.res.config.use_keyboard
+                    // [键盘/HP 分榜] 键盘游玩和 HP 模式都允许上传，
+                    // 上传时带 mode 标记，服务端分到各自的榜里。
                     && self.res.config.speed >= 1.0 - 1e-3
                 {
                     if let Some(player) = &self.player {
@@ -2673,6 +2699,7 @@ impl GameScene {
                     self.res.illustration.clone(),
                     self.res.player.clone(),
                     self.res.icons.clone(),
+                    self.res.challenge_icons.clone(),
                     self.res.arc_icon.clone(),
                     self.res.icon_retry.clone(),
                     self.res.icon_proceed.clone(),
@@ -2828,6 +2855,7 @@ impl GameScene {
             self.res.illustration.clone(),
             self.res.player.clone(),
             self.res.icons.clone(),
+                    self.res.challenge_icons.clone(),
             self.res.arc_icon.clone(),
             self.res.icon_retry.clone(),
             self.res.icon_proceed.clone(),
@@ -2852,6 +2880,7 @@ impl GameScene {
                 total_score,
                 rank_name,
                 rank,
+                diff_sum: badge_num(&round_names),
                 all_fc,
                 covers: round_illustrations,
             }),
@@ -2937,8 +2966,34 @@ fn encode_record(game: &GameScene, player: i32, chart: i32) -> Vec<u8> {
         "mods": mods_to_strings(game.res.config.mods),
         "std": null,
         "std_score": null,
+        // [玩法分榜] 服务端按这个字段分榜：普通 / 键盘 / 1·20·50·100·200 HP。
+        // 总 rks 只吃 normal，键盘和 HP 各走各的榜，互不串。
+        "mode": play_mode_tag(game),
     });
     serde_json::to_vec(&record).unwrap_or_default()
+}
+
+/// 这局的玩法标签，决定成绩进哪个榜（服务端 records.mode）。
+/// HP 优先于键盘；HP 上限不是 1/20/50/100/200 的自定义值、以及课题局，
+/// 都归到 normal，免得成绩掉进没人看的榜里。
+fn play_mode_tag(game: &GameScene) -> &'static str {
+    if !matches!(game.mode, GameMode::Normal) {
+        return "normal";
+    }
+    if game.hp_running {
+        return match game.hp_max.round() as i32 {
+            1 => "hp1",
+            20 => "hp20",
+            50 => "hp50",
+            100 => "hp100",
+            200 => "hp200",
+            _ => "normal",
+        };
+    }
+    if game.res.config.use_keyboard {
+        return "keyboard";
+    }
+    "normal"
 }
 
 /// 将 Mods 位标志转为服务端认可的字符串列表（snake_case 命名）。
@@ -3075,6 +3130,8 @@ impl Scene for GameScene {
         miniquad::native::set_interceptor_state(true);
         super::set_ime_enabled(false);
         crate::gamepad::set_gameplay_active(true);
+        // [触摸板游玩] 开局才钉指针：菜单里要能点，所以不进游戏不生效
+        crate::touchpad::set_play_mode(self.res.config.touchpad_play);
         self.music = Self::new_music(&mut self.res)?;
         self.res.camera.render_target = target;
         tm.speed = self.res.config.speed as _;
@@ -3088,6 +3145,8 @@ impl Scene for GameScene {
     }
 
     fn pause(&mut self, tm: &mut TimeManager) -> Result<()> {
+        // [触摸板游玩] 暂停界面要用鼠标点，先把指针放出来
+        crate::touchpad::set_play_mode(false);
         if !tm.paused() {
             self.pause_rewind = None;
             self.music.pause()?;
@@ -3102,6 +3161,8 @@ impl Scene for GameScene {
     }
 
     fn resume(&mut self, tm: &mut TimeManager) -> Result<()> {
+        // [触摸板游玩] 继续打歌，重新钉指针
+        crate::touchpad::set_play_mode(self.res.config.touchpad_play);
         if !matches!(self.state, State::Playing) {
             // [噪域模式] 继续后给一小段缓冲，够玩家重新按下并按住，避免刚点完「继续」就又被判成没按住
             if self.noise_mod {
@@ -4474,6 +4535,8 @@ void main() {
     fn next_scene(&mut self, tm: &mut TimeManager) -> NextScene {
         if self.should_exit || self.next_scene.is_some() {
             crate::gamepad::set_gameplay_active(false);
+            // [触摸板游玩] 出局就把指针交还系统
+            crate::touchpad::set_play_mode(false);
         }
         if self.should_exit {
             super::set_ime_enabled(true);

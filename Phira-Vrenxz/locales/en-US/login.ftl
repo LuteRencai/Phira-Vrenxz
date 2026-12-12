@@ -73,3 +73,9 @@ startup-extract-done-partial = Extraction complete (partial failure)
 srv-official = Official
 
 srv-local = PV
+
+email-code = Email code
+send-code = Send code
+code-required = Please request and enter the email code first
+code-sent = Code sent, check your inbox
+code-local-only = Email codes are only used when registering on the PV server

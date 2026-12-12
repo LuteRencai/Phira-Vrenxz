@@ -4,10 +4,10 @@ use anyhow::Result;
 use inputbox::InputBox;
 use macroquad::prelude::*;
 use prpr::{
-    config::{HpMode, Mods},
+    config::{ChallengeModeColor, HpMode, Mods},
     ext::{poll_future, semi_black, semi_white, LocalTask, RectExt, ScaleType},
     scene::{
-        request_input, show_error, show_message, take_input, ChallengeConfig, ChallengeSession,
+        badge_num, request_input, show_error, show_message, take_input, ChallengeConfig, ChallengeSession,
         GameMode, HpConfig, HpLoseCondition, NextScene,
     },
     ui::{DRectButton, RectButton, Scroll, Ui},
@@ -28,7 +28,7 @@ pub struct ChallengePage {
     // 曲目列表
     scroll: Scroll,
 
-    // 槽位（普通固定3，Re 无限）: 存 charts 索引
+    // 槽位（选择数量不限，右侧只预览前 3 张）: 存 charts 索引
     slots: Vec<usize>,
     re: bool,
 
@@ -60,6 +60,8 @@ pub struct ChallengePage {
     // 挑战会话
     session: Option<Arc<Mutex<ChallengeSession>>>,
     result_text: Option<String>,
+    /// 课题牌子上报 PV 服的后台任务
+    badge_task: LocalTask<Result<()>>,
     start_time: f32,
     entering: bool,
 }
@@ -95,6 +97,7 @@ impl ChallengePage {
             auto_started: false,
             session: None,
             result_text: None,
+            badge_task: None,
             start_time: f32::NAN,
             entering: true,
         })
@@ -142,11 +145,13 @@ impl ChallengePage {
         if self.slots.contains(&idx) {
             return;
         }
-        if !self.re && self.slots.len() >= 3 {
-            show_message(crate::tr!("普通课题最多选择 9 张谱面")).warn();
-            return;
-        }
         self.slots.push(idx);
+    }
+
+    fn remove_slot(&mut self, idx: usize) {
+        if let Some(pos) = self.slots.iter().position(|&it| it == idx) {
+            self.slots.remove(pos);
+        }
     }
 
     fn hp_option(&self) -> Option<HpConfig> {
@@ -279,7 +284,8 @@ impl ChallengePage {
     }
 
     fn slot_rects(&self) -> Vec<Rect> {
-        let n = if self.re { self.slots.len().max(1) } else { 3 };
+        // 选择数量不限，右侧只预览前三张（再多的在左侧列表里以高亮表示，点一下即可取消）
+        let n = if self.re { self.slots.len().clamp(1, 3) } else { 3 };
         let (x, w, h) = (-0.28, 1.22, 0.19);
         let y0 = 0.85;
         let gap = 0.03;
@@ -344,9 +350,12 @@ fn advance_session_ext(me: &mut ChallengePage) -> Result<()> {
             return Ok(());
         }
         if completed >= total {
-            let sum: u32 = {
+            let (sum, diff_sum) = {
                 let lock = session.lock().unwrap();
-                lock.results.iter().map(|(s, _)| *s).sum()
+                (
+                    lock.results.iter().map(|(s, _)| *s).sum::<u32>(),
+                    badge_num(&lock.round_names),
+                )
             };
             let (rank, _) = ChallengeConfig::color_rank(sum);
             let name = match rank {
@@ -365,6 +374,35 @@ fn advance_session_ext(me: &mut ChallengePage) -> Result<()> {
                 name
             ));
             me.session = None;
+            // 牌子：官方 246 万以上才拿得到，拿到就替换账号当前那块（本地落盘 + 上报 PV 服）。
+            // 数字 = 所选谱面难度合计，底色 = 三首总分的档位。
+            if rank <= 4 {
+                let color = match rank {
+                    0 => ChallengeModeColor::Rainbow,
+                    1 => ChallengeModeColor::Golden,
+                    2 => ChallengeModeColor::Red,
+                    3 => ChallengeModeColor::Blue,
+                    _ => ChallengeModeColor::Green,
+                };
+                {
+                    let data = crate::get_data_mut();
+                    data.config.challenge_color = color;
+                    data.config.challenge_rank = diff_sum;
+                    // 主页登录态读 `me`，这里同步一份，结算完回主页就能看到新牌子
+                    if let Some(me) = data.me.as_mut() {
+                        me.challenge_color = color;
+                        me.challenge_rank = diff_sum;
+                    }
+                }
+                if let Err(err) = crate::save_data() {
+                    tracing::warn!(?err, "challenge: save badge failed");
+                }
+                if crate::get_data().local_account {
+                    me.badge_task = Some(Box::pin(async move {
+                        crate::client::Client::upload_challenge_badge(color, diff_sum).await
+                    }));
+                }
+            }
             return Ok(());
         }
         if me.launch_task.is_none() {
@@ -402,6 +440,16 @@ impl Page for ChallengePage {
             c.illu.settle(t);
         }
         self.scroll.update(t);
+
+        // 牌子上报后台任务
+        if let Some(task) = &mut self.badge_task {
+            if let Some(res) = poll_future(task.as_mut()) {
+                if let Err(err) = res {
+                    tracing::warn!(?err, "upload challenge badge failed");
+                }
+                self.badge_task = None;
+            }
+        }
 
         // 输入框回收（自定义判定）
         if let Some((id, text)) = take_input() {
@@ -454,7 +502,13 @@ impl Page for ChallengePage {
             let row_h = 0.1;
             let idx = ((touch.position.y - list_r.y + off) / row_h - 1.) as i32;
             if idx >= 0 && (idx as usize) < self.charts.len() {
-                self.add_slot(idx as usize);
+                // 选曲不限数量：点一下加入，再点一下取消（列表本身可滚动，任意一张都能点到）
+                let idx = idx as usize;
+                if self.slots.contains(&idx) {
+                    self.remove_slot(idx);
+                } else {
+                    self.add_slot(idx);
+                }
                 return Ok(true);
             }
         }
@@ -647,10 +701,15 @@ impl Page for ChallengePage {
 
         // 提示（弱胶囊）
         let cap_r = Self::control_rect(0.5);
-        let hint = if self.re { crate::tr!("选曲不限（不可重复）") } else { crate::tr!("至少选 3 张开始") };
-        let hint_w = glass_text_len(hint, 0.022);
+        let hint = format!(
+            "{} {} {}",
+            crate::tr!("已选"),
+            self.slots.len(),
+            if self.re { crate::tr!("张 · 不限") } else { crate::tr!("张 · 最少 3 张") }
+        );
+        let hint_w = glass_text_len(&hint, 0.022);
         glass_capsule(ui, cap_r.center().x, cap_r.center().y, hint_w, 0.022 * 1.2, 0.045);
-        ui.text(hint)
+        ui.text(&hint)
             .pos(cap_r.center().x, cap_r.center().y)
             .anchor(0.5, 0.5)
             .no_baseline()

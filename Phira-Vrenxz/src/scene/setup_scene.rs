@@ -5,6 +5,7 @@
 //! 登录页只收邮箱与密码，用户名只在「注册」子页出现。
 
 use crate::{
+    client::Client,
     get_data, get_data_mut,
     login::Login,
     mp::theme,
@@ -19,7 +20,7 @@ use macroquad::prelude::*;
 use prpr::{
     core::BOLD_FONT,
     ext::semi_white,
-    scene::{NextScene, Scene},
+    scene::{NextScene, Scene, show_message},
     time::TimeManager,
     ui::{DRectButton, FontArc, Scroll, Slider, Ui, PREFER_REDUCED_MOTION},
 };
@@ -95,6 +96,7 @@ enum LoginField {
     Email,
     Name,
     Pwd,
+    Code,
 }
 
 /// 游戏内字段 → 原生输入点的稳定 id
@@ -104,6 +106,7 @@ fn native_field(f: LoginField) -> &'static str {
         LoginField::Email => "setup_email",
         LoginField::Name => "setup_name",
         LoginField::Pwd => "setup_pwd",
+        LoginField::Code => "setup_code",
     }
 }
 
@@ -124,12 +127,17 @@ pub struct SetupScene {
     t_email: String,
     t_name: String,
     t_pwd: String,
+    t_code: String,
     active: Option<LoginField>,
     /// 登录页 → 注册子页
     in_reg: bool,
     input_email: DRectButton,
     input_name: DRectButton,
     input_pwd: DRectButton,
+    input_code: DRectButton,
+    btn_code: DRectButton,
+    /// 注册页「获取验证码」的异步任务
+    code_task: Option<prpr::task::Task<Result<String>>>,
     btn_skip: DRectButton,
     btn_reg: DRectButton,
     btn_login: DRectButton,
@@ -146,6 +154,9 @@ pub struct SetupScene {
     bgm_slider: Slider,
     offset_slider: Slider,
     perf_btn: ChooseButton,
+    /// 性能档位下拉的选项是用哪种语言生成的：语言一换就得重建，
+    /// 否则「选中文后性能档位还是英文」（选项字符串是构造时抓的）
+    perf_lang: Option<String>,
     motion_btn: DRectButton,
     tutorial_btn: DRectButton,
 
@@ -186,11 +197,15 @@ impl SetupScene {
             t_email: String::new(),
             t_name: String::new(),
             t_pwd: String::new(),
+            t_code: String::new(),
             active: None,
             in_reg: false,
             input_email: DRectButton::new(),
             input_name: DRectButton::new(),
             input_pwd: DRectButton::new(),
+            input_code: DRectButton::new(),
+            btn_code: DRectButton::new().with_radius(0.012).with_elevation(0.004),
+            code_task: None,
             btn_skip: DRectButton::new(),
             btn_reg: DRectButton::new(),
             btn_login: DRectButton::new(),
@@ -206,6 +221,7 @@ impl SetupScene {
             perf_btn: ChooseButton::new()
                 .with_options(l10n::settings::perf_tiers())
                 .with_selected(get_data().config.performance.min(5) as usize),
+            perf_lang: get_data().language.clone(),
             motion_btn: DRectButton::new(),
             tutorial_btn: DRectButton::new(),
             next_btn: DRectButton::new(),
@@ -343,14 +359,31 @@ impl SetupScene {
             let d_email = self.field_display(LoginField::Email);
             let d_name = self.field_display(LoginField::Name);
             let d_pwd = self.field_display(LoginField::Pwd);
+            let d_code = self.field_display(LoginField::Code);
             self.input_email.render_input(ui, r0, t, &d_email, &email, FS_LABEL);
             self.input_name.render_input(ui, r1, t, &d_name, &name, FS_LABEL);
             self.input_pwd.render_input(ui, r2, t, &d_pwd, &pwd, FS_LABEL);
+            // 验证码一行：左边输入框，右边「获取验证码」
+            let code_label = l10n::login::email_code();
+            let btn_label = l10n::login::send_code();
+            let btn_w = 0.26_f32.min(w * 0.38);
+            let r3 = Rect::new(x0, 0.12, w - btn_w - 0.02, INPUT_H);
+            self.input_code
+                .render_input(ui, r3, t, &d_code, &code_label, FS_LABEL * 0.82);
+            self.btn_code.render_text(
+                ui,
+                Rect::new(x0 + w - btn_w, 0.12, btn_w, INPUT_H),
+                t,
+                &btn_label,
+                FS_LABEL * 0.78,
+                true,
+            );
             #[cfg(target_os = "windows")]
             {
                 self.native_visible.push("setup_email");
                 self.native_visible.push("setup_name");
                 self.native_visible.push("setup_pwd");
+                self.native_visible.push("setup_code");
                 self.draw_native_caret(ui, t);
             }
 
@@ -409,9 +442,11 @@ impl SetupScene {
             (true, LoginField::Email) => (Rect::new(x0, -0.30, w, INPUT_H), &self.t_email, false),
             (true, LoginField::Name) => (Rect::new(x0, -0.16, w, INPUT_H), &self.t_name, false),
             (true, LoginField::Pwd) => (Rect::new(x0, -0.02, w, INPUT_H), &self.t_pwd, true),
+            (true, LoginField::Code) => (Rect::new(x0, 0.12, w, INPUT_H), &self.t_code, false),
             (false, LoginField::Email) => (Rect::new(x0, -0.20, w, INPUT_H), &self.t_email, false),
             (false, LoginField::Pwd) => (Rect::new(x0, -0.05, w, INPUT_H), &self.t_pwd, true),
             (false, LoginField::Name) => return,
+            (false, LoginField::Code) => return,
         };
         let id = native_field(f);
         let sel = crate::native_edit::selection(id);
@@ -545,23 +580,85 @@ impl SetupScene {
         let email = self.t_email.clone();
         let name = self.t_name.clone();
         let pwd = self.t_pwd.clone();
+        let code = self.t_code.clone();
         self.pending_login = true;
         if let Some(login) = &mut self.login {
-            login.submit_email_register(email, name, pwd);
+            login.submit_email_register(email, name, pwd, code);
         }
     }
 
-    fn activate(&mut self, f: LoginField, t: f32) {
-        self.active = Some(f);
-        // 双击同一字段 = 全选
-        let dbl = matches!(self.last_field_click, Some((last, at)) if last == f && t - at < 0.4);
-        self.last_field_click = Some((f, t));
-        #[cfg(target_os = "windows")]
-        if dbl && !self.field_mut(f).is_empty() {
-            crate::native_edit::select_all(native_field(f));
+    /// 注册页「获取验证码」：先本地检查邮箱格式，再让服务端发信
+    fn send_code(&mut self) {
+        let email = self.t_email.trim().to_owned();
+        if !email.contains('@') || !email.contains('.') {
+            show_message(crate::tr!("邮箱不合法").to_owned()).error();
+            return;
         }
-        let _ = dbl;
-        unsafe { get_internal_gl() }.quad_context.show_keyboard(true);
+        if self.code_task.is_some() {
+            return;
+        }
+        self.code_task = Some(prpr::task::Task::new(async move {
+            Client::request_register_code(&email).await
+        }));
+    }
+
+    fn activate(&mut self, f: LoginField, t: f32) {
+        // iOS 上 miniquad 拿不到软键盘的字符事件：直接在游戏内框里打不了字，
+        // 走原生弹窗（ios_input）拿文本，再由 update 里的 take_input 写回字段。
+        #[cfg(target_os = "ios")]
+        {
+            let _ = t;
+            self.ios_field_input(f);
+            self.active = None;
+        }
+        #[cfg(not(target_os = "ios"))]
+        {
+            self.active = Some(f);
+            // 双击同一字段 = 全选
+            let dbl = matches!(self.last_field_click, Some((last, at)) if last == f && t - at < 0.4);
+            self.last_field_click = Some((f, t));
+            #[cfg(target_os = "windows")]
+            if dbl && !self.field_mut(f).is_empty() {
+                crate::native_edit::select_all(native_field(f));
+            }
+            let _ = dbl;
+            unsafe { get_internal_gl() }.quad_context.show_keyboard(true);
+        }
+    }
+
+    /// iOS：弹原生输入框取文本（标题/提示用当前语言的登录页词条）
+    #[cfg(target_os = "ios")]
+    fn ios_field_input(&self, f: LoginField) {
+        use inputbox::InputMode;
+        let (id, title, hint, mode, cur) = match f {
+            LoginField::Email => ("setup_email", l10n::login::email(), l10n::login::email(), InputMode::Text, self.t_email.clone()),
+            LoginField::Name => ("setup_name", l10n::login::username(), l10n::login::username(), InputMode::Text, self.t_name.clone()),
+            LoginField::Pwd => ("setup_pwd", l10n::login::password(), l10n::login::password(), InputMode::Password, self.t_pwd.clone()),
+            LoginField::Code => ("setup_code", l10n::login::email_code(), l10n::login::email_code(), InputMode::Text, self.t_code.clone()),
+        };
+        prpr::scene::request_input(
+            id,
+            prpr::scene::InputBox::new()
+                .title(title)
+                .prompt(hint)
+                .mode(mode)
+                .default_text(&cur),
+        );
+    }
+
+    /// iOS：把原生弹窗返回的文本写回对应字段
+    #[cfg(target_os = "ios")]
+    fn apply_ios_input(&mut self) {
+        while let Some((id, text)) = prpr::scene::take_input() {
+            let field = match id.as_str() {
+                "setup_email" => LoginField::Email,
+                "setup_name" => LoginField::Name,
+                "setup_pwd" => LoginField::Pwd,
+                "setup_code" => LoginField::Code,
+                _ => continue,
+            };
+            *self.field_mut(field) = text;
+        }
     }
 
     fn finish_editing(&mut self) {
@@ -575,6 +672,7 @@ impl SetupScene {
             LoginField::Email => &mut self.t_email,
             LoginField::Name => &mut self.t_name,
             LoginField::Pwd => &mut self.t_pwd,
+            LoginField::Code => &mut self.t_code,
         }
     }
 
@@ -583,6 +681,7 @@ impl SetupScene {
             LoginField::Email => &self.t_email,
             LoginField::Name => &self.t_name,
             LoginField::Pwd => &self.t_pwd,
+            LoginField::Code => &self.t_code,
         };
         let shown = if f == LoginField::Pwd {
             "*".repeat(raw.chars().count())
@@ -656,6 +755,7 @@ impl SetupScene {
                 "setup_email" => &mut self.t_email,
                 "setup_name" => &mut self.t_name,
                 "setup_pwd" => &mut self.t_pwd,
+                "setup_code" => &mut self.t_code,
                 _ => continue,
             };
             ne::edit(id, text, focus, masked, false);
@@ -752,6 +852,14 @@ impl Scene for SetupScene {
                         self.activate(LoginField::Name, t);
                         return Ok(true);
                     }
+                    if self.input_code.touch(touch, t) {
+                        self.activate(LoginField::Code, t);
+                        return Ok(true);
+                    }
+                    if self.btn_code.touch(touch, t) {
+                        self.send_code();
+                        return Ok(true);
+                    }
                     if self.btn_back.touch(touch, t) {
                         self.finish_editing();
                         self.in_reg = false;
@@ -833,13 +941,39 @@ impl Scene for SetupScene {
             self.enter_time = t;
         }
         self.lang_scroll.update(t);
+        // 语言变了就重建性能档位选项（否则选项还是切语言之前的旧文本）
+        let lang_now = get_data().language.clone();
+        if lang_now != self.perf_lang {
+            let sel = self.perf_btn.selected();
+            self.perf_btn.set_options(l10n::settings::perf_tiers());
+            self.perf_btn.set_selected(sel);
+            self.perf_lang = lang_now;
+        }
         self.perf_btn.update(t);
         self.update_typing();
+        #[cfg(target_os = "ios")]
+        self.apply_ios_input();
         #[cfg(target_os = "windows")]
         self.update_native_inputs();
 
         if let Some(login) = &mut self.login {
             login.update(t)?;
+        }
+
+        // 注册页「获取验证码」的回执：成功弹服务端那句，失败弹错误
+        if let Some(task) = &mut self.code_task {
+            if let Some(res) = task.take() {
+                self.code_task = None;
+                match res {
+                    Ok(msg) if !msg.is_empty() => {
+                        show_message(msg);
+                    }
+                    Ok(_) => {
+                        show_message(crate::tr!("验证码已发送").to_owned());
+                    }
+                    Err(err) => prpr::scene::show_error(err),
+                }
+            }
         }
 
         // 玩家点了登录/注册且已经成功 → 直接翻到下一页
@@ -938,6 +1072,14 @@ mod l10n {
 
         pub(crate) fn register() -> String {
             tll!("register").into_owned()
+        }
+
+        pub(crate) fn email_code() -> String {
+            tll!("email-code").into_owned()
+        }
+
+        pub(crate) fn send_code() -> String {
+            tll!("send-code").into_owned()
         }
 
         pub(crate) fn logged_in() -> String {

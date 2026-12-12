@@ -70,3 +70,9 @@ startup-preparing-extract = 准备解压资源...
 startup-extracting = 正在解压{ $desc }...
 startup-extract-done = 解压完成
 startup-extract-done-partial = 解压完成（部分失败）
+
+email-code = 邮箱验证码
+send-code = 获取验证码
+code-required = 请先获取并填写邮箱验证码
+code-sent = 验证码已发送，请查收邮件
+code-local-only = 只有 PV 服注册需要邮箱验证码

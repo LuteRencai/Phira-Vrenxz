@@ -382,11 +382,18 @@ async fn check_once() {
         }
     };
     let pub_ip = public_ip(&client).await;
+    // 带上登录 token：服务器据此把设备和账号绑起来，账号被封也能在这里直接踢回开屏
+    let token = crate::client::CLIENT_TOKEN
+        .load()
+        .as_ref()
+        .clone()
+        .unwrap_or_default();
     let body = json!({
         "machine": machine_code(),
         "platform": std::env::consts::OS,
         "version": crate::APP_VERSION,
         "player": current_player_name(),
+        "token": token,
         // 隧道转发时服务端拿不到真实来源，带上自报的公网 IP 供封 IP 使用
         "public_ip": pub_ip,
     });

@@ -10,7 +10,7 @@
 
 prpr_l10n::tl_file!("achievement");
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -249,9 +249,14 @@ impl AchievementManager {
     pub fn new(data_dir: &std::path::Path) -> Result<Self> {
         let data_path = data_dir.join("achievements.json");
         let data = if data_path.exists() {
-            let content = std::fs::read_to_string(&data_path)
-                .context(tl!("achievement-read-fail"))?;
-            serde_json::from_str(&content).unwrap_or_default()
+            // 读不出来（权限 / 编码 / 半个文件）就按空进度继续，别把整个成就系统连同游戏一起搞崩
+            match std::fs::read_to_string(&data_path) {
+                Ok(content) => serde_json::from_str(&content).unwrap_or_default(),
+                Err(e) => {
+                    tracing::warn!(?e, "读取 achievements.json 失败，按空进度继续");
+                    AchievementData::default()
+                }
+            }
         } else {
             AchievementData::default()
         };
@@ -263,6 +268,17 @@ impl AchievementManager {
             let _ = mgr.save();
         }
         Ok(mgr)
+    }
+
+    /// 兜底实例：数据目录拿不到（或初始化失败）时用临时目录，
+    /// 成就页照常能开，只是这局的进度不会落到正式存档里。
+    pub fn fallback() -> Self {
+        let dir = std::env::temp_dir().join("phira-vrenxz-achievements");
+        let _ = std::fs::create_dir_all(&dir);
+        Self {
+            data_path: dir.join("achievements.json"),
+            data: AchievementData::default(),
+        }
     }
 
     /// 保存进度到磁盘
@@ -471,12 +487,17 @@ pub fn init_manager(data_dir: &std::path::Path) -> Result<()> {
 }
 
 pub fn manager() -> Arc<Mutex<AchievementManager>> {
-    unsafe {
-        MANAGER
-            .as_ref()
-            .expect("AchievementManager 未初始化")
-            .clone()
+    if let Some(mgr) = manager_opt() {
+        return mgr;
     }
+    // 启动时没初始化成功（数据目录拿不到 / achievements.json 读不了）：
+    // 兜底建一个临时实例，成就页最多是空进度，绝不能 panic 把整局游戏崩掉。
+    tracing::warn!("AchievementManager 未初始化，使用临时目录兜底");
+    let mgr = Arc::new(Mutex::new(AchievementManager::fallback()));
+    unsafe {
+        MANAGER = Some(mgr.clone());
+    }
+    mgr
 }
 
 pub fn manager_opt() -> Option<Arc<Mutex<AchievementManager>>> {

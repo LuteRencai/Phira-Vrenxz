@@ -53,6 +53,8 @@ struct RecordItem {
 
 pub struct ProfileScene {
     id: i32,
+    /// 这个资料页看的是不是 PV 服的号（PV 与官方 id 不同源）
+    pv: bool,
     user: Option<Arc<User>>,
     user_badges: Vec<String>,
 
@@ -99,15 +101,22 @@ pub struct ProfileScene {
 }
 
 impl ProfileScene {
-    pub fn new(id: i32, icon_user: SafeTexture, rank_icons: [SafeTexture; 8]) -> Self {
-        // PV 服账号的 id 与 Phira 官方不是一套编号：资料、记录都只能走 PV 服接口
-        let local_self = get_data().local_account && get_data().me.as_ref().is_some_and(|it| it.id == id);
+    pub fn new(id: i32, icon_user: SafeTexture, rank_icons: [SafeTexture; 8], pv: bool) -> Self {
+        // PV 服账号的 id 与 Phira 官方不是一套编号：从 PV 榜点进来的必须走 PV 服接口，
+        // 否则 id=2 会变成官方的 Mivik（几把邻屿的资料/头像自然就串了）。
+        let local_self = !pv && get_data().local_account && get_data().me.as_ref().is_some_and(|it| it.id == id);
         if !local_self {
             let _ = UserManager::clear_cache(id);
-            UserManager::request(id);
+            if pv {
+                UserManager::request_pv(id);
+            } else {
+                UserManager::request(id);
+            }
         }
         let load_task = Some(Task::new(async move {
-            if local_self {
+            if pv {
+                Client::get_user_local(id).await.map(Arc::new)
+            } else if local_self {
                 Client::get_me_local().await.map(Arc::new)
             } else {
                 Client::load(id).await
@@ -115,6 +124,7 @@ impl ProfileScene {
         }));
         let mut s = Self {
             id,
+            pv,
             user: None,
             user_badges: Vec::new(),
 
@@ -150,7 +160,9 @@ impl ProfileScene {
             delete_task: None,
 
             scroll: Scroll::new(),
-            record_task: if local_self {
+            record_task: if local_self || pv {
+                // PV 服目前没有按玩家拉成绩的接口；PV 号的成绩只从 PV 榜看，
+                // 绝不能退回官方 /record?player=id（那是同号另一个人）
                 None
             } else {
                 Some(Task::new(async move {
@@ -189,7 +201,7 @@ impl ProfileScene {
                     .collect())
                 }))
             },
-            record_items: None,
+            record_items: if pv { Some(Vec::new()) } else { None },
 
             sf: SFader::new(),
             fader: Fader::new().with_distance(0.12),
@@ -506,14 +518,31 @@ impl Scene for ProfileScene {
                     let cx = r.center().x;
                     let radius = 0.12;
 
-                    // PV 服账号没有官方头像，用默认图标，别按 id 去官方拉
-                    let local_self_avatar = get_data().local_account && get_data().me.as_ref().is_some_and(|it| it.id == self.id);
+                    // PV 号的头像只认 PV 服那份（user.pv_avatar），绝不按 id 去官方拉
+                    let pv_avatar = if self.pv {
+                        match user.pv_avatar.as_deref() {
+                            Some(path) if !path.is_empty() => match UserManager::pv_avatar(path) {
+                                Some(Ok(tex)) => Some(tex),
+                                _ => None,
+                            },
+                            _ => None,
+                        }
+                    } else {
+                        None
+                    };
+                    let local_self_avatar = !self.pv && get_data().local_account && get_data().me.as_ref().is_some_and(|it| it.id == self.id);
                     let r = ui.avatar(
                         cx,
                         r.y + radius + 0.05,
                         radius,
                         t,
-                        if local_self_avatar {
+                        if self.pv {
+                            // 下载中就画默认图标，别转圈；拿到就换真图
+                            match pv_avatar {
+                                Some(t) => Ok(Some(t)),
+                                None => Err(self.icon_user.clone()),
+                            }
+                        } else if local_self_avatar {
                             Err(self.icon_user.clone())
                         } else {
                             UserManager::opt_avatar(self.id, &self.icon_user)
@@ -738,6 +767,14 @@ impl Scene for ProfileScene {
                     })
                 });
             });
+        } else if self.pv {
+            let ct = r.center();
+            ui.text("PV 服成绩请在曲目排行榜里查看")
+                .pos(ct.x, ct.y)
+                .anchor(0.5, 0.5)
+                .size(0.55)
+                .color(semi_white(0.6))
+                .draw();
         } else {
             let ct = r.center();
             ui.loading(ct.x, ct.y, t, WHITE, ());

@@ -919,6 +919,7 @@ pub async fn run(mut opts: RenderOptions) -> Result<()> {
                 res.illustration.clone(),
                 player_avatar.clone().unwrap_or_else(|| BLACK_TEXTURE.clone()),
                 res.icons.clone(),
+                res.challenge_icons.clone(),
                 res.arc_icon.clone(),
                 res.icon_retry.clone(),
                 res.icon_proceed.clone(),

@@ -80,17 +80,37 @@ pub(super) struct Masks {
     prepared_dim: (usize, usize, f32),
     prepared_bytes: usize,
     source_bounds: Option<(usize, usize, usize, usize)>,
+    /// [噪域性能] 噪域模式（每个 Note 都是一块要躲的噪域）下 zones 每帧全变，
+    /// 缓存必然失效，遮罩每帧都要整张重建。此时把遮罩网格降到一半边长
+    /// （像素数 1/4），软件光栅 / 前缀和 / 环扩散 / 上传全部按 4 倍省；
+    /// 噪域本身是噪声扰动 + 辉光，半分辨率肉眼看不出差别。
+    pub coarse: bool,
+    /// 上一次重建后遮罩里是否还有非空内容。绘制侧原本要整张 rgba（以及
+    /// aux_rgba）扫一遍才知道要不要出效果，噪域下等于每帧多扫两次四分之一
+    /// 屏的像素；这里记录结果，绘制侧 O(1) 判断。
+    pub has_content: bool,
     group_index: HashMap<[u32; 5], usize>,
     groups: Vec<(Zone, [i32; 8])>,
 }
 
 impl Masks {
+    /// 遮罩网格边长除数：[噪域性能] 粗档比默认档再降一半边长。
+    #[inline]
+    fn cell_divisor(&self) -> usize {
+        if self.coarse {
+            16
+        } else {
+            8
+        }
+    }
+
     /// Pre-rasterize exact keyframe poses, never quantizing animated geometry
     /// or chart time. Holds/static intervals reuse these poses; intermediates
     /// fall back to live rasterization. Hard 16 MiB budget, retained on retry.
     pub fn prepare_geometry(&mut self, width: usize, height: usize, aspect: f32, areas: &[super::BlockArea]) {
         self.clear_prepared_geometry();
-        let (bw, bh) = ((width / 8).max(1) * 2, (height / 8).max(1) * 2);
+        let div = self.cell_divisor();
+        let (bw, bh) = ((width / div).max(1) * 2, (height / div).max(1) * 2);
         self.prepared_dim = (bw, bh, aspect);
         Lazy::force(&DISPLACE);
         for area in areas {
@@ -128,8 +148,19 @@ impl Masks {
         // Refine Compose to the existing EffectRT grid: half-sized boundary
         // cells without larger effect textures, more shader work or narrower
         // edge/glow rings. Native geometry and displacement math stay intact.
-        let (bw, bh) = ((width / 8).max(1) * 2, (height / 8).max(1) * 2);
+        let div = self.cell_divisor();
+        let (bw, bh) = ((width / div).max(1) * 2, (height / div).max(1) * 2);
         let (ew, eh) = (bw, bh);
+        // [噪域性能] 噪域模式下 zones 每帧都在动，缓存必然失效；一帧上千块噪域的
+        // 密集谱面里，干脆把遮罩重建压到 ~48Hz。遮罩本身是辉光 + 位移噪声，
+        // shader 每帧仍按时间扰动，视觉上看不出晚了半帧到一帧。
+        if self.coarse && zones.len() >= 300 {
+            if let Some(last) = self.last_time {
+                if (time - last).abs() < 0.0205 {
+                    return;
+                }
+            }
+        }
         if self.last_dim == (ew, eh, aspect) && self.last_zones == zones && (self.last_time == Some(time) || self.uniform_compose.is_some()) {
             return;
         }
@@ -304,6 +335,7 @@ impl Masks {
             self.aux_rgba.resize(bw * bh * 4, 0);
             self.aux_rgba.fill(0);
             let mut bounds = (bw, bh, 0, 0);
+            let mut aux_any = false;
             for y in 0..bh {
                 for x in 0..bw {
                     let i = y * bw + x;
@@ -327,9 +359,13 @@ impl Masks {
                     };
                     self.base_rgba[i * 4 + 3] = disabled;
                     self.aux_rgba[i * 4..i * 4 + 3].copy_from_slice(&[self.layers[4][i], ready_s, disabled]);
+                    if !aux_any && (disabled != 0 || ready_s != 0 || self.layers[4][i] != 0) {
+                        aux_any = true;
+                    }
                 }
             }
             self.source_bounds = (bounds.0 < bounds.2 && bounds.1 < bounds.3).then_some(bounds);
+            self.has_content = self.source_bounds.is_some() || aux_any;
             if cfg!(test) || self.capture_sources {
                 self.sources_rgba.resize(bw * bh * 4, 0);
                 for i in 0..bw * bh {
@@ -730,6 +766,46 @@ mod tests {
             active: true,
             ready: false,
             opacity: 1.,
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn noise_zone_rebuild_cost_coarse_vs_exact() {
+        // 噪域模式：每个可见 Note 一块噪域，zones 每帧都变 → 每帧整张重建。
+        // 这里按 1080p 视口 + 160 块噪域量一次两种网格的单帧成本。
+        let zones: Vec<Zone> = (0..1200)
+            .map(|i| {
+                let ix = (i % 40) as f32;
+                let iy = (i / 40) as f32;
+                zone(
+                    (ix * 0.05) % 1.7 - 0.85,
+                    (iy * 0.09) % 1.1 - 0.55,
+                    0.02,
+                    0.012,
+                    ix * 0.21,
+                    false,
+                )
+            })
+            .collect();
+        for coarse in [false, true] {
+            let mut masks = Masks::default();
+            masks.coarse = coarse;
+            let t = std::time::Instant::now();
+            for frame in 0..30 {
+                let mut moved = zones.clone();
+                for (i, z) in moved.iter_mut().enumerate() {
+                    z.center.x += (frame as f32 * 0.004 + i as f32 * 0.001).sin() * 0.002;
+                }
+                masks.render_displaced(1920, 1080, 16. / 9., &moved, frame as f32 * 0.016);
+            }
+            println!(
+                "coarse={} grid={}x{} -> {:.2} ms/frame",
+                coarse,
+                masks.width,
+                masks.height,
+                t.elapsed().as_secs_f64() * 1000. / 30.
+            );
         }
     }
 

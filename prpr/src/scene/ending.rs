@@ -1,12 +1,12 @@
 prpr_l10n::tl_file!("ending");
 
 use super::{
-    challenge::ChallengeEndData,
+    challenge::{badge_index, ChallengeEndData},
     draw_background, game::SimpleRecord, loading::UploadFn, NextScene, Scene,
 };
 use crate::{
     config::Config,
-    ext::{create_audio_manger, draw_parallelogram, draw_parallelogram_ex, draw_parallelogram_lr, draw_text_aligned, screen_aspect, SafeTexture, PARALLELOGRAM_SLOPE},
+    ext::{create_audio_manger, draw_parallelogram, draw_parallelogram_ex, draw_parallelogram_lr, draw_text_aligned, screen_aspect, SafeTexture, ScaleType, PARALLELOGRAM_SLOPE},
     info::ChartInfo,
     judge::{icon_index, Judge, PlayResult},
     scene::show_message,
@@ -15,6 +15,7 @@ use crate::{
     ui::{Dialog, MessageHandle, Ui},
 };
 use anyhow::Result;
+use crate::ext::RectExt;
 use macroquad::prelude::*;
 use sasa::{AudioClip, AudioManager, Music, MusicParams};
 use serde::Deserialize;
@@ -55,6 +56,12 @@ pub struct EndingScene {
     illustration: SafeTexture,
     player: SafeTexture,
     icons: [SafeTexture; 8],
+    /// [课题模式] 课题档位徽章（白/绿/蓝/红/金/彩），与 `config::ChallengeModeColor::index` 同序
+    challenge_icons: [SafeTexture; 6],
+    /// 课题模式徽章下标（取 `challenge_icons`）
+    challenge_color: usize,
+    /// 课题模式徽章里的档位数字
+    challenge_rank: u32,
     arc_icon: SafeTexture,
     icon_retry: SafeTexture,
     icon_proceed: SafeTexture,
@@ -70,10 +77,12 @@ pub struct EndingScene {
     speed: f32,
     next: u8,
     update_state: Option<RecordUpdateState>,
+    /// 成绩同步完成的时间点（用于「已同步」提示停留 + 淡出）
+    sync_done_at: Option<f32>,
     rated: bool,
     arcaea_mode: bool,
     upload_fn: Option<UploadFn>,
-    upload_task: Option<(Task<Result<RecordUpdateState>>, MessageHandle)>,
+    upload_task: Option<(Task<Result<RecordUpdateState>>, Option<MessageHandle>)>,
     record_data: Option<Vec<u8>>,
     record: Option<SimpleRecord>,
     /// [课题模式] 课题结算数据（所选谱面记录 + 总分色档）；普通游玩为 None
@@ -89,6 +98,7 @@ impl EndingScene {
         illustration: SafeTexture,
         player: SafeTexture,
         icons: [SafeTexture; 8],
+        challenge_icons: [SafeTexture; 6],
         arc_icon: SafeTexture,
         icon_retry: SafeTexture,
         icon_proceed: SafeTexture,
@@ -116,7 +126,7 @@ impl EndingScene {
         )?;
         let upload_task = upload_fn
             .as_ref()
-            .and_then(|f| record_data.clone().map(|data| (f(data), show_message(tl!("uploading")).handle())));
+            .and_then(|f| record_data.clone().map(|data| (f(data), None)));
         let update_state = if upload_task.is_some() {
             None
         } else {
@@ -137,6 +147,9 @@ impl EndingScene {
             illustration,
             player,
             icons,
+            challenge_icons,
+            challenge_color: config.challenge_badge().0.index(),
+            challenge_rank: config.challenge_badge().1,
             arc_icon,
             icon_retry,
             icon_proceed,
@@ -144,6 +157,7 @@ impl EndingScene {
             audio,
             bgm,
             update_state,
+            sync_done_at: None,
             rated: upload_task.is_some(),
             arcaea_mode: info.arcaea_judgement || config.arcaea_judgement,
             info,
@@ -210,14 +224,18 @@ impl Scene for EndingScene {
             self.bgm.play()?;
         }
         if RE_UPLOAD.with(|it| std::mem::replace(it.borrow_mut().deref_mut(), false)) && self.upload_task.is_none() {
+            self.sync_done_at = None;
+            // 不再弹「上传中」小提示：Phigros 只在顶栏显示同步状态
             self.upload_task = self
                 .record_data
                 .clone()
-                .map(|data| ((self.upload_fn.as_ref().unwrap())(data), show_message(tl!("uploading")).handle()));
+                .map(|data| ((self.upload_fn.as_ref().unwrap())(data), None));
         }
         if let Some((task, handle)) = &mut self.upload_task {
             if let Some(result) = task.take() {
-                handle.cancel();
+                if let Some(mut h) = handle.take() {
+                    h.cancel();
+                }
                 match result {
                     Err(err) => {
                         let error = format!("{:?}", err.context(tl!("upload-failed")));
@@ -233,7 +251,7 @@ impl Scene for EndingScene {
                     }
                     Ok(state) => {
                         self.update_state = Some(state);
-                        show_message(tl!("uploaded")).ok();
+                        self.sync_done_at = Some(tm.now() as f32);
                     }
                 }
                 self.upload_task = None;
@@ -683,6 +701,30 @@ impl Scene for EndingScene {
             false,
         );
         draw_text_aligned(ui, &self.player_name, r.x - 0.01, r.center().y, (1., 0.5), 0.54, color);
+        // 课题牌子（官方）：头像右侧、RKS 上方那块。底色由三首总分定档，数字 = 所选谱面难度合计。
+        // 普通结算不影响牌子，只显示账号当前持有的那块；没有牌子就是白色 0。
+        let (badge_idx, badge_num) = match &self.challenge {
+            Some(ch) => match badge_index(ch.total_score) {
+                Some(idx) => (5 - idx, ch.diff_sum),
+                // 总分不到 246 万：这一局不给牌子，仍显示原来持有的那块
+                None => (self.challenge_color.min(5), self.challenge_rank),
+            },
+            None => (self.challenge_color.min(5), self.challenge_rank),
+        };
+        {
+            let badge = &*self.challenge_icons[badge_idx.min(5)];
+            let ct = (1. - 0.1 + 0.043, main.center().y - 0.034 + 0.02);
+            let (bw, bh) = (0.09 * badge.width() / 78., 0.04 * badge.height() / 38.);
+            let r = Rect::new(ct.0 - bw / 2., ct.1 - bh / 2., bw, bh);
+            ui.fill_rect(r, (*badge, r, ScaleType::Fit, color));
+            let ct = r.center();
+            ui.text(badge_num.to_string())
+                .pos(ct.x, ct.y)
+                .anchor(0.5, 1.)
+                .size(0.46)
+                .color(color)
+                .draw();
+        }
         }
 
         // 判定时间分布图：0ms 居中，左 Early / 右 Late；附推荐偏移。
@@ -723,6 +765,45 @@ impl Scene for EndingScene {
                 .size(0.30)
                 .color(Color::new(1., 1., 1., 0.75))
                 .draw();
+        }
+
+        // 顶部同步状态（照 Phigros）：一块同款斜边的小平行四边形胶囊，白字居中；
+        // 同步完成那一下整块白闪再褪回。时机也照 Phigros —— 整个结算滑完、
+        // 用户卡片淡入完（约 1.95s）之后才出现。
+        if self.rated {
+            const SYNC_SHOW_AT: f32 = 1.95;
+            if now >= SYNC_SHOW_AT {
+                let appear = ((now - SYNC_SHOW_AT) / 0.28).clamp(0., 1.);
+                let dots = |t: f32| {
+                    let n = (((t - SYNC_SHOW_AT) * 3.2) as i32).rem_euclid(3) + 1;
+                    format!("同步中{}", ".".repeat(n as usize))
+                };
+                // 同步太快也先让「同步中…」露个脸，别一闪就跳「已同步」
+                let done_at = self.sync_done_at.map(|t| t.max(SYNC_SHOW_AT + 0.5));
+                let (label, flash) = match done_at {
+                    Some(d) if now >= d => (
+                        "已同步".to_owned(),
+                        (1. - (now - d) / 0.24).clamp(0., 1.),
+                    ),
+                    _ => (dots(now), 0.),
+                };
+                let (cw, ch) = (0.19, 0.038);
+                let sync_y = -ui.top + dy + h * 0.5;
+                let cr = Rect::new(-cw / 2., sync_y - ch / 2., cw, ch);
+                draw_parallelogram(cr, None, Color::new(0., 0., 0., 0.62 * appear), false);
+                if flash > 0.002 {
+                    draw_parallelogram(cr, None, Color::new(1., 1., 1., flash * appear), false);
+                }
+                // 闪白时字反成深色，褪完回白
+                let k = flash * appear;
+                ui.text(&label)
+                    .pos(cr.center().x, sync_y)
+                    .anchor(0.5, 0.5)
+                    .no_baseline()
+                    .size(0.30)
+                    .color(Color::new(1. - 0.92 * k, 1. - 0.92 * k, 1. - 0.92 * k, appear))
+                    .draw();
+            }
         }
 
         if crate::hud::edit_active() {

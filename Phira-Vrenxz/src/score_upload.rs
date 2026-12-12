@@ -85,15 +85,13 @@ const ENDPOINT_PLAY_UPLOAD: &str = "/play/upload";
 // ---------------------------------------------------------------------------
 // 前置检查（字符串锚点，多语言键）
 // ---------------------------------------------------------------------------
-// - 键盘输入模式开启时禁用上传：item-use-keyboard-sub = "Scores cannot be uploaded when enabled."
 // - 离线模式不可上传：           item-offline-sub
 // - 谱面需更新：                 "Please update the chart to upload scores" + verify-cksum
+// 注：键盘输入模式现在**允许**上传，成绩单独进「键盘游玩排行榜」
+// （record JSON 里带 mode=keyboard，服务端按 mode 分榜），不再被拦。
 
 fn ensure_upload_allowed() -> Result<()> {
     let data = crate::get_data();
-    if data.config.use_keyboard {
-        anyhow::bail!("scores cannot be uploaded when keyboard input mode is enabled");
-    }
     if data.config.offline_mode {
         anyhow::bail!("offline mode: score uploading is disabled");
     }
@@ -252,13 +250,24 @@ async fn ensure_chart_on_server(local_path: &str) -> Result<i32> {
     }
 
     // 1) 压包并上传文件
-    let root = format!("{}/{local_path}", crate::dir::charts()?);
+    // [移动端上传] 桌面端写入的谱面路径是 `custom\xxx`（Windows 反斜杠），
+    // 数据目录同步到 Android/iOS 后拼出来是 `data/charts/custom\xxx`，
+    // 手机上这不是一个存在的目录，compress 直接失败 → 上传无声中断。
+    // 统一换成 `/`，并去掉可能重复的前缀。
+    let mut rel = local_path.replace('\\', "/");
+    let rel = rel.trim_start_matches("./");
+    let rel = rel.trim_start_matches('/');
+    let rel = rel.strip_prefix("data/charts/").unwrap_or(rel);
+    let root = format!("{}/{rel}", crate::dir::charts()?);
+    if !std::path::Path::new(&root).exists() {
+        anyhow::bail!("谱面目录不存在：{root}");
+    }
     let mut chart_bytes = Vec::new();
     crate::scene::song::compress_folder(
         std::path::Path::new(&root),
         &mut std::io::Cursor::new(&mut chart_bytes),
     )
-    .context("compress chart failed")?;
+    .with_context(|| format!("压缩谱面失败：{root}"))?;
     let resp = recv_raw(Client::post_raw(UPLOAD_BASE, "/upload/chart.zip", chart_bytes))
         .await
         .context("upload chart file failed")?;

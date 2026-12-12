@@ -472,7 +472,8 @@ impl MainScene {
 
     async fn new_inner(fallback: FontArc) -> Result<Self> {
         let state = SharedState::new(fallback).await?;
-        let icon_user = load_texture("icons/user.png").await?;
+        // 无头像玩家（未登录 / 已登录但没设头像）统一用原版 player.png
+        let icon_user = load_texture("backgrounds/player.png").await?;
         // 多人场景专用背景（模糊 + 压暗后的 mp_bg；失败时退回全局背景）
         let mp_background = match load_mp_background().await {
             Ok(tex) => tex,

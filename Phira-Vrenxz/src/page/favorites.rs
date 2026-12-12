@@ -1,4 +1,4 @@
-﻿prpr_l10n::tl_file!("favorites");
+prpr_l10n::tl_file!("favorites");
 
 use super::{Illustration, NextPage, Page, SharedState};
 use crate::{
@@ -441,7 +441,7 @@ impl Page for FavoritesPage {
                     button_hit();
                     let col = get_data().collection_by_index(self.active_folder.unwrap());
                     self.sf
-                        .goto(t, ProfileScene::new(col.owner.as_ref().unwrap().id, self.icons.user.clone(), self.rank_icons.clone()));
+                        .goto(t, ProfileScene::new(col.owner.as_ref().unwrap().id, self.icons.user.clone(), self.rank_icons.clone(), false));
                     return Ok(true);
                 }
             }

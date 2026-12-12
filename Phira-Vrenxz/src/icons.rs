@@ -72,10 +72,22 @@ pub struct Icons {
     pub hykb: SafeTexture,
 
     pub r#abstract: SafeTexture,
+    /// 课题牌子底板（白/绿/蓝/红/金/彩，与 `prpr::config::ChallengeModeColor::index` 同序）
+    pub rank_icons: [SafeTexture; 6],
 }
 
 impl Icons {
     pub async fn new() -> Result<Self> {
+
+        let (rank_white, rank_green, rank_blue, rank_red, rank_golden, rank_rainbow) = join!(
+            icon("rank/white.png"),
+            icon("rank/green.png"),
+            icon("rank/blue.png"),
+            icon("rank/red.png"),
+            icon("rank/golden.png"),
+            icon("rank/rainbow.png"),
+        );
+        let rank_icons = [rank_white, rank_green, rank_blue, rank_red, rank_golden, rank_rainbow];
 
         let (
             icon,
@@ -116,7 +128,7 @@ impl Icons {
             icon("icons/settings.png"),
             icon("icons/language.png"),
             icon("icons/download.png"),
-            icon("icons/user.png"),
+            icon("backgrounds/player.png"),
             icon("icons/info.png"),
             icon("icons/delete.png"),
             icon("icons/menu.png"),
@@ -180,6 +192,7 @@ impl Icons {
             hykb,
 
             r#abstract: abstract_tex,
+            rank_icons,
         })
     }
 }

@@ -6,6 +6,7 @@ use tracing::debug;
 use crate::{data::SavedAccount, get_data, get_data_mut, save_data};
 use anyhow::{anyhow, bail, Context, Result};
 use arc_swap::ArcSwap;
+use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
 use once_cell::sync::Lazy;
 use prpr::scene::SimpleRecord;
 use prpr_l10n::LANG_IDENTS;
@@ -423,13 +424,37 @@ impl Client {
         .json()
         .await?;
 
-        Self::store_login(resp.id, resp.token, resp.refresh_token).await?;
+        Self::store_login(resp.id, resp.token, resp.refresh_token, false).await?;
         Ok(())
     }
 
-    async fn store_login(_id: i32, token: String, refresh_token: String) -> Result<()> {
+    /// 登录成功后落盘：按「这次登录实际拿到的 id + token」写进账号列表。
+    ///
+    /// 凭据必须跟着 id 走：同一个号重登要刷新 token，不同号之间绝不能互相覆盖
+    /// （以前是拿“当前 me + 当前 tokens”去凑，登录面板被提前关掉时会把别的号的
+    /// token 盖掉，那个号从此切不过去）。
+    async fn store_login(id: i32, token: String, refresh_token: String, local: bool) -> Result<()> {
         set_access_token(&token).await?;
-        get_data_mut().tokens = Some((token, refresh_token));
+        {
+            let data = get_data_mut();
+            match data.saved_accounts.iter_mut().find(|it| it.id == id) {
+                Some(it) => {
+                    it.token = token.clone();
+                    it.refresh_token = refresh_token.clone();
+                    it.local = local;
+                }
+                None => data.saved_accounts.push(SavedAccount {
+                    id,
+                    name: String::new(),
+                    rks: 0.,
+                    token: token.clone(),
+                    refresh_token: refresh_token.clone(),
+                    local,
+                    avatar: None,
+                }),
+            }
+            data.tokens = Some((token, refresh_token));
+        }
         save_data()?;
         Ok(())
     }
@@ -449,7 +474,7 @@ impl Client {
         .await?;
         match resp {
             HykbLoginResp::Ok { login } => {
-                Self::store_login(login.id, login.token, login.refresh_token).await?;
+                Self::store_login(login.id, login.token, login.refresh_token, false).await?;
                 Ok(HykbLoginOutcome::LoggedIn)
             }
             HykbLoginResp::NeedChoice { hykb_token } => Ok(HykbLoginOutcome::NeedChoice { hykb_token }),
@@ -469,7 +494,7 @@ impl Client {
         .await?
         .json()
         .await?;
-        Self::store_login(resp.id, resp.token, resp.refresh_token).await?;
+        Self::store_login(resp.id, resp.token, resp.refresh_token, false).await?;
         Ok(())
     }
 
@@ -487,7 +512,7 @@ impl Client {
         .await?
         .json()
         .await?;
-        Self::store_login(resp.id, resp.token, resp.refresh_token).await?;
+        Self::store_login(resp.id, resp.token, resp.refresh_token, false).await?;
         Ok(())
     }
 
@@ -563,9 +588,32 @@ impl Client {
             .body(body)
     }
 
-    /// PV服注册：POST {UPLOAD_BASE}/auth/register {email,password,nick}，
+    /// PV服注册前先要邮箱验证码：POST {UPLOAD_BASE}/auth/email/code {email,purpose}。
+    /// 成功返回服务端给的一句提示（“验证码已发到 xxx，10 分钟内有效”）。
+    pub async fn request_register_code(email: &str) -> Result<String> {
+        Self::ensure_local_client().await?;
+        #[derive(Deserialize)]
+        struct Resp {
+            #[serde(default)]
+            message: String,
+        }
+        let resp: Resp = recv_raw(Self::post_to(
+            crate::score_upload::UPLOAD_BASE,
+            "/auth/email/code",
+            &json!({
+                "email": email,
+                "purpose": "register",
+            }),
+        ))
+        .await?
+        .json()
+        .await?;
+        Ok(resp.message)
+    }
+
+    /// PV服注册：POST {UPLOAD_BASE}/auth/register {email,password,nick,code}，
     /// 成功返回并落盘本地会话（id/token/refreshToken），协议对齐本地 server.py。
-    pub async fn register_local(email: &str, username: &str, password: &str) -> Result<()> {
+    pub async fn register_local(email: &str, username: &str, password: &str, code: &str) -> Result<()> {
         Self::ensure_local_client().await?;
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
@@ -581,12 +629,14 @@ impl Client {
                 "email": email,
                 "nick": username,
                 "password": password,
+                "code": code,
             }),
         ))
         .await?
         .json()
         .await?;
-        Self::store_login(resp.id, resp.token, resp.refresh_token).await?;
+        // PV 服注册：拿到的就是 PV 服账号
+        Self::store_login(resp.id, resp.token, resp.refresh_token, true).await?;
         Ok(())
     }
 
@@ -612,27 +662,37 @@ impl Client {
         ))
         .await?;
         let logged = read_json_logged::<Resp>(resp, "POST /login").await?;
-        Self::store_login(logged.id, logged.token, logged.refresh_token).await?;
+        Self::store_login(logged.id, logged.token, logged.refresh_token, true).await?;
         Ok(())
     }
 
     /// 把「当前 me + tokens」写进已保存账号列表（切换账号用），已存在则刷新名称/token。
+    ///
+    /// 注意：**已存在的账号只刷新展示信息，绝不覆盖它的 token**。
+    /// `me` 和 `tokens` 在切换/登录失败的瞬间可能不是同一个号的（比如登录面板提前关掉，
+    /// 这里被回调一次），一旦拿当前 token 去覆盖别的账号，那个账号的凭据就永久坏了，
+    /// 下次切过去必定失败。
     pub fn sync_current_account() {
         let data = get_data_mut();
         let (Some(me), Some((token, refresh_token))) = (data.me.clone(), data.tokens.clone()) else {
             return;
         };
-        let acc = SavedAccount {
-            id: me.id,
-            name: me.name.clone(),
-            rks: me.rks,
-            token,
-            refresh_token,
-            local: data.local_account,
-        };
-        match data.saved_accounts.iter_mut().find(|it| it.id == acc.id) {
-            Some(it) => *it = acc,
-            None => data.saved_accounts.push(acc),
+        match data.saved_accounts.iter_mut().find(|it| it.id == me.id) {
+            Some(it) => {
+                it.name = me.name.clone();
+                it.rks = me.rks;
+                it.local = data.local_account;
+                it.avatar = me.pv_avatar.clone();
+            }
+            None => data.saved_accounts.push(SavedAccount {
+                id: me.id,
+                name: me.name.clone(),
+                rks: me.rks,
+                token,
+                refresh_token,
+                local: data.local_account,
+                avatar: me.pv_avatar.clone(),
+            }),
         }
         if let Err(err) = save_data() {
             tracing::warn!(?err, "sync_current_account: save failed");
@@ -640,7 +700,42 @@ impl Client {
     }
 
     /// 切换到已保存的账号：换 token → 拉一次 /me 校验新身份 → 落盘。
+    ///
+    /// 失败必须把登录态整体回滚：否则会把「别人的 token + 原来的 me」这种半截状态
+    /// 留在内存和存档里，当前账号看起来还在、实际已经掉线。
     pub async fn switch_to(id: i32) -> Result<()> {
+        let prev = {
+            let data = get_data();
+            (data.tokens.clone(), data.me.clone(), data.local_account, data.pv_checked)
+        };
+        // 坏凭据自愈：目标账号的 token 和当前账号一模一样，说明这条记录在某次错误的
+        // 同步里被抓了别的号的 token，切过去必然失败 —— 直接清掉，让用户重新登录补回。
+        let same_token = prev
+            .0
+            .as_ref()
+            .is_some_and(|(token, _)| get_data().saved_accounts.iter().any(|it| it.id == id && &it.token == token));
+        if same_token && prev.1.as_ref().map(|it| it.id) != Some(id) {
+            Self::forget_account(id);
+            bail!("该账号的登录凭据已失效，请在「添加账号」里用邮箱密码重新登录");
+        }
+        match Self::switch_to_impl(id).await {
+            Ok(()) => Ok(()),
+            Err(err) => {
+                let data = get_data_mut();
+                data.tokens = prev.0;
+                data.me = prev.1;
+                data.local_account = prev.2;
+                data.pv_checked = prev.3;
+                if let Some((token, _)) = data.tokens.as_ref() {
+                    let _ = set_access_token_sync(Some(token.as_str()));
+                }
+                let _ = save_data();
+                Err(err)
+            }
+        }
+    }
+
+    async fn switch_to_impl(id: i32) -> Result<()> {
         let (token, refresh_token, local) = get_data()
             .saved_accounts
             .iter()
@@ -664,6 +759,7 @@ impl Client {
                 if let Some(acc) = data.saved_accounts.iter_mut().find(|it| it.id == me.id) {
                     acc.name = me.name.clone();
                     acc.rks = me.rks;
+                    acc.avatar = me.pv_avatar.clone();
                 }
             }
             save_data()?;
@@ -685,6 +781,7 @@ impl Client {
                                 acc.name = u.name.clone();
                                 acc.rks = u.rks;
                                 acc.local = true;
+                                acc.avatar = u.pv_avatar.clone();
                             }
                         }
                         save_data()?;
@@ -701,6 +798,7 @@ impl Client {
             if let Some(acc) = data.saved_accounts.iter_mut().find(|it| it.id == me.id) {
                 acc.name = me.name.clone();
                 acc.rks = me.rks;
+                acc.avatar = me.pv_avatar.clone();
             }
         }
         save_data()?;
@@ -740,7 +838,122 @@ impl Client {
     pub async fn get_me_local() -> Result<User> {
         Self::ensure_local_client().await?;
         let resp = recv_raw(Self::get_to(crate::score_upload::UPLOAD_BASE, "/me")).await?;
-        read_json_logged::<User>(resp, "GET /me").await
+        let user = read_json_logged::<User>(resp, "GET /me").await?;
+        // 账号牌子以 PV 服为准：登进来就同步成本地配置（主页 / 结算页都读这份）。
+        // 服务端是 0 也要同步——否则换号/清牌子后本地残留的旧牌子会一直挂在主页上，
+        // 和网页、服务器对不上（"为什么我还是 45"）。
+        if get_data().config.challenge_rank != user.challenge_rank
+            || get_data().config.challenge_color != user.challenge_color
+        {
+            let config = &mut get_data_mut().config;
+            config.challenge_color = user.challenge_color;
+            config.challenge_rank = user.challenge_rank;
+            if let Err(err) = save_data() {
+                tracing::warn!(?err, "get_me_local: sync challenge badge failed");
+            }
+        }
+        Ok(user)
+    }
+
+    /// 拉取 PV 服任意玩家的公开资料：GET {UPLOAD_BASE}/user/{id}。
+    ///
+    /// 排行榜每行都要按 player id 画昵称和头像，官方 `/user/{id}` 查不到 PV 账号，
+    /// 就算同号撞上了也是另一个人 —— 所以 PV 排名一律先问本服。
+    pub async fn get_user_local(id: i32) -> Result<User> {
+        Self::ensure_local_client().await?;
+        let resp = recv_raw(Self::get_to(
+            crate::score_upload::UPLOAD_BASE,
+            format!("/user/{id}"),
+        ))
+        .await?;
+        read_json_logged::<User>(resp, "GET /user/{id}").await
+    }
+
+    /// 上报课题牌子到 PV 服：POST {UPLOAD_BASE}/user/badge {color, rank}（Bearer）。
+    pub async fn upload_challenge_badge(color: prpr::config::ChallengeModeColor, rank: u32) -> Result<()> {
+        Self::ensure_local_client().await?;
+        let resp = recv_raw(Self::post_to(
+            crate::score_upload::UPLOAD_BASE,
+            "/user/badge",
+            &json!({ "color": color, "rank": rank }),
+        ))
+        .await?;
+        let _ = read_json_logged::<serde_json::Value>(resp, "POST /user/badge").await?;
+        Ok(())
+    }
+
+    /// 下载 PV 服头像原始字节：GET {UPLOAD_BASE}{path}（path 形如 /avatars/6.png?v=...）。
+    pub async fn get_avatar_bytes_local(path: &str) -> Result<Vec<u8>> {
+        Self::ensure_local_client().await?;
+        let resp = recv_raw(Self::get_to(crate::score_upload::UPLOAD_BASE, path)).await?;
+        if !resp.status().is_success() {
+            bail!("failed to fetch avatar: {:?}", resp.status());
+        }
+        Ok(resp.bytes().await?.to_vec())
+    }
+
+    /// 上传 PV 服自定义头像：POST {UPLOAD_BASE}/user/avatar {data:<base64>}（Bearer）。
+    /// 返回服务器给的相对路径（带 ?v= 时间戳，用于刷缓存）。
+    pub async fn upload_avatar_local(bytes: Vec<u8>) -> Result<String> {
+        Self::ensure_local_client().await?;
+        let b64 = BASE64_STANDARD.encode(&bytes);
+        let resp = recv_raw(Self::post_to(
+            crate::score_upload::UPLOAD_BASE,
+            "/user/avatar",
+            &json!({ "data": b64 }),
+        ))
+        .await?;
+        let value = read_json_logged::<serde_json::Value>(resp, "POST /user/avatar").await?;
+        Ok(value
+            .get("avatar")
+            .and_then(|it| it.as_str())
+            .unwrap_or_default()
+            .to_owned())
+    }
+
+    /// 拉 PV 服发到「消息」页的公告：GET {UPLOAD_BASE}/message/list。
+    /// 走官方 Message 结构，因此原生消息页直接可用。
+    pub async fn fetch_local_messages(before: Option<chrono::DateTime<chrono::Utc>>) -> Result<Vec<Message>> {
+        Self::ensure_local_client().await?;
+        let mut req = Self::get_to(crate::score_upload::UPLOAD_BASE, "/message/list");
+        if let Some(before) = before {
+            req = req.query(&[("before", before)]);
+        }
+        Ok(recv_raw(req).await?.json().await?)
+    }
+
+    /// 主页消息按钮红点（PV 服）：GET {UPLOAD_BASE}/message/has_new?checked=<上次已读时间>。
+    pub async fn has_new_local_message(checked: chrono::DateTime<chrono::Utc>) -> Result<bool> {
+        Self::ensure_local_client().await?;
+        #[derive(Deserialize)]
+        struct Resp {
+            has: bool,
+        }
+        let resp: Resp = recv_raw(
+            Self::get_to(crate::score_upload::UPLOAD_BASE, "/message/has_new")
+                .query(&[("checked", checked)]),
+        )
+        .await?
+        .json()
+        .await?;
+        Ok(resp.has)
+    }
+
+    /// 改 PV 服昵称：POST {UPLOAD_BASE}/user/nick {name}（Bearer）。返回服务器确认后的昵称。
+    pub async fn rename_local(name: String) -> Result<String> {
+        Self::ensure_local_client().await?;
+        let resp = recv_raw(Self::post_to(
+            crate::score_upload::UPLOAD_BASE,
+            "/user/nick",
+            &json!({ "name": name }),
+        ))
+        .await?;
+        let value = read_json_logged::<serde_json::Value>(resp, "POST /user/nick").await?;
+        Ok(value
+            .get("name")
+            .and_then(|it| it.as_str())
+            .unwrap_or_default()
+            .to_owned())
     }
 
     /// PV服使用自签证书，先兜底开启忽略证书校验并重建 client（与上传成绩路径一致）。

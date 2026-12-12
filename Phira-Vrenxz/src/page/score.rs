@@ -9,13 +9,26 @@ use anyhow::Result;
 use macroquad::prelude::*;
 use prpr::{
     core::{BOLD_FONT, PGR_FONT},
-    ext::{semi_white, ScaleType, SafeTexture},
+    ext::{semi_white, RectExt, ScaleType, SafeTexture},
     scene::show_message,
     ui::{DRectButton, Ui},
 };
 use std::{borrow::Cow, sync::mpsc};
 
 const PHI_GOLD: Color = Color::new(1., 0.85, 0.30, 1.);
+
+/// 排行榜分榜：（按钮名，服务端 mode 键）。
+/// normal 是原来那个总榜，只认普通触屏游玩；键盘和 HP 各自独立，
+/// rks 也各算各的，不会串到总力上。
+const BOARD_MODES: [(&str, &str); 7] = [
+    ("普通", "normal"),
+    ("键盘", "keyboard"),
+    ("1HP", "hp1"),
+    ("20HP", "hp20"),
+    ("50HP", "hp50"),
+    ("100HP", "hp100"),
+    ("200HP", "hp200"),
+];
 
 fn level_color(level: usize) -> Color {
     match level {
@@ -70,6 +83,9 @@ pub struct PhiScorePage {
     board_rows: Vec<crate::board::BoardRow>,
     board_err: Option<String>,
     board_loading: bool,
+    /// 当前看的榜（BOARD_MODES 下标）
+    board_mode: usize,
+    mode_btns: [DRectButton; 7],
     back_r: Rect,
     started: Option<std::time::Instant>,
     export_pending: bool,
@@ -102,6 +118,8 @@ impl PhiScorePage {
             board_rows: Vec::new(),
             board_err: None,
             board_loading: false,
+            board_mode: 0,
+            mode_btns: std::array::from_fn(|_| DRectButton::new().with_delta(-0.003)),
             back_r: Rect::default(),
             started: None,
             export_pending: false,
@@ -263,15 +281,20 @@ impl PhiScorePage {
                 self.rx = Some(crate::phirascore::spawn(self.phira_user.clone()));
             }
             Source::Board => {
-                self.board_rx = Some(crate::board::spawn());
-                self.board_rows.clear();
-                self.board_err = None;
-                self.board_loading = true;
-                self.started = Some(std::time::Instant::now());
+                self.load_board();
                 return;
             }
         }
         self.state = State::Loading;
+        self.started = Some(std::time::Instant::now());
+    }
+
+    /// 拉当前选中的榜（普通 / 键盘 / HP），换榜时清空旧数据
+    fn load_board(&mut self) {
+        self.board_rx = Some(crate::board::spawn(BOARD_MODES[self.board_mode].1));
+        self.board_rows.clear();
+        self.board_err = None;
+        self.board_loading = true;
         self.started = Some(std::time::Instant::now());
     }
 
@@ -420,6 +443,15 @@ impl Page for PhiScorePage {
         }
         // 排行榜只需要返回和两个 tab，其余按钮不参与
         if self.source == Source::Board {
+            for i in 0..BOARD_MODES.len() {
+                if self.mode_btns[i].touch(touch, t) {
+                    if self.board_mode != i {
+                        self.board_mode = i;
+                        self.load_board();
+                    }
+                    return Ok(true);
+                }
+            }
             return Ok(true);
         }
         if self.field_btn.touch(touch, t) {
@@ -535,16 +567,16 @@ impl PhiScorePage {
                 .color(semi_white(0.36))
                 .draw();
             ui.text(format!("{:.4}", b30.rks))
-                .pos(-0.90, -top + 0.404)
+                .pos(-0.90, -top + 0.408)
                 .anchor(0., 0.5)
-                .size(1.06)
+                .size(1.00)
                 .color(PHI_GOLD)
                 .draw_using(&PGR_FONT);
             ui.text("RANKING SCORE")
-                .pos(-0.888, -top + 0.448)
+                .pos(-0.895, -top + 0.344)
                 .anchor(0., 0.5)
-                .size(0.19)
-                .color(semi_white(0.44))
+                .size(0.175)
+                .color(semi_white(0.42))
                 .draw();
 
             // 右上：难度分布 + 通关/FC/PHI
@@ -758,21 +790,43 @@ impl PhiScorePage {
         }
     }
 
-    /// PV服排行榜：两列 × 10 行，前 3 名按金/银/铜上色
-    fn render_board(&mut self, ui: &mut Ui, _t: f32) {
+    /// PV服排行榜：两列 × 10 行，前 3 名按金/银/铜上色；上方一排分榜切换
+    fn render_board(&mut self, ui: &mut Ui, t: f32) {
         let top = ui.top;
         ui.text("RKS 排行榜")
-            .pos(-0.90, -top + 0.250)
+            .pos(-0.90, -top + 0.244)
             .anchor(0., 0.5)
-            .size(0.46)
+            .size(0.40)
             .color(WHITE)
             .draw_using(&BOLD_FONT);
-        ui.text("本地成绩服务器 · 每谱取最佳，前 20 条按 1−0.02i 加权")
-            .pos(-0.898, -top + 0.302)
-            .anchor(0., 0.5)
-            .size(0.18)
-            .color(semi_white(0.36))
-            .draw();
+
+        // 分榜：普通 / 键盘 / 1·20·50·100·200 HP（排在上面那排 tab 下面，别压上去）
+        {
+            let y = -top + 0.315;
+            let gap = 0.008f32;
+            let w = (1.84 - gap * 6.) / 7.;
+            for (i, (name, _)) in BOARD_MODES.iter().enumerate() {
+                let x = -0.92 + i as f32 * (w + gap);
+                let r = Rect::new(x, y, w, 0.040);
+                let on = self.board_mode == i;
+                self.mode_btns[i].build(ui, t, r, |ui, path| {
+                    ui.fill_path(
+                        &path,
+                        if on {
+                            Color::new(0.93, 0.93, 0.94, 1.)
+                        } else {
+                            Color::new(0.13, 0.13, 0.15, 1.)
+                        },
+                    );
+                    ui.text(*name)
+                        .pos(r.center().x, r.center().y)
+                        .anchor(0.5, 0.5)
+                        .size(0.21)
+                        .color(if on { BLACK } else { semi_white(0.70) })
+                        .draw_using(&BOLD_FONT);
+                });
+            }
+        }
 
         if self.board_loading {
             let secs = self.started.map(|s| s.elapsed().as_secs_f32()).unwrap_or(0.);
@@ -792,7 +846,7 @@ impl PhiScorePage {
                 .color(Color::new(1., 0.42, 0.42, 1.))
                 .max_width(1.6)
                 .draw();
-            ui.text("切到别的 tab 再切回来可以重试")
+            ui.text("点上面的榜单按钮可以重试")
                 .pos(0., 0.06)
                 .anchor(0.5, 0.5)
                 .size(0.28)
@@ -801,16 +855,22 @@ impl PhiScorePage {
             return;
         }
         if self.board_rows.is_empty() {
-            ui.text("还没有计入 rks 的成绩")
-                .pos(0., 0.)
+            ui.text("这个榜还没有成绩")
+                .pos(0., -0.02)
                 .anchor(0.5, 0.5)
-                .size(0.5)
+                .size(0.46)
                 .color(semi_white(0.7))
+                .draw();
+            ui.text(self.mode_hint())
+                .pos(0., 0.06)
+                .anchor(0.5, 0.5)
+                .size(0.24)
+                .color(semi_white(0.38))
                 .draw();
             return;
         }
 
-        let list_top = -top + 0.372;
+        let list_top = -top + 0.375;
         let row_h = 0.056f32;
         let col_w = 0.90f32;
         let total = self.board_rows.len();
@@ -854,15 +914,29 @@ impl PhiScorePage {
         }
 
         ui.text(format!(
-            "共 {} 人 · 显示前 {} 名",
+            "{}榜 · 共 {} 人 · 显示前 {} 名 · 每谱取最佳，前 20 条按 1−0.02i 加权",
+            BOARD_MODES[self.board_mode].0,
             total,
             total.min(20)
         ))
         .pos(-0.92, top - 0.048)
         .anchor(0., 0.5)
-        .size(0.24)
+        .size(0.22)
         .color(semi_white(0.34))
         .draw();
+    }
+
+    /// 空榜时给一句这个榜收什么成绩
+    fn mode_hint(&self) -> &'static str {
+        match BOARD_MODES[self.board_mode].1 {
+            "keyboard" => "开着键盘游玩打的成绩会进这个榜",
+            "hp1" => "1 HP（Perfect 以外都掉血）的成绩会进这个榜",
+            "hp20" => "20 HP（Perfect 以外都掉血）的成绩会进这个榜",
+            "hp50" => "50 HP（Perfect 以外都掉血）的成绩会进这个榜",
+            "hp100" => "100 HP（Bad/Miss 掉血）的成绩会进这个榜",
+            "hp200" => "200 HP（Bad/Miss 掉血）的成绩会进这个榜",
+            _ => "不带键盘、不开 HP 的普通成绩进这个榜，总 rks 也只算这里",
+        }
     }
 
     /// PV服返回的 Best 30 → 页面通用的 B30 结构（rks 用服务器算的，不再走官方）
@@ -932,29 +1006,48 @@ impl PhiScorePage {
         let list_bottom = top - 0.076;
         // 满 30 条时两列各 15 行；Phira 的 Best 池只有 20 条，按实际条数均分两列，别留半屏空
         let shown = b30.plays.len().min(30).max(1);
-        let rows = shown.div_ceil(2).clamp(1, 15);
         let gap = 0.008f32;
-        let row_h = (list_bottom - list_top - gap * (rows - 1) as f32) / rows as f32;
-        let col_w = 0.94f32;
+        // 行高不再按「剩余高度 ÷ 行数」硬拉：条数少的时候会把一条成绩撑成半屏，
+        // 这里给一个上限，剩下用留白。
+        let max_row_h = 0.150f32;
+        let avail = (list_bottom - list_top).max(0.1);
+        let rows_fit = ((avail + gap) / (0.050 + gap)).floor().max(1.) as usize;
+        let rows = shown.div_ceil(2).clamp(1, 15).min(rows_fit);
+        let row_h = ((avail - gap * (rows - 1) as f32) / rows as f32).min(max_row_h);
+        let cols = shown.div_ceil(rows).clamp(1, 2);
+        let col_gap = 0.020f32;
+        let col_w = (1.92 - col_gap * (cols - 1) as f32) / cols as f32;
+        let x0 = -0.96;
+        // 条数少的时候整块垂直居中，别让两三条成绩孤零零挂在顶上
+        let grid_h = rows as f32 * row_h + gap * (rows - 1) as f32;
+        let grid_top = list_top + (avail - grid_h) * 0.5;
 
-        for (n, play) in b30.plays.iter().enumerate().take(rows * 2) {
+        for (n, play) in b30.plays.iter().enumerate().take(rows * cols) {
             let col = n / rows;
             let row = n % rows;
-            let x = if col == 0 { -0.96 } else { 0.02 };
-            let y = list_top + row as f32 * (row_h + gap);
+            let x = x0 + col as f32 * (col_w + col_gap);
+            let y = grid_top + row as f32 * (row_h + gap);
             let r = Rect::new(x, y, col_w, row_h);
             let cy = r.center().y;
             let lc = level_color(play.level);
+            let pad = (row_h * 0.11).clamp(0.004, 0.012);
 
-            ui.fill_rect(r, Color::new(1., 1., 1., 0.035));
-            ui.fill_rect(Rect::new(x, y, 0.004, row_h), lc);
+            // 卡片：交替深浅 + 左侧难度色条
+            ui.fill_path(
+                &r.rounded(0.010),
+                Color::new(1., 1., 1., if row % 2 == 0 { 0.052 } else { 0.030 }),
+            );
+            ui.fill_path(
+                &Rect::new(x + pad * 0.7, y + pad, 0.0045, row_h - pad * 2.).rounded(0.002),
+                lc,
+            );
 
             // 曲绘缩略图（缺图就用难度色压一层）
-            let th = (row_h * 0.80).min(0.062);
-            let tr = Rect::new(x + 0.008, cy - th / 2., th, th);
+            let th = (row_h - pad * 2.).min(0.098);
+            let tr = Rect::new(x + pad * 0.7 + 0.013, cy - th / 2., th, th);
             match self.thumbs.get(n).and_then(|t| t.as_ref()) {
                 Some(tex) => ui.fill_rect(tr, (**tex, tr, ScaleType::CropCenter)),
-                None => ui.fill_rect(tr, Color::new(lc.r * 0.30, lc.g * 0.30, lc.b * 0.30, 1.)),
+                None => ui.fill_rect(tr, Color::new(lc.r * 0.28, lc.g * 0.28, lc.b * 0.28, 1.)),
             }
 
             // 评级字母：和成绩图同一套档位
@@ -967,35 +1060,40 @@ impl PhiScorePage {
                 s if s >= 700_000 => ("C", semi_white(0.62)),
                 _ => ("F", semi_white(0.55)),
             };
+            let rank_x = tr.right() + 0.012;
             ui.text(rank)
-                .pos(tr.right() + 0.008, cy)
+                .pos(rank_x, cy + row_h * 0.02)
                 .anchor(0., 0.5)
-                .size(if rank == "PHI" { 0.26 } else { 0.38 })
+                .size(if rank == "PHI" { 0.24 } else { 0.34 })
                 .color(rank_c)
                 .draw_using(&BOLD_FONT);
 
+            // 曲名 + 下面一行难度信息
+            let name_x = rank_x + 0.058;
+            let two_line = row_h > 0.052;
             ui.text(&play.song)
-                .pos(x + 0.115, cy)
+                .pos(name_x, if two_line { cy - row_h * 0.17 } else { cy })
                 .anchor(0., 0.5)
-                .size(0.32)
+                .size(0.295)
                 .color(WHITE)
-                .max_width(0.240)
+                .max_width((col_w * 0.42).max(0.10))
                 .draw_using(&BOLD_FONT);
+            if two_line {
+                ui.text(phiscore::level_name(play.level))
+                    .pos(name_x, cy + row_h * 0.24)
+                    .anchor(0., 0.5)
+                    .size(0.185)
+                    .color(lc)
+                    .draw_using(&BOLD_FONT);
+                ui.text(format!("{:.1}", play.diff))
+                    .pos(name_x + 0.040, cy + row_h * 0.24)
+                    .anchor(0., 0.5)
+                    .size(0.185)
+                    .color(semi_white(0.50))
+                    .draw_using(&PGR_FONT);
+            }
 
-            let chip = Rect::new(x + 0.362, cy - row_h * 0.30, 0.050, row_h * 0.60);
-            ui.fill_rect(chip, lc);
-            ui.text(phiscore::level_name(play.level))
-                .pos(chip.center().x, chip.center().y)
-                .anchor(0.5, 0.5)
-                .size(0.21)
-                .draw_using(&BOLD_FONT);
-            ui.text(format!("{:.1}", play.diff))
-                .pos(chip.right() + 0.010, cy)
-                .anchor(0., 0.5)
-                .size(0.26)
-                .color(semi_white(0.82))
-                .draw_using(&PGR_FONT);
-
+            // 右侧：分数 + 下面一行 准确率 · 单曲 RKS
             let score_color = if play.score >= 1_000_000 {
                 PHI_GOLD
             } else if play.fc {
@@ -1004,23 +1102,25 @@ impl PhiScorePage {
                 WHITE
             };
             ui.text(format!("{}", play.score))
-                .pos(x + 0.655, cy)
+                .pos(r.right() - pad - 0.004, if two_line { cy - row_h * 0.19 } else { cy })
                 .anchor(1., 0.5)
-                .size(0.30)
+                .size(0.300)
                 .color(score_color)
                 .draw_using(&PGR_FONT);
-            ui.text(format!("{:.2}%", play.acc * 100.))
-                .pos(x + 0.812, cy)
-                .anchor(1., 0.5)
-                .size(0.23)
-                .color(semi_white(0.62))
-                .draw_using(&PGR_FONT);
-            ui.text(format!("{:.2}", play.rating))
-                .pos(r.right() - 0.008, cy)
-                .anchor(1., 0.5)
-                .size(0.30)
-                .color(if play.rating >= 14. { PHI_GOLD } else { semi_white(0.92) })
-                .draw_using(&PGR_FONT);
+            if two_line {
+                ui.text(format!("{:.2}", play.rating))
+                    .pos(r.right() - pad - 0.004, cy + row_h * 0.25)
+                    .anchor(1., 0.5)
+                    .size(0.195)
+                    .color(if play.rating >= 14. { PHI_GOLD } else { semi_white(0.72) })
+                    .draw_using(&PGR_FONT);
+                ui.text(format!("{:.2}%", play.acc * 100.))
+                    .pos(r.right() - pad - 0.004 - col_w * 0.115, cy + row_h * 0.25)
+                    .anchor(1., 0.5)
+                    .size(0.195)
+                    .color(semi_white(0.44))
+                    .draw_using(&PGR_FONT);
+            }
         }
         ui.text(format!(
             "共 {} 条成绩 · 来自 {}",

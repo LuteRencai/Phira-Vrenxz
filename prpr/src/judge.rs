@@ -718,7 +718,11 @@ impl Judge {
             let mut touches = touches();
             let btn = MouseButton::Left;
             let id = button_to_id(btn);
-            if is_mouse_button_pressed(btn) {
+            // [触摸板游玩] 指针被钉在窗口正中，这时候的鼠标点击不是玩家想按的地方，
+            // 别再当成一根手指插进来
+            if crate::touchpad::play_mode() {
+                // 什么都不做
+            } else if is_mouse_button_pressed(btn) {
                 let p = mouse_position();
                 touches.push(Touch {
                     id,

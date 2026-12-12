@@ -24,7 +24,7 @@ use prpr::{
 use prpr_l10n::{set_prefered_locale, LanguageIdentifier, LANG_IDENTS, LANG_NAMES};
 use reqwest::Url;
 use serde::Deserialize;
-use std::{borrow::Cow, cell::RefCell, fs, io, net::ToSocketAddrs, path::PathBuf, sync::atomic::Ordering};
+use std::{borrow::Cow, cell::RefCell, fs, io, net::ToSocketAddrs, path::PathBuf, sync::atomic::AtomicBool, sync::atomic::Ordering};
 const SIZE_ROW_H: f32 = 0.0905;
 const SIZE_COL_GAP: f32 = 0.034;
 /// 右栏控件是斜切的，右上角会比控件矩形多探出 skew，裁剪区要给它留余量
@@ -181,6 +181,14 @@ pub struct SettingsPage {
     logout_btn: DRectButton,
     /// 账号页「切换账号」入口行
     switch_btn: DRectButton,
+    /// 账号页「更换头像」入口行（仅 PV 服账号可用）
+    avatar_btn: DRectButton,
+    /// 头像上传任务
+    avatar_task: Option<Task<Result<()>>>,
+    /// 账号页「修改昵称」入口行（仅 PV 服账号可用）
+    nick_btn: DRectButton,
+    /// 改昵称任务
+    nick_task: Option<Task<Result<()>>>,
     /// 切换账号弹窗
     account_overlay: bool,
     account_rows: Vec<DRectButton>,
@@ -207,6 +215,9 @@ pub struct SettingsPage {
 static TEXT_EDIT: Lazy<std::sync::Mutex<Option<(String, String)>>> =
     Lazy::new(|| std::sync::Mutex::new(None));
 
+/// 「修改昵称」编辑条已提交、结果还在引擎输入队列里等设置页取
+static NICK_EDIT: AtomicBool = AtomicBool::new(false);
+
 /// 安卓：设置项编辑走引擎输入框（系统输入法 / 语音输入），这里记住正在回填的字段 id。
 #[cfg(target_os = "android")]
 static ANDROID_EDIT_ID: Lazy<std::sync::Mutex<Option<String>>> =
@@ -218,6 +229,9 @@ fn text_edit_open(id: &str, value: &str) {
         // 安卓没有 Windows 原生 EDIT，也不显示内联编辑条：直接拉起输入框
         if let Ok(mut g) = ANDROID_EDIT_ID.lock() {
             *g = Some(id.to_string());
+        }
+        if id == "user_nick" {
+            NICK_EDIT.store(true, Ordering::Relaxed);
         }
         request_input(
             "settings_edit",
@@ -256,6 +270,7 @@ fn text_edit_label(id: &str) -> Cow<'static, str> {
         "custom_crash_title" => tl!("custom-crash-title"),
         "custom_crash_code" => tl!("custom-crash-code"),
         "custom_crash_reason" => tl!("custom-crash-reason"),
+        "user_nick" => Cow::Borrowed("昵称"),
         _ => Cow::Owned(id.to_string()),
     }
 }
@@ -1102,7 +1117,16 @@ fn render_scroll_hint(ui: &mut Ui, area: Rect, scroll: &Scroll, content_h: f32) 
     }
 }
 /// 账号页
-fn render_account(ui: &mut Ui, r: Rect, t: f32, icon: &SafeTexture, logout: &mut DRectButton, switch: &mut DRectButton) {
+fn render_account(
+    ui: &mut Ui,
+    r: Rect,
+    t: f32,
+    icon: &SafeTexture,
+    logout: &mut DRectButton,
+    switch: &mut DRectButton,
+    avatar: &mut DRectButton,
+    nick: &mut DRectButton,
+) {
     let me = get_data().me.clone();
     let av = Rect::new(r.x + 0.01, r.y + 0.03, 0.21, 0.21);
     match &me {
@@ -1113,8 +1137,15 @@ fn render_account(ui: &mut Ui, r: Rect, t: f32, icon: &SafeTexture, logout: &mut
                 av.w / 2.,
                 t,
                 if get_data().local_account {
-                    // PV 服没有 Phira 那套头像，别按 id 去官方拉（会拉成别人）
-                    Err(icon.clone())
+                    // PV 服账号：用服务器上存的自定义头像，没设过就用默认图标，
+                    // 别按 id 去官方拉（会拉成别人）
+                    match me.pv_avatar.as_deref() {
+                        Some(path) => match crate::client::UserManager::pv_avatar(path) {
+                            Some(Ok(tex)) => Ok(Some(tex)),
+                            _ => Err(icon.clone()),
+                        },
+                        None => Err(icon.clone()),
+                    }
                 } else {
                     crate::client::UserManager::opt_avatar(me.id, icon)
                 },
@@ -1171,6 +1202,41 @@ fn render_account(ui: &mut Ui, r: Rect, t: f32, icon: &SafeTexture, logout: &mut
         .multiline()
         .color(semi_white(0.72))
         .draw();
+    // 修改昵称行（PV 服账号才有；官方账号昵称归官方，改不了）
+    let nrow = Rect::new(r.x, r.bottom() - 0.470, r.w, 0.115);
+    ui.fill_rect(Rect::new(nrow.x, nrow.bottom() - 0.0014, nrow.w, 0.0014), semi_white(0.085));
+    let can_nick = me.is_some() && get_data().local_account;
+    nick.build(ui, t, nrow, |ui, _| {
+        ui.text("修改昵称")
+            .pos(nrow.x, nrow.center().y)
+            .anchor(0., 0.5)
+            .size(0.54)
+            .color(if can_nick { WHITE } else { semi_white(0.35) })
+            .draw();
+        ui.text(&name)
+            .pos(nrow.right() - 0.11, nrow.center().y)
+            .anchor(1., 0.5)
+            .size(0.44)
+            .max_width(0.34)
+            .color(semi_white(if can_nick { 0.55 } else { 0.25 }))
+            .draw();
+    });
+    let ncr = Rect::new(nrow.right() - 0.082, nrow.center().y - SIZE_CTL_H * 0.5, 0.058, SIZE_CTL_H);
+    arrow_shape(ui, ncr);
+    // 自定义头像行（PV 服账号才有；官方账号头像由官方接口决定）
+    let arow = Rect::new(r.x, r.bottom() - 0.355, r.w, 0.115);
+    ui.fill_rect(Rect::new(arow.x, arow.bottom() - 0.0014, arow.w, 0.0014), semi_white(0.085));
+    let can_avatar = me.is_some() && get_data().local_account;
+    avatar.build(ui, t, arow, |ui, _| {
+        ui.text("更换自定义头像")
+            .pos(arow.x, arow.center().y)
+            .anchor(0., 0.5)
+            .size(0.54)
+            .color(if can_avatar { WHITE } else { semi_white(0.35) })
+            .draw();
+    });
+    let cr3 = Rect::new(arow.right() - 0.082, arow.center().y - SIZE_CTL_H * 0.5, 0.058, SIZE_CTL_H);
+    arrow_shape(ui, cr3);
     // 切换账号行（在登出行上方）
     let srow = Rect::new(r.x, r.bottom() - 0.235, r.w, 0.115);
     ui.fill_rect(Rect::new(srow.x, srow.bottom() - 0.0014, srow.w, 0.0014), semi_white(0.085));
@@ -1253,6 +1319,10 @@ impl SettingsPage {
             save_time: f32::INFINITY,
             logout_btn: DRectButton::new(),
             switch_btn: DRectButton::new(),
+            avatar_btn: DRectButton::new(),
+            avatar_task: None,
+            nick_btn: DRectButton::new(),
+            nick_task: None,
             account_overlay: false,
             account_rows: Vec::new(),
             account_del_btns: Vec::new(),
@@ -1348,6 +1418,43 @@ impl SettingsPage {
     }
 }
 impl SettingsPage {
+    /// 头像上传：校验图片内容 → 传给 PV 服 → 本地缓存和存档同步更新。
+    /// 桌面端和安卓/iOS 都从 `request_file("avatar")` 回来这里，不依赖 rfd。
+    fn start_avatar_upload(&mut self, bytes: Vec<u8>) {
+        if image::load_from_memory(&bytes).ok().is_some_and(|img| {
+            let small = img.thumbnail(96, 96).to_rgba8();
+            let (mut lo, mut hi) = ([255u8; 4], [0u8; 4]);
+            for p in small.pixels() {
+                for i in 0..4 {
+                    lo[i] = lo[i].min(p.0[i]);
+                    hi[i] = hi[i].max(p.0[i]);
+                }
+            }
+            let transparent = hi[3] < 24;
+            let flat = (0..3).all(|i| hi[i] as i32 - (lo[i] as i32) < 12);
+            transparent || flat
+        }) {
+            show_error(anyhow::anyhow!("这张图几乎是纯色或透明的，换一张有内容的图"));
+            return;
+        }
+        self.avatar_task = Some(Task::new(async move {
+            let url = crate::client::Client::upload_avatar_local(bytes).await?;
+            let id = {
+                let data = get_data_mut();
+                if let Some(me) = &mut data.me {
+                    me.pv_avatar = Some(url.clone());
+                }
+                data.me.as_ref().map(|it| it.id)
+            };
+            if let Some(acc) = get_data_mut().saved_accounts.iter_mut().find(|it| Some(it.id) == id) {
+                acc.avatar = Some(url);
+            }
+            crate::client::UserManager::clear_pv_avatar();
+            save_data()?;
+            Ok(())
+        }));
+    }
+
     /// 切换账号弹窗：列出登录过的账号（头像 + 昵称 + ID/RKS），点一行直接切换。
     fn render_account_overlay(&mut self, ui: &mut Ui, t: f32) {
         let accounts = get_data().saved_accounts.clone();
@@ -1384,8 +1491,10 @@ impl SettingsPage {
             let cur_tag = if is_cur { tl!("sx-account-current").into_owned() } else { String::new() };
             let avatar_id = acc.id;
             let icon_for_row = icon.clone();
-            // PV 服账号没有官方头像，别按 id 去 Phira 官方拉（会拉成同号的别人）
+            // PV 服账号：用服务器上存的头像，没设过就用默认图标；
+            // 别按 id 去 Phira 官方拉（会拉成同号的别人）
             let acc_local = acc.local;
+            let acc_avatar = acc.avatar.clone();
             // 当前账号行也做成按钮（点了没反应），保证行的视觉一致
             self.account_rows[i].build(ui, t, row, |ui, _| {
                 let d = row.h * 0.70;
@@ -1396,7 +1505,13 @@ impl SettingsPage {
                     d * 0.5,
                     t,
                     if acc_local {
-                        Err(icon_for_row.clone())
+                        match acc_avatar.as_deref() {
+                            Some(path) => match crate::client::UserManager::pv_avatar(path) {
+                                Some(Ok(tex)) => Ok(Some(tex)),
+                                _ => Err(icon_for_row.clone()),
+                            },
+                            None => Err(icon_for_row.clone()),
+                        }
                     } else {
                         crate::client::UserManager::opt_avatar(avatar_id, &icon_for_row)
                     },
@@ -1527,6 +1642,9 @@ impl Page for SettingsPage {
             let tt = s.t;
             if self.edit_ok_btn.touch(touch, tt) {
                 if let Some((id, text)) = text_edit_take() {
+                    if id == "user_nick" {
+                        NICK_EDIT.store(true, Ordering::Relaxed);
+                    }
                     return_input(id, text);
                 }
                 return Ok(true);
@@ -1579,6 +1697,43 @@ impl Page for SettingsPage {
         }
         match self.tab {
             SettingListType::Account => {
+                if self.nick_btn.touch(touch, t) {
+                    let me = get_data().me.clone();
+                    match me {
+                        None => {
+                            show_message("请先登录账号".to_owned()).ok();
+                        }
+                        Some(_) if !get_data().local_account => {
+                            show_message("官方账号的昵称要到 Phira 官方改".to_owned()).ok();
+                        }
+                        Some(me) => {
+                            if self.nick_task.is_some() {
+                                show_message("昵称正在保存，请稍候".to_owned()).ok();
+                            } else {
+                                text_edit_open("user_nick", &me.name);
+                            }
+                        }
+                    }
+                    return Ok(true);
+                }
+                if self.avatar_btn.touch(touch, t) {
+                    if get_data().me.is_none() {
+                        show_message("请先登录账号".to_owned()).ok();
+                        return Ok(true);
+                    }
+                    if !get_data().local_account {
+                        show_message("自定义头像仅 PV 服账号可用".to_owned()).ok();
+                        return Ok(true);
+                    }
+                    if self.avatar_task.is_some() {
+                        show_message("头像正在上传，请稍候".to_owned()).ok();
+                        return Ok(true);
+                    }
+                    // 走统一的选择器：桌面端是系统对话框，安卓/iOS 是 Java 侧的选择器。
+                    // 之前这里直接调 rfd，安卓上 rfd 根本没被 link，整个客户端编不出来。
+                    request_file("avatar");
+                    return Ok(true);
+                }
                 if self.switch_btn.touch(touch, t) {
                     crate::client::Client::sync_current_account();
                     self.account_overlay = true;
@@ -1681,6 +1836,7 @@ impl Page for SettingsPage {
                     if let Ok(mut g) = ANDROID_EDIT_ID.lock() {
                         *g = None;
                     }
+                    NICK_EDIT.store(false, Ordering::Relaxed);
                 }
             }
         }
@@ -1703,7 +1859,14 @@ impl Page for SettingsPage {
         }
         // 插件导入：文件选择器回来后在设置页统一处理（导入 + 刷新列表 + 提示）
         if let Some((id, file)) = take_file() {
-            if id == "_import_plugin" {
+            if id == "avatar" {
+                // 纯色 / 全透明的图传到服务器，排行榜上就是一张白饼（头像「消失」）。
+                // 上传前先自己判一下，别把废图送上去。
+                match std::fs::read(&file) {
+                    Ok(bytes) => self.start_avatar_upload(bytes),
+                    Err(err) => show_error(anyhow::Error::new(err).context("读取图片失败")),
+                }
+            } else if id == "_import_plugin" {
                 match crate::plugin::import_plugin_archive(std::path::Path::new(&file)) {
                     Ok(p) => {
                         self.list_plugin.refresh_plugins();
@@ -1713,6 +1876,47 @@ impl Page for SettingsPage {
                 }
             } else {
                 return_file(id, file);
+            }
+        }
+        // 改昵称：只在「刚提交过昵称编辑」时去取输入队列，避免和设置项抢输入
+        if NICK_EDIT.load(Ordering::Relaxed) {
+            if let Some((id, text)) = take_input() {
+                NICK_EDIT.store(false, Ordering::Relaxed);
+                if id == "user_nick" {
+                    let name = text.trim().to_owned();
+                    if name.is_empty() {
+                        show_message("昵称不能为空".to_owned()).ok();
+                    } else if name.chars().count() > 16 {
+                        show_message("昵称最多 16 个字".to_owned()).ok();
+                    } else if self.nick_task.is_some() {
+                        show_message("昵称正在保存，请稍候".to_owned()).ok();
+                    } else if Some(name.clone()) == get_data().me.as_ref().map(|it| it.name.clone()) {
+                        // 没改动，当作已完成
+                    } else {
+                        self.nick_task = Some(Task::new(async move {
+                            let name = crate::client::Client::rename_local(name).await?;
+                            let id = {
+                                let data = get_data_mut();
+                                if let Some(me) = &mut data.me {
+                                    me.name = name.clone();
+                                }
+                                data.me.as_ref().map(|it| it.id)
+                            };
+                            if let Some(acc) = get_data_mut()
+                                .saved_accounts
+                                .iter_mut()
+                                .find(|it| Some(it.id) == id)
+                            {
+                                acc.name = name;
+                            }
+                            save_data()?;
+                            Ok(())
+                        }));
+                    }
+                } else {
+                    // 不是昵称的输入原样交回去，别吞掉
+                    return_input(id, text);
+                }
             }
         }
         self.list_general.poll_tutorial()?;
@@ -1742,6 +1946,28 @@ impl Page for SettingsPage {
                         show_message(tl!("sx-account-switched")).ok();
                     }
                     Err(err) => show_error(err.context(tl!("sx-account-switch-failed"))),
+                }
+            }
+        }
+        if let Some(task) = &mut self.nick_task {
+            if let Some(res) = task.take() {
+                self.nick_task = None;
+                match res {
+                    Ok(()) => {
+                        show_message("昵称已更新".to_owned()).ok();
+                    }
+                    Err(err) => show_error(err.context("修改昵称失败")),
+                }
+            }
+        }
+        if let Some(task) = &mut self.avatar_task {
+            if let Some(res) = task.take() {
+                self.avatar_task = None;
+                match res {
+                    Ok(()) => {
+                        show_message("头像已更新".to_owned()).ok();
+                    }
+                    Err(err) => show_error(err.context("上传头像失败")),
                 }
             }
         }
@@ -1803,7 +2029,16 @@ impl Page for SettingsPage {
                 ui.alpha(0.15 + 0.85 * ap, |ui| {
                     match self.tab {
                         SettingListType::Account => {
-                            render_account(ui, area, t, &self.icon, &mut self.logout_btn, &mut self.switch_btn);
+                            render_account(
+                                ui,
+                                area,
+                                t,
+                                &self.icon,
+                                &mut self.logout_btn,
+                                &mut self.switch_btn,
+                                &mut self.avatar_btn,
+                                &mut self.nick_btn,
+                            );
                         }
                         SettingListType::About => {
                             render_about_page(ui, t, area, &mut self.link_buttons, &mut self.scroll, &mut self.content_h);
@@ -2516,6 +2751,7 @@ struct ChartList {
     dhint_btn: DRectButton,
     opt_btn: DRectButton,
     use_keyboard_btn: DRectButton,
+    touchpad_play_btn: DRectButton,
     particle_btn: DRectButton,
     disable_effect_btn: DRectButton,
     interactive_btn: DRectButton,
@@ -2585,6 +2821,7 @@ impl ChartList {
             dhint_btn: DRectButton::new(),
             opt_btn: DRectButton::new(),
             use_keyboard_btn: DRectButton::new(),
+            touchpad_play_btn: DRectButton::new(),
             particle_btn: DRectButton::new(),
             disable_effect_btn: DRectButton::new(),
             interactive_btn: DRectButton::new(),
@@ -2747,6 +2984,10 @@ impl ChartList {
         }
         if self.use_keyboard_btn.touch(touch, t) {
             config.use_keyboard ^= true;
+            return Ok(Some(true));
+        }
+        if self.touchpad_play_btn.touch(touch, t) {
+            config.touchpad_play ^= true;
             return Ok(Some(true));
         }
         if config.perf_is_custom() && self.particle_btn.touch(touch, t) {
@@ -3026,6 +3267,12 @@ impl ChartList {
             Some(tl!("item-use-keyboard-sub")),
             &mut self.use_keyboard_btn,
             config.use_keyboard,
+        ).with_group(1));
+        v.push(row_switch(
+            tl!("item-touchpad-play"),
+            Some(tl!("item-touchpad-play-sub")),
+            &mut self.touchpad_play_btn,
+            config.touchpad_play,
         ).with_group(1));
         if config.perf_is_custom() {
             v.push(row_switch(tl!("item-particle"), Some(tl!("item-particle-sub")), &mut self.particle_btn, config.particle));

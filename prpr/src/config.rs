@@ -168,6 +168,33 @@ fn default_meh_ms() -> f32 {
     160.
 }
 
+/// 课题模式徽章颜色（对应 assets/rank/{white,green,blue,red,golden,rainbow}.png）
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ChallengeModeColor {
+    White,
+    Green,
+    Blue,
+    Red,
+    #[default]
+    Golden,
+    Rainbow,
+}
+
+impl ChallengeModeColor {
+    /// 在 `Resource::challenge_icons` 里的下标（白/绿/蓝/红/金/彩，与该数组同序）
+    pub fn index(self) -> usize {
+        match self {
+            Self::White => 0,
+            Self::Green => 1,
+            Self::Blue => 2,
+            Self::Red => 3,
+            Self::Golden => 4,
+            Self::Rainbow => 5,
+        }
+    }
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(default)]
 #[serde(rename_all = "camelCase")]
@@ -292,6 +319,10 @@ pub struct Config {
     pub particle: bool,
     pub player_name: String,
     pub player_rks: f32,
+    /// 课题模式徽章颜色（结算页右上角用户面板里那枚徽章的底色）
+    pub challenge_color: ChallengeModeColor,
+    /// 课题模式徽章里显示的档位数字
+    pub challenge_rank: u32,
     pub preferred_sample_rate: Option<u32>,
     pub res_pack_path: Option<String>,
     pub sample_count: u32,
@@ -332,6 +363,10 @@ pub struct Config {
     pub chart_server_ids: std::collections::HashMap<String, i32>,
     /// 成绩上传目标服务器。
     pub use_keyboard: bool,
+    /// [触摸板游玩] 用精确式触摸板打歌：指针钉在窗口正中、光标隐藏，
+    /// 触摸板的手指按真实触点参与判定（Windows 专用，其他平台无效）。
+    #[serde(default)]
+    pub touchpad_play: bool,
     pub volume_bgm: f32,
     pub volume_music: f32,
     pub volume_sfx: f32,
@@ -550,6 +585,8 @@ impl Default for Config {
             particle: true,
             player_name: "Mivik".to_string(),
             player_rks: 15.,
+            challenge_color: ChallengeModeColor::White,
+            challenge_rank: 0,
             preferred_sample_rate: None,
             res_pack_path: None,
             sample_count: 1,
@@ -569,6 +606,7 @@ impl Default for Config {
             upload_score_enabled: false,
             chart_server_ids: Default::default(),
             use_keyboard: false,
+            touchpad_play: false,
             volume_music: 1.,
             volume_sfx: 1.,
             volume_bgm: 1.,
@@ -654,6 +692,20 @@ impl Config {
     #[inline]
     pub fn noise_zone(&self) -> bool {
         self.has_mod(Mods::NOISE_ZONE)
+    }
+
+    /// 课题牌子：颜色 + 数字（所选谱面难度合计）。
+    ///
+    /// 数字为 0 就视为"还没有牌子"，一律白色。旧存档里可能留下
+    /// 「有颜色但没有数字」的组合（颜色存下来了、数字是 0），
+    /// 那种状态既不是本家的白色 0，也不该显示成彩色 0。
+    #[inline]
+    pub fn challenge_badge(&self) -> (ChallengeModeColor, u32) {
+        if self.challenge_rank == 0 {
+            (ChallengeModeColor::White, 0)
+        } else {
+            (self.challenge_color, self.challenge_rank)
+        }
     }
 
     #[inline]

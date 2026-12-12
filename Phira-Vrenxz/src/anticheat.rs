@@ -27,8 +27,28 @@ pub fn evidence() -> &'static str {
     EVIDENCE.get().map(|s| s.as_str()).unwrap_or("")
 }
 
+/// 干跑：只记日志、不封禁不上报（真机验证判据时用）
+fn dry_run() -> bool {
+    std::env::var_os("PHIRA_ANTICHEAT_DRYRUN").is_some()
+}
+
 /// 命中：本地锁死 + 上报服务器（只处理第一次命中）
 fn flag(kind: &str, detail: &str) {
+    // 干跑模式：只落日志、不封禁不上报，用来在真机上确认新判据不会误伤
+    if dry_run() {
+        tracing::warn!("anti-cheat dry-run hit -> {kind}: {detail}");
+        if let Ok(root) = crate::dir::root() {
+            use std::io::Write as _;
+            if let Ok(mut f) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(format!("{root}/anticheat_dryrun.txt"))
+            {
+                let _ = writeln!(f, "{kind}: {detail}");
+            }
+        }
+        return;
+    }
     if DETECTED.swap(true, Ordering::SeqCst) {
         return;
     }
@@ -102,6 +122,50 @@ pub fn sign(machine: &str, evidence: &str) -> String {
     hex::encode(h.finalize())
 }
 
+/// 单项检测的 panic 兜底：任何一项自己炸了都不能把整个检测线程带走
+/// （线程一死，反作弊就永久哑火，看起来就像「只在启动时跑过一次」）。
+fn guard<T>(name: &str, f: impl FnOnce() -> T + std::panic::UnwindSafe) -> Option<T> {
+    match std::panic::catch_unwind(f) {
+        Ok(v) => Some(v),
+        Err(err) => {
+            let msg = err
+                .downcast_ref::<&str>()
+                .map(|s| s.to_string())
+                .or_else(|| err.downcast_ref::<String>().cloned())
+                .unwrap_or_default();
+            tracing::warn!("anti-cheat check `{name}` panicked: {msg}");
+            if let Ok(root) = crate::dir::root() {
+                use std::io::Write as _;
+                if let Ok(mut f) = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(format!("{root}/anticheat_panic.txt"))
+                {
+                    let _ = writeln!(f, "{name}: {msg}");
+                }
+            }
+            None
+        }
+    }
+}
+
+/// 排障用：PHIRA_ANTICHEAT_DEBUG=1 时把每一步打到 anticheat_trace.txt
+fn dbg_mark(name: &str) {
+    if std::env::var_os("PHIRA_ANTICHEAT_DEBUG").is_none() {
+        return;
+    }
+    if let Ok(root) = crate::dir::root() {
+        use std::io::Write as _;
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(format!("{root}/anticheat_trace.txt"))
+        {
+            let _ = writeln!(f, "{} {name}", chrono::Utc::now().timestamp_millis());
+        }
+    }
+}
+
 /// 启动后台检测线程
 pub fn start() {
     if std::env::var_os("PHIRA_NO_ANTICHEAT").is_some() {
@@ -126,43 +190,132 @@ pub fn start() {
         let _ = std::thread::Builder::new()
             .name("anti-cheat".to_owned())
             .spawn(|| {
-                // 等游戏完全起来再做基线，避开加载期的正常内存活动
-                std::thread::sleep(std::time::Duration::from_secs(8));
+                use std::time::{Duration, Instant};
+                dbg_mark("thread-start");
+                // 启动阶段先让加载期的正常内存活动平静下来，再取代码段基线
+                std::thread::sleep(Duration::from_secs(3));
+                dbg_mark("after-sleep");
                 let baseline = text_digest();
+                dbg_mark("baseline");
+                let started = Instant::now();
                 let mut mismatches = 0u32;
+                // 模块判定缓存：path -> 结论（None 表示正常）。只对「新出现的模块」做
+                // WinVerifyTrust 校验，避免每轮都把所有 DLL 全签一遍把 CPU 吃满，
+                // 同时后注入的 DLL 依然会在下一轮被发现。
+                let mut module_cache: std::collections::HashMap<String, Option<String>> =
+                    std::collections::HashMap::new();
+                let mut tick: u64 = 0;
+                let mut last_hb = Instant::now();
                 loop {
                     if is_detected() {
                         return;
                     }
-                    if debugger_attached() {
+                    if tick == 0 {
+                        dbg_mark("tick0");
+                    }
+                    // 每拍（500ms）：调试器，最便宜也最该实时
+                    if guard("debugger", debugger_attached).unwrap_or(false) {
                         flag("debugger", "检测到调试器附加");
-                        return;
-                    }
-                    if let Some(what) = cheat_tool_process() {
-                        flag("tool", &what);
-                        return;
-                    }
-                    if let Some(what) = hardware_breakpoints() {
-                        flag("hwbp", &what);
-                        return;
-                    }
-                    if let Some(what) = suspicious_module() {
-                        flag("module", &what);
-                        return;
-                    }
-                    if let (Some(before), Some(now)) = (baseline, text_digest()) {
-                        if before != now {
-                            mismatches += 1;
-                            // 连续两次不一致才判，避免瞬时扫描造成误报
-                            if mismatches >= 2 {
-                                flag("code", "可执行代码段被修改");
-                                return;
-                            }
-                        } else {
-                            mismatches = 0;
+                        if !dry_run() {
+                            return;
                         }
                     }
-                    std::thread::sleep(std::time::Duration::from_secs(20));
+                    if tick == 0 {
+                        dbg_mark("after-debugger");
+                    }
+                    // 每 4 拍（2s）：代码段页属性 + 自身 .text 段完整性，
+                    // 连续两次不一致才判，避免扫描期抖动误报
+                    if tick % 4 == 0 {
+                        if let Some(what) = guard("text_writable", text_writable).flatten() {
+                            flag("code", &what);
+                            if !dry_run() {
+                                return;
+                            }
+                        }
+                        if tick == 0 {
+                            dbg_mark("after-writable");
+                        }
+                        if let (Some(before), Some(now)) =
+                            (baseline, guard("text_digest", text_digest).flatten())
+                        {
+                            if before != now {
+                                mismatches += 1;
+                                if mismatches >= 2 {
+                                    flag("code", "可执行代码段被修改");
+                                    if !dry_run() {
+                                        return;
+                                    }
+                                }
+                            } else {
+                                mismatches = 0;
+                            }
+                        }
+                        if tick == 0 {
+                            dbg_mark("after-digest");
+                        }
+                    }
+                    // 每 20 拍（10s）：线程硬件断点。
+                    // 这一步会把整个进程的线程短暂挂起（实测约 70ms），太密会掉帧，
+                    // 所以放 10s 一次；调试器/改内存这些更硬的信号由上面 0.5s / 2s 的检查兜着。
+                    if tick % 20 == 0 {
+                        if let Some(what) = guard("hwbp", hardware_breakpoints).flatten() {
+                            flag("hwbp", &what);
+                            if !dry_run() {
+                                return;
+                            }
+                        }
+                        if tick == 0 {
+                            dbg_mark("after-hwbp");
+                        }
+                    }
+                    // 每 10 拍（5s）：已知内存修改工具进程
+                    if tick % 10 == 0 {
+                        if let Some(what) = guard("tool", cheat_tool_process).flatten() {
+                            flag("tool", &what);
+                            if !dry_run() {
+                                return;
+                            }
+                        }
+                        if tick == 0 {
+                            dbg_mark("after-tool");
+                        }
+                    }
+                    // 每 40 拍（20s）：模块表全量复查，新注入的 DLL 最多 20s 内落网
+                    if tick % 40 == 0 {
+                        let verdict = guard(
+                            "module",
+                            std::panic::AssertUnwindSafe(|| suspicious_module_cached(&mut module_cache)),
+                        )
+                        .flatten();
+                        if let Some(what) = verdict {
+                            flag("module", &what);
+                            if !dry_run() {
+                                return;
+                            }
+                        }
+                        if tick == 0 {
+                            dbg_mark("after-module");
+                        }
+                    }
+                    if std::env::var_os("PHIRA_ANTICHEAT_DEBUG").is_some()
+                        && (tick == 0 || last_hb.elapsed().as_secs() >= 30)
+                    {
+                        last_hb = Instant::now();
+                        if let Ok(root) = crate::dir::root() {
+                            let _ = std::fs::write(
+                                format!("{root}/anticheat_heartbeat.txt"),
+                                format!(
+                                    "tick={tick} uptime={}s baseline={:x} now={:x} modules={} mismatches={mismatches}\n",
+                                    started.elapsed().as_secs(),
+                                    baseline.unwrap_or(0),
+                                    text_digest().unwrap_or(0),
+                                    module_cache.len()
+                                ),
+                            );
+                        }
+                    }
+                    tick += 1;
+                    std::thread::sleep(Duration::from_millis(500));
                 }
             });
     }
@@ -194,8 +347,14 @@ fn wide_to_string(buf: &[u16]) -> String {
 }
 
 /// 枚举自身进程加载的模块，找出不在系统目录、也不在游戏目录的可疑 DLL
+///
+/// 带判定缓存：`cache` 里已经有结论的模块不再重算（数字签名校验很贵），
+/// 每轮只处理「第一次见到」的模块，所以后注入的 DLL 会在下一轮被查出来，
+/// 而每轮的耗时基本恒定。
 #[cfg(windows)]
-fn suspicious_module() -> Option<String> {
+fn suspicious_module_cached(
+    cache: &mut std::collections::HashMap<String, Option<String>>,
+) -> Option<String> {
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, Module32FirstW, Module32NextW, MODULEENTRY32W,
@@ -221,7 +380,17 @@ fn suspicious_module() -> Option<String> {
         while ok != 0 {
             let name = wide_to_string(&entry.szModule);
             let path = wide_to_string(&entry.szExePath);
-            if let Some(reason) = module_verdict(&path, &name, &exe_dir) {
+            // 模块大小变化 = 同一路径被换成了别的东西，重新判定
+            let key = format!("{}|{}", path.to_ascii_lowercase(), entry.modBaseSize);
+            let verdict = match cache.get(&key) {
+                Some(v) => v.clone(),
+                None => {
+                    let v = module_verdict(&path, &name, &exe_dir);
+                    cache.insert(key, v.clone());
+                    v
+                }
+            };
+            if let Some(reason) = verdict {
                 found = Some(reason);
                 break;
             }
@@ -230,6 +399,13 @@ fn suspicious_module() -> Option<String> {
         CloseHandle(snap);
         found
     }
+}
+
+/// 单次全量扫描（不缓存），保留给自测/命令行用
+#[cfg(windows)]
+#[allow(dead_code)]
+fn suspicious_module() -> Option<String> {
+    suspicious_module_cached(&mut std::collections::HashMap::new())
 }
 
 #[cfg(windows)]
@@ -380,8 +556,8 @@ fn hardware_breakpoints() -> Option<String> {
         CreateToolhelp32Snapshot, Thread32First, Thread32Next, THREADENTRY32, TH32CS_SNAPTHREAD,
     };
     use windows_sys::Win32::System::Threading::{
-        GetCurrentProcessId, OpenThread, ResumeThread, SuspendThread, THREAD_GET_CONTEXT,
-        THREAD_QUERY_INFORMATION, THREAD_SUSPEND_RESUME,
+        GetCurrentProcessId, GetCurrentThreadId, OpenThread, ResumeThread, SuspendThread,
+        THREAD_GET_CONTEXT, THREAD_QUERY_INFORMATION, THREAD_SUSPEND_RESUME,
     };
 
     #[cfg(target_arch = "x86_64")]
@@ -393,6 +569,9 @@ fn hardware_breakpoints() -> Option<String> {
 
     unsafe {
         let self_pid = GetCurrentProcessId();
+        // 绝不能挂起自己：SuspendThread(自身) 会把检测线程永久冻住，
+        // 表现就是「反作弊只在启动时跑过一次」，之后再无任何检测。
+        let self_tid = GetCurrentThreadId();
         let snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
         if snap == INVALID_HANDLE_VALUE {
             return None;
@@ -407,7 +586,7 @@ fn hardware_breakpoints() -> Option<String> {
         let mut max_dr = 0u64;
         let mut ok = Thread32First(snap, &mut entry);
         while ok != 0 {
-            if entry.th32OwnerProcessID == self_pid {
+            if entry.th32OwnerProcessID == self_pid && entry.th32ThreadID != self_tid {
                 seen += 1;
                 let ht = OpenThread(
                     THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION | THREAD_SUSPEND_RESUME,
@@ -459,9 +638,9 @@ fn hardware_breakpoints() -> Option<String> {
     }
 }
 
-/// 计算自身 exe 的 `.text` 段哈希；解析失败返回 None（不参与判定）
+/// 取自身 exe 的 `.text` 段在内存里的 (起始地址, 长度)；解析失败返回 None
 #[cfg(windows)]
-fn text_digest() -> Option<u64> {
+fn text_range() -> Option<(usize, usize)> {
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 
     unsafe {
@@ -475,7 +654,6 @@ fn text_digest() -> Option<u64> {
             return None;
         }
         let nt = (base + e_lfanew) as *const u8;
-        // IMAGE_FILE_HEADER.NumberOfSections / SizeOfOptionalHeader
         let num_sections = *(nt.add(6) as *const u16) as usize;
         let opt_size = *(nt.add(20) as *const u16) as usize;
         if num_sections == 0 || num_sections > 96 {
@@ -493,9 +671,51 @@ fn text_digest() -> Option<u64> {
             if vsize == 0 || vsize > 256 * 1024 * 1024 {
                 return None;
             }
-            let ptr = (base + vaddr) as *const u8;
-            let code = std::slice::from_raw_parts(ptr, vsize);
-            return Some(fnv1a(code));
+            return Some((base + vaddr, vsize));
+        }
+    }
+    None
+}
+
+/// 计算自身 exe 的 `.text` 段哈希；解析失败返回 None（不参与判定）
+#[cfg(windows)]
+fn text_digest() -> Option<u64> {
+    let (ptr, len) = text_range()?;
+    unsafe { Some(fnv1a(std::slice::from_raw_parts(ptr as *const u8, len))) }
+}
+
+/// `.text` 段是否被改成可写（Cheat Engine 打补丁前必须改页属性）。
+///
+/// 正常情况代码段一直是 `PAGE_EXECUTE_READ`；只要出现 RW / RWX 页就说明有人
+/// 正在往上写东西，哪怕补丁后来被还原也留得下痕迹。
+#[cfg(windows)]
+fn text_writable() -> Option<String> {
+    use windows_sys::Win32::System::Memory::{
+        VirtualQuery, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE_READWRITE, PAGE_EXECUTE_WRITECOPY,
+        PAGE_READWRITE, PAGE_WRITECOPY,
+    };
+
+    let (start, len) = text_range()?;
+    unsafe {
+        let mut addr = start;
+        let end = start + len;
+        while addr < end {
+            let mut info: MEMORY_BASIC_INFORMATION = std::mem::zeroed();
+            let got = VirtualQuery(
+                addr as *const _,
+                &mut info,
+                std::mem::size_of::<MEMORY_BASIC_INFORMATION>(),
+            );
+            if got == 0 {
+                return None;
+            }
+            let prot = info.Protect;
+            let writable = prot & (PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY) != 0;
+            if writable {
+                return Some(format!("代码段页属性被改成可写 {prot:#x} @ {addr:#x}"));
+            }
+            let region = info.RegionSize.max(0x1000);
+            addr = addr.saturating_add(region);
         }
     }
     None

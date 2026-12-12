@@ -109,7 +109,9 @@ async fn fetch_mine(token: &str) -> Result<MyB30> {
 }
 
 /// 后台线程拉一次排行榜，结果从 channel 回来（和 phiscore / phirascore 同样的用法）
-pub fn spawn() -> mpsc::Receiver<Result<Vec<BoardRow>>> {
+/// `mode`：normal 普通 / keyboard 键盘游玩 / hp1 / hp20 / hp50 / hp100 / hp200
+pub fn spawn(mode: &str) -> mpsc::Receiver<Result<Vec<BoardRow>>> {
+    let mode = mode.to_string();
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let rt = match tokio::runtime::Builder::new_current_thread()
@@ -122,18 +124,22 @@ pub fn spawn() -> mpsc::Receiver<Result<Vec<BoardRow>>> {
                 return;
             }
         };
-        let r = rt.block_on(fetch());
+        let r = rt.block_on(fetch(&mode));
         let _ = tx.send(r);
     });
     rx
 }
 
-async fn fetch() -> Result<Vec<BoardRow>> {
+async fn fetch(mode: &str) -> Result<Vec<BoardRow>> {
     let base = crate::ban::server_base();
     if base.trim().is_empty() {
         bail!("没有配置成绩服务器");
     }
-    let url = format!("{}/leaderboard?n={TOP_N}", base.trim_end_matches('/'));
+    let url = format!(
+        "{}/leaderboard?n={TOP_N}&mode={}",
+        base.trim_end_matches('/'),
+        mode
+    );
     let client = crate::client::local_client();
     let resp = client
         .get(&url)

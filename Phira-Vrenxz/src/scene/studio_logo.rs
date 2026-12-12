@@ -542,23 +542,32 @@ impl Scene for StudioLogoScene {
                     // 被封禁：就在「点击屏幕开始」的位置换成中英文封禁提示（不另加底板）
                     // scope=ip 表示封的是网络出口（换机器也没用），文案要区分开
                     let reason = ban.reason.trim().to_owned();
-                    let by_ip = ban.scope == "ip";
-                    let (en, zh) = match (by_ip, reason.is_empty()) {
-                        (false, true) => (
-                            "Your device has been banned.".to_owned(),
-                            "你的设备已被封禁。".to_owned(),
-                        ),
-                        (false, false) => (
-                            format!("Your device has been banned due to, reason:\"{reason}\""),
-                            format!("你的设备已被封禁,封禁原因:\"{reason}\""),
-                        ),
-                        (true, true) => (
+                    // scope：device=机器码 / ip=网络出口 / account=账号本身
+                    let scope = ban.scope.as_str();
+                    let (en, zh) = match (scope, reason.is_empty()) {
+                        ("ip", true) => (
                             "Your network has been banned.".to_owned(),
                             "你的网络已被封禁。".to_owned(),
                         ),
-                        (true, false) => (
+                        ("ip", false) => (
                             format!("Your network has been banned due to, reason:\"{reason}\""),
                             format!("你的网络已被封禁,封禁原因:\"{reason}\""),
+                        ),
+                        ("account", true) => (
+                            "Your account has been banned.".to_owned(),
+                            "你的账号已被封禁。".to_owned(),
+                        ),
+                        ("account", false) => (
+                            format!("Your account has been banned due to, reason:\"{reason}\""),
+                            format!("你的账号已被封禁,封禁原因:\"{reason}\""),
+                        ),
+                        (_, true) => (
+                            "Your device has been banned.".to_owned(),
+                            "你的设备已被封禁。".to_owned(),
+                        ),
+                        (_, false) => (
+                            format!("Your device has been banned due to, reason:\"{reason}\""),
+                            format!("你的设备已被封禁,封禁原因:\"{reason}\""),
                         ),
                     };
                     let color = semi_white(blink * alpha);

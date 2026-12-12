@@ -18,6 +18,7 @@ pub mod scene;
 pub mod shortcut;
 pub mod task;
 pub mod time;
+pub mod touchpad;
 pub mod ui;
 
 #[cfg(feature = "log")]

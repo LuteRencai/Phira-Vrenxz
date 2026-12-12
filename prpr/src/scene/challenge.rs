@@ -180,6 +180,32 @@ pub fn grade(total: u32) -> String {
     }
 }
 
+/// 从难度文本（"IN 15" / "AT Lv.16"）里抠出最后一个数字
+fn last_number(text: &str) -> Option<f32> {
+    let mut last = None;
+    let mut cur = String::new();
+    for ch in text.chars() {
+        if ch.is_ascii_digit() || (ch == '.' && !cur.is_empty()) {
+            cur.push(ch);
+        } else if !cur.is_empty() {
+            last = cur.parse::<f32>().ok().or(last);
+            cur.clear();
+        }
+    }
+    if !cur.is_empty() {
+        last = cur.parse::<f32>().ok().or(last);
+    }
+    last
+}
+
+/// 课题牌子上的数字：所选若干谱面的难度合计（各局取封面下方的等级整数相加，官方范围 3~48）
+pub fn badge_num(rounds: &[(String, String)]) -> u32 {
+    rounds
+        .iter()
+        .map(|(_, difficulty)| last_number(difficulty).map(|v| v.round().max(0.) as u32).unwrap_or(0))
+        .sum()
+}
+
 /// 课题结算数据（EndingScene 挑战模式展示：所选谱面记录 + 总分色档评分）
 #[derive(Clone)]
 pub struct ChallengeEndData {
@@ -193,6 +219,8 @@ pub struct ChallengeEndData {
     pub rank_name: String,
     /// 色档图标索引（PhiraPro rank_index：0~7 对应 F/C/B/A/S/V/FC/phi）
     pub rank: u8,
+    /// 牌子上的数字：所选谱面难度合计（官方范围 3~48）
+    pub diff_sum: u32,
     /// 三局是否全部 Full Combo（用于金色档 FC 图标）
     pub all_fc: bool,
     /// 每局真实曲绘纹理（课题结算右上角封面展示用，顺序同 rounds）

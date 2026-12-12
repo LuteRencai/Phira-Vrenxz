@@ -95,11 +95,13 @@ pub struct Login {
     input_reg_email: DRectButton,
     input_reg_name: DRectButton,
     input_reg_pwd: DRectButton,
+    input_reg_code: DRectButton,
 
     btn_to_reg: DRectButton,
     btn_to_login: DRectButton,
     btn_reg: DRectButton,
     btn_login: DRectButton,
+    btn_reg_code: DRectButton,
     btn_forget_pwd: RectButton,
     btn_srv: DRectButton,
     use_local: bool,
@@ -109,6 +111,7 @@ pub struct Login {
     t_reg_email: String,
     t_reg_name: String,
     t_reg_pwd: String,
+    t_reg_code: String,
 
     active: Option<LoginField>,
 
@@ -116,6 +119,8 @@ pub struct Login {
     in_reg: bool,
 
     task: Option<(&'static str, Task<Result<Option<User>>>)>,
+    /// 注册页「获取验证码」的异步任务：只负责把服务端那句提示弹出来
+    code_task: Option<Task<Result<String>>>,
     after_accept_tos: Option<NextAction>,
     /// HYKB login phase 1 (verify uid/token), distinct from `task` which handles
     /// the register/claim follow-up that resolves to a `User`.
@@ -169,6 +174,7 @@ enum LoginField {
     RegEmail,
     RegName,
     RegPwd,
+    RegCode,
 }
 
 /// 游戏内字段 → 原生输入点的稳定 id（同一字段跨帧复用同一个 EDIT）
@@ -180,6 +186,7 @@ fn native_field(f: LoginField) -> &'static str {
         LoginField::RegEmail => "login_reg_email",
         LoginField::RegName => "login_reg_name",
         LoginField::RegPwd => "login_reg_pwd",
+        LoginField::RegCode => "login_reg_code",
     }
 }
 
@@ -210,11 +217,13 @@ impl Login {
             input_reg_email: DRectButton::new().with_delta(-0.002),
             input_reg_name: DRectButton::new().with_delta(-0.002),
             input_reg_pwd: DRectButton::new().with_delta(-0.002),
+            input_reg_code: DRectButton::new().with_delta(-0.002),
 
             btn_to_reg: DRectButton::new(),
             btn_to_login: DRectButton::new(),
             btn_reg: DRectButton::new(),
             btn_login: DRectButton::new(),
+            btn_reg_code: DRectButton::new().with_radius(0.012).with_elevation(0.004),
             btn_forget_pwd: RectButton::new(),
             btn_srv: DRectButton::new().with_radius(0.012).with_elevation(0.004),
             // 默认走官方；PHIRA_LOGIN_LOCAL=1 可直接以 PV 服务器状态打开（截图/调试用）。
@@ -225,6 +234,7 @@ impl Login {
             t_reg_email: String::new(),
             t_reg_name: String::new(),
             t_reg_pwd: String::new(),
+            t_reg_code: String::new(),
 
             active: None,
 
@@ -232,6 +242,7 @@ impl Login {
             in_reg: false,
 
             task: None,
+            code_task: None,
             after_accept_tos: None,
             #[cfg(feature = "hykb")]
             hykb_task: None,
@@ -283,6 +294,7 @@ impl Login {
             LoginField::RegEmail => &self.t_reg_email,
             LoginField::RegName => &self.t_reg_name,
             LoginField::RegPwd => &self.t_reg_pwd,
+            LoginField::RegCode => &self.t_reg_code,
         }
     }
 
@@ -294,6 +306,7 @@ impl Login {
             LoginField::RegEmail => &mut self.t_reg_email,
             LoginField::RegName => &mut self.t_reg_name,
             LoginField::RegPwd => &mut self.t_reg_pwd,
+            LoginField::RegCode => &mut self.t_reg_code,
         }
     }
 
@@ -315,12 +328,14 @@ impl Login {
                 LoginField::RegEmail => "reg_email",
                 LoginField::RegName => "reg_name",
                 LoginField::RegPwd => "reg_pwd",
+                LoginField::RegCode => "reg_code",
             };
             let current = self.field_text(f).to_string();
             let title = match f {
                 LoginField::Email | LoginField::RegEmail => tl!("email"),
                 LoginField::Pwd | LoginField::RegPwd => tl!("password"),
                 LoginField::RegName => tl!("username"),
+                LoginField::RegCode => tl!("email-code"),
             };
             request_input(
                 id,
@@ -429,10 +444,11 @@ impl Login {
         self.start_login();
     }
 
-    pub fn submit_email_register(&mut self, email: String, name: String, password: String) {
+    pub fn submit_email_register(&mut self, email: String, name: String, password: String, code: String) {
         self.t_reg_email = email;
         self.t_reg_name = name;
         self.t_reg_pwd = password;
+        self.t_reg_code = code;
         if !check_read_tos_and_policy(true, true) {
 
             self.after_accept_tos = Some(NextAction::Register);
@@ -517,31 +533,50 @@ impl Login {
         let email = self.t_reg_email.clone();
         let name = self.t_reg_name.clone();
         let pwd = self.t_reg_pwd.clone();
+        let code = self.t_reg_code.clone();
         if let Some(error) = validate_username(&name) {
             return Some(error);
         }
         let local = self.use_local;
-        // PV 服务器没有邮箱体系：本地注册只要求一个账号名，不做邮箱格式校验。
-        if local {
-            let acc = email.trim();
-            if acc.is_empty() || acc.chars().count() > 32 || acc.contains(char::is_whitespace) {
-                return Some(tl!("illegal-account").into_owned());
-            }
-        } else if !EMAIL_REGEX.is_match(&email) {
+        // PV 服注册也要求邮箱：邮箱就是登录账号，注册前要收验证码确认邮箱归属。
+        if !EMAIL_REGEX.is_match(&email) {
             return Some(tl!("illegal-email").into_owned());
+        }
+        if code.trim().is_empty() {
+            return Some(tl!("code-required").into_owned());
         }
         if !(8..=32).contains(&pwd.len()) {
             return Some(tl!("pwd-length-req", "min" => PWD_LEN_MIN, "max" => PWD_LEN_MAX));
         }
         self.start("register", async move {
             if local {
-                Client::register_local(&email, &name, &pwd).await?;
+                Client::register_local(&email, &name, &pwd, code.trim()).await?;
             } else {
                 Client::register(&email, &name, &pwd).await?;
             }
             Ok(None)
         });
         None
+    }
+
+    /// 注册页「获取验证码」：只在 PV 服下有效，结果用消息提示。
+    fn send_register_code(&mut self) {
+        let email = self.t_reg_email.clone();
+        if !EMAIL_REGEX.is_match(&email) {
+            show_message(tl!("illegal-email")).error();
+            return;
+        }
+        if !self.use_local {
+            show_message(tl!("code-local-only")).error();
+            return;
+        }
+        if self.code_task.is_some() {
+            return;
+        }
+        button_hit();
+        self.code_task = Some(Task::new(async move {
+            Client::request_register_code(&email).await
+        }));
     }
 
     #[cfg(feature = "hykb")]
@@ -733,6 +768,14 @@ impl Login {
                 self.activate_field(LoginField::RegPwd, t);
                 return true;
             }
+            if self.input_reg_code.touch(touch, t) {
+                self.activate_field(LoginField::RegCode, t);
+                return true;
+            }
+            if self.btn_reg_code.touch(touch, t) {
+                self.send_register_code();
+                return true;
+            }
             if self.btn_srv.touch(touch, t) {
                 button_hit();
                 self.use_local = !self.use_local;
@@ -821,6 +864,21 @@ impl Login {
 
     pub fn update(&mut self, t: f32) -> Result<()> {
         self.update_inline_keyboard();
+        // 注册页「获取验证码」：任务只回一句提示，成功失败都弹消息
+        if let Some(task) = &mut self.code_task {
+            if let Some(res) = task.take() {
+                self.code_task = None;
+                match res {
+                    Ok(msg) if !msg.is_empty() => {
+                        show_message(msg);
+                    }
+                    Ok(_) => {
+                        show_message(tl!("code-sent"));
+                    }
+                    Err(err) => show_error(err),
+                }
+            }
+        }
         if let Some(done) = self.fader.done(t) {
             self.show = !done;
         }
@@ -847,6 +905,7 @@ impl Login {
                     "reg_email" => &mut self.t_reg_email,
                     "reg_name" => &mut self.t_reg_name,
                     "reg_pwd" => &mut self.t_reg_pwd,
+                    "reg_code" => &mut self.t_reg_code,
                     _ => {
                         return_input(id, text);
                         break 'tmp;
@@ -960,6 +1019,7 @@ impl Login {
                 "login_reg_email" => &mut self.t_reg_email,
                 "login_reg_name" => &mut self.t_reg_name,
                 "login_reg_pwd" => &mut self.t_reg_pwd,
+                "login_reg_code" => &mut self.t_reg_code,
                 #[cfg(feature = "hykb")]
                 "login_hykb_name" => &mut self.t_hykb_name,
                 _ => continue,
@@ -1061,6 +1121,7 @@ impl Login {
             let d_reg_email = self.field_display(LoginField::RegEmail, false);
             let d_reg_name = self.field_display(LoginField::RegName, false);
             let d_reg_pwd = self.field_display(LoginField::RegPwd, true);
+            let d_reg_code = self.field_display(LoginField::RegCode, false);
             // 先算好面板矩形再进闭包：`for_sub` 借走了 `self.fader`，闭包里再借 `self` 会冲突。
             let wr_base = self.dialog_rect();
             self.fader.for_sub(|f| {
@@ -1107,16 +1168,15 @@ impl Login {
                             self.use_local,
                         );
                         let pad = 0.035;
-                        let mut r = Rect::new(wr.x + pad, r.bottom() + 0.05, wr.w - pad * 2., 0.1);
+                        let mut r = Rect::new(wr.x + pad, r.bottom() + 0.042, wr.w - pad * 2., 0.088);
                         self.input_reg_email.render_input(
                             ui,
                             r,
                             t,
                             &d_reg_email,
-                            if self.use_local { tl!("account") } else { tl!("email") },
+                            tl!("email"),
                             0.62,
-                        );
-                        #[cfg(target_os = "windows")]
+                        );                        #[cfg(target_os = "windows")]
                         if self.in_reg && self.start_time.is_nan() {
                             self.native_visible.push("login_reg_email");
                             if self.active == Some(LoginField::RegEmail) {
@@ -1124,7 +1184,7 @@ impl Login {
                                 crate::native_edit::draw_caret_and_selection(ui, r, &self.t_reg_email, false, sel, 0.62, t);
                             }
                         }
-                        r.y += r.h + 0.02;
+                        r.y += r.h + 0.016;
                         self.input_reg_name.render_input(ui, r, t, &d_reg_name, tl!("username"), 0.62);
                         #[cfg(target_os = "windows")]
                         if self.in_reg && self.start_time.is_nan() {
@@ -1134,7 +1194,7 @@ impl Login {
                                 crate::native_edit::draw_caret_and_selection(ui, r, &self.t_reg_name, false, sel, 0.62, t);
                             }
                         }
-                        r.y += r.h + 0.02;
+                        r.y += r.h + 0.016;
                         self.input_reg_pwd
                             .render_input(ui, r, t, &d_reg_pwd, tl!("password"), 0.62);
                         #[cfg(target_os = "windows")]
@@ -1145,6 +1205,29 @@ impl Login {
                                 crate::native_edit::draw_caret_and_selection(ui, r, &self.t_reg_pwd, true, sel, 0.62, t);
                             }
                         }
+                        // 验证码一行：输入框占左侧，右侧固定宽度的「获取验证码」按钮
+                        r.y += r.h + 0.016;
+                        let btn_w = 0.132;
+                        let code_rect =
+                            Rect::new(r.x, r.y, r.w - btn_w - 0.012, r.h);
+                        self.input_reg_code
+                            .render_input(ui, code_rect, t, &d_reg_code, tl!("email-code"), 0.62);
+                        #[cfg(target_os = "windows")]
+                        if self.in_reg && self.start_time.is_nan() {
+                            self.native_visible.push("login_reg_code");
+                            if self.active == Some(LoginField::RegCode) {
+                                let sel = crate::native_edit::selection("login_reg_code");
+                                crate::native_edit::draw_caret_and_selection(ui, code_rect, &self.t_reg_code, false, sel, 0.62, t);
+                            }
+                        }
+                        self.btn_reg_code.render_text(
+                            ui,
+                            Rect::new(r.right() - btn_w, r.y, btn_w, r.h),
+                            t,
+                            tl!("send-code"),
+                            0.5,
+                            true,
+                        );
                         let h = 0.09;
                         let pad = 0.05;
                         let mut r = Rect::new(wr.x + pad, wr.bottom() - h - 0.04, (wr.w - pad) / 2. - pad, h);

@@ -524,6 +524,8 @@ pub fn render_ldb<'a>(
     fader: &mut Fader,
     icon_user: &SafeTexture,
     iter: Option<impl Iterator<Item = LdbDisplayItem<'a>>>,
+    // 榜数据是不是 PV 服的：是就按 PV 服 id 查昵称/头像（官方同号是另一个人）
+    pv: bool,
 ) {
     use macroquad::prelude::*;
 
@@ -560,7 +562,11 @@ pub fn render_ldb<'a>(
                         .size(0.52)
                         .draw_using(&PGR_FONT);
                     let ct = (0.18, s / 2.);
-                    ui.avatar(ct.0, ct.1, r, rt, UserManager::opt_avatar(item.player_id, icon_user));
+                    ui.avatar(ct.0, ct.1, r, rt, if pv {
+                        UserManager::opt_avatar_pv(item.player_id, icon_user)
+                    } else {
+                        UserManager::opt_avatar(item.player_id, icon_user)
+                    });
                     item.btn.set(ui, Rect::new(ct.0 - r, ct.1 - r, r * 2., r * 2.));
                     let mut rt = width - 0.04;
                     if let Some(alt) = item.alt {
@@ -585,7 +591,11 @@ pub fn render_ldb<'a>(
                         .draw_using(&PGR_FONT);
                     rt -= r.w + 0.03;
                     let lt = 0.25;
-                    if let Some((name, color)) = UserManager::name_and_color(item.player_id) {
+                    if let Some((name, color)) = if pv {
+                        UserManager::name_and_color_pv(item.player_id)
+                    } else {
+                        UserManager::name_and_color(item.player_id)
+                    } {
                         ui.text(name)
                             .pos(lt, s / 2.)
                             .anchor(0., 0.5)

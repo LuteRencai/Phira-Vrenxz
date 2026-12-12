@@ -123,6 +123,8 @@ pub struct SavedAccount {
     pub refresh_token: String,
     /// 该账号属于自建 PV 服（true）还是 Phira 官方（false）；切换时决定走哪套接口
     pub local: bool,
+    /// PV 服自定义头像（相对路径，形如 /avatars/6.png?v=...）
+    pub avatar: Option<String>,
 }
 
 impl Default for SavedAccount {
@@ -134,6 +136,7 @@ impl Default for SavedAccount {
             token: String::new(),
             refresh_token: String::new(),
             local: false,
+            avatar: None,
         }
     }
 }

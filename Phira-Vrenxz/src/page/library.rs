@@ -373,7 +373,8 @@ impl LibraryPage {
         self.course_selection = Some(Vec::new());
         for list in self.tabs.iter_mut() {
             list.view.multi_select = Some(Vec::new());
-            list.view.selection_limit = Some(9);
+            // 课题选曲不限数量（usize::MAX 等价于没有上限），仍保留"必须先下载"的检查
+            list.view.selection_limit = Some(usize::MAX);
         }
         self.multi_operation_btn.invalidate();
         self.multi_select_btn.invalidate();
@@ -432,11 +433,11 @@ impl LibraryPage {
         Some(charts)
     }
 
-    /// 点「开始游玩」：把已选 3 首谱面按顺序预填进课题页的三个槽位。
+    /// 点「开始游玩」：把已选谱面按顺序预填进课题页（数量不限，至少 3 首）。
     fn start_course(&mut self, s: &SharedState) -> Result<()> {
         let len = self.course_selection.as_ref().map(|it| it.len()).unwrap_or(0);
         if len < 3 {
-            show_message(crate::tr!("请选择三首曲目后开始游玩")).warn();
+            show_message(crate::tr!("至少选择三首曲目后开始游玩")).warn();
             return Ok(());
         }
         let Some(charts) = self.take_course_charts(s) else {
@@ -1318,7 +1319,8 @@ impl Page for LibraryPage {
                 self.tabs.goto(s.rt, 0);
                 for list in self.tabs.iter_mut() {
                     list.view.multi_select = Some(Vec::new());
-                    list.view.selection_limit = Some(9);
+                    // 课题选曲不限数量（usize::MAX 等价于没有上限），仍保留"必须先下载"的检查
+                    list.view.selection_limit = Some(usize::MAX);
                 }
                 self.multi_operation_btn.invalidate();
                 self.multi_select_btn.invalidate();
@@ -1679,7 +1681,8 @@ impl Page for LibraryPage {
         if let Some(selection) = &self.course_selection {
             for list in self.tabs.iter_mut() {
                 list.view.multi_select = Some(selection.clone());
-                list.view.selection_limit = Some(9);
+                // 课题选曲不限数量（usize::MAX 等价于没有上限），仍保留"必须先下载"的检查
+                list.view.selection_limit = Some(usize::MAX);
             }
         }
         // 谱面合集页已移除：点击章节直接进入 Remember 章节（由主页章节按钮处理）
@@ -2414,7 +2417,7 @@ impl Page for LibraryPage {
                 );
             }
             if self.course_selection.is_some() {
-                ui.text(format!("已选 {} / 9", self.course_selection.as_ref().unwrap().len()))
+                ui.text(format!("{} {}", crate::tr!("已选"), self.course_selection.as_ref().unwrap().len()))
                     .pos(course_rect.center().x, course_rect.y - 0.02)
                     .anchor(0.5, 1.)
                     .size(0.26)

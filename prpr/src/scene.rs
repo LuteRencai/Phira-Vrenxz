@@ -14,7 +14,7 @@ pub use game::{GameMode, GameScene, SimpleRecord, LAUNCH_FLASH, PAUSE_NOTIFY};
 
 mod challenge;
 pub use challenge::{
-    ChallengeConfig, ChallengeEndData, ChallengeRoundRecord, ChallengeSession, HpConfig, HpLoseCondition,
+    badge_num, ChallengeConfig, ChallengeEndData, ChallengeRoundRecord, ChallengeSession, HpConfig, HpLoseCondition,
 };
 
 mod loading;

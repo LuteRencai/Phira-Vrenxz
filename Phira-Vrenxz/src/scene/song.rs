@@ -40,6 +40,7 @@ use prpr::{
     core::{Tweenable, BOLD_FONT},
     ext::{
         open_url, poll_future, rect_shadow, semi_black, semi_white, unzip_into, JoinToString, LocalTask, RectExt, SafeTexture, ScaleType,
+        draw_parallelogram,
         BLACK_TEXTURE,
     },
     fs::{self},
@@ -94,7 +95,7 @@ pub static LAST_MP_FINISH: Mutex<Option<prpr::scene::FinishedStats>> = Mutex::ne
 
 const PLAY_ICON_RATIO: f32 = 0.38;
 
-const LAUNCH_FLASH_MAX: f32 = 1.5;
+const LAUNCH_FLASH_MAX: f32 = 3.;
 
 static MENTION_RE: Lazy<Regex> = Lazy::new(|| {
     Regex::new(r"@([^\s#@(（]+)(?:#(\d+))?(?:\s*[（]?([^)）]+)[)）]?)?")
@@ -785,7 +786,8 @@ impl SongScene {
             ldb_type_btn: DRectButton::new(),
             ldb_std: false,
             ldb_srv_btn: DRectButton::new(),
-            ldb_local: false,
+            // PV 服账号默认看 PV 榜，别再一进来就是官方榜（同号另一个人）
+            ldb_local: get_data().local_account,
             upload_chart_task: None,
 
             info_btn: RectButton::new(),
@@ -1359,6 +1361,7 @@ impl SongScene {
                 background.clone(),
                 BLACK_TEXTURE.clone(),
                 std::array::from_fn(|_| BLACK_TEXTURE.clone()),
+                std::array::from_fn(|_| BLACK_TEXTURE.clone()),
                 BLACK_TEXTURE.clone(),
                 BLACK_TEXTURE.clone(),
                 BLACK_TEXTURE.clone(),
@@ -1463,7 +1466,13 @@ impl SongScene {
         // 内置谱面（`builtin:`，也就是 `assets/Level` 包里的谱面）没有服务器谱面 id，
         // 也不能当磁盘目录压缩上传，因此不参与成绩上传（:` 前缀是旧的包里谱面写法，保持原样）。
         let is_bundled = local_path.starts_with("builtin:");
-        let can_rated = id.is_some() || (local_path.starts_with(':') && !is_bundled);
+        // [移动端上传] 手机端的谱面基本都是自己导入的本地目录（没有服务器谱面 id）。
+        // 原先这里只认「服务器下发过 id」的谱面，本地目录一律 can_rated=false，
+        // 结算后连上传入口都不建，表现就是「安卓/iOS 传不上去」。
+        // 上传入口 submit_score_with_chart_registration 本来就会先把谱面登记到
+        // 服务器再传成绩，所以本地目录同样放行；只有内置谱面（builtin:）没法压包。
+        let is_local_dir = !is_bundled && !local_path.starts_with(':');
+        let can_rated = id.is_some() || (local_path.starts_with(':') && !is_bundled) || is_local_dir;
         // `local_path` 会被后面的 async task 捕获，必须自持所有权（Android 构建同样走这里）。
         let local_path = local_path.to_owned();
 
@@ -1638,15 +1647,23 @@ impl SongScene {
                 let background = match async {
                     let image = image::load_from_memory(&fs.load_file(&info.illustration).await?)
                         .context("Failed to decode image")?;
-                    let (w, h) = (image.width(), image.height());
-                    let size = w as usize * h as usize;
-                    let rgba = image.to_rgba8();
-                    let mut blurred = Vec::with_capacity(size * 4);
-                    for pixel in rgba.chunks_exact(4) {
-                        blurred.extend_from_slice(&pixel[0..3]);
+                    // 和加载页一致：缩到 1280 宽再跑高斯模糊，这样过场背景才是模糊曲绘，
+                    // 不是原图直接拉伸。
+                    let max_w = 1280.0;
+                    let scale = (max_w / image.width() as f32).min(1.);
+                    let (sw, sh) = (
+                        ((image.width() as f32 * scale) as u32).max(1),
+                        ((image.height() as f32 * scale) as u32).max(1),
+                    );
+                    let scaled = image.resize_exact(sw, sh, image::imageops::FilterType::Triangle).to_rgb8();
+                    let mut pixel_data: Vec<[u8; 3]> = scaled.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
+                    fastblur::gaussian_blur(&mut pixel_data, sw as _, sh as _, 40.0);
+                    let mut blurred = Vec::with_capacity(sw as usize * sh as usize * 4);
+                    for pixel in pixel_data {
+                        blurred.extend_from_slice(&pixel);
                         blurred.push(255);
                     }
-                    let bg = Texture2D::from_image(&Image { width: w as _, height: h as _, bytes: blurred });
+                    let bg = Texture2D::from_image(&Image { width: sw as _, height: sh as _, bytes: blurred });
                     Ok::<_, anyhow::Error>(SafeTexture::from(bg))
                 }.await {
                     Ok(bg) => Some(bg),
@@ -1658,8 +1675,18 @@ impl SongScene {
                 *output.lock().unwrap() = background;
             }
 
+            // 结算页玩家信息跟随当前登录账号：PV 服账号用服务器上的自定义头像，
+            // 官方账号才走官方 UserManager（以前一律走官方，PV 号头像永远拉不到）。
             let player = get_data().me.as_ref().map(|it| BasicPlayer {
-                avatar: UserManager::get_avatar(it.id).flatten(),
+                avatar: if get_data().local_account {
+                    // 只用已经解码好的纹理：这里的构造在 tokio 任务里，
+                    // 不能在这边建 GL 纹理（主页/设置页早就把它画过一次了）
+                    it.pv_avatar
+                        .as_deref()
+                        .and_then(UserManager::pv_avatar_cached)
+                } else {
+                    UserManager::get_avatar(it.id).flatten()
+                },
                 id: it.id,
                 rks: it.rks,
                 historic_best: record.map_or(0, |it| it.score as u32),
@@ -1946,6 +1973,7 @@ impl SongScene {
                     btn: &mut it.btn,
                 })
             }),
+            self.ldb_local,
         );
     }
 
@@ -3053,7 +3081,7 @@ impl Scene for SongScene {
                                 if item.btn.touch(touch) {
                                     button_hit();
                                     self.sf
-                                        .goto(t, ProfileScene::new(item.inner.player.id, self.icons.user.clone(), self.rank_icons.clone()));
+                                        .goto(t, ProfileScene::new(item.inner.player.id, self.icons.user.clone(), self.rank_icons.clone(), self.ldb_local));
                                     return Ok(true);
                                 }
                             }
@@ -3067,7 +3095,7 @@ impl Scene for SongScene {
                             button_hit();
                             self.sf.goto(
                                 t,
-                                ProfileScene::new(self.info.uploader.as_ref().unwrap().id, self.icons.user.clone(), self.rank_icons.clone()),
+                                ProfileScene::new(self.info.uploader.as_ref().unwrap().id, self.icons.user.clone(), self.rank_icons.clone(), self.chart_type == ChartType::LocalServer),
                             );
                             return Ok(true);
                         }
@@ -3777,7 +3805,11 @@ impl Scene for SongScene {
                             .as_ref()
                             .and_then(|me| items.iter().find(|it| it.inner.player.id == me.id).map(|it| it.rank));
                         for item in &items {
-                            UserManager::request(item.inner.player.id);
+                            if self.ldb_local {
+                                UserManager::request_pv(item.inner.player.id);
+                            } else {
+                                UserManager::request(item.inner.player.id);
+                            }
                         }
                         self.ldb = Some((rank, items));
                         self.ldb_fader.sub(tm.real_time() as _);
@@ -4348,16 +4380,21 @@ impl Scene for SongScene {
         self.rate_dialog.render(ui, rt);
 
         if !self.tr_start.is_nan() {
-            let p = ((rt - self.tr_start - 0.2) / 0.4).clamp(0., 1.);
-            if p >= 1. {
+            // Phigros 的过场顺序：**模糊曲绘背景先出来**铺满，再让曲名平行四边形从左边滑出来。
+            // 原来这里是让背景从下往上推整屏（「上移」），完全不是一回事。
+            let el = rt - self.tr_start;
+            if el >= 0.52 {
                 self.tr_start = f32::NAN;
             }
-            let p = 1. - (1. - p).powi(3);
-            let mut r = ui.screen_rect();
-            r.y += r.h * (1. - p);
-            rect_shadow(r, 0.01, 0.5);
-            ui.fill_rect(r, (**self.background.lock().unwrap().as_ref().unwrap(), r));
-            ui.fill_rect(r, semi_black(0.3));
+            let bg_p = (el / 0.50).clamp(0., 1.);
+            let bg_e = 1. - (1. - bg_p).powi(3);
+            let top = 1. / prpr::ext::screen_aspect();
+            // 加载界面的背景：先从左侧滑进来（整层一起滑，不是原地淡入）
+            let full = Rect::new(-1. - 2. * (1. - bg_e), -top, 2., top * 2.);
+            if let Some(tex) = self.background.lock().unwrap().as_ref() {
+                ui.fill_rect(full, (**tex, full, ScaleType::CropCenter, WHITE));
+            }
+            // 不压暗：过场只有背景滑进来
         }
 
         crate::plugins::render_plugin_difficulty_panel(
@@ -4374,17 +4411,12 @@ impl Scene for SongScene {
         // 注意：先把 Option 拷出来，再进入 if let 分支。
         // `if let Some(x) = *MUTEX.lock().unwrap() { ... }` 里 lock() 的守卫属于
         // if let 的临时值，生命周期会延长到整个分支结束；分支内再 lock 同一把
-        // std::sync::Mutex 就会把自己锁死。加载页创建耗时超过 LAUNCH_FLASH_MAX
-        // （曲绘大 / 解码慢的谱面）时，选曲页正好走到「超时清掉白闪」这条分支，
-        // 于是整个渲染线程卡死在纯白那一帧 —— 表现就是点游玩后一直白屏不进游戏。
+        // std::sync::Mutex 就会把自己锁死（曾经卡死在整屏覆盖那一帧）。
+        // 示例视频里按下游玩没有任何整屏闪（白闪、黑闪都没有）：
+        // 选曲页自己滑出淡出，加载页直接叠上来，所以这里只清标志位，不画覆盖层。
         let flash = *prpr::scene::LAUNCH_FLASH.lock().unwrap();
-        if let Some(t0) = flash {
-            let e = t as f64 - t0;
-            if e >= LAUNCH_FLASH_MAX as f64 {
-                *prpr::scene::LAUNCH_FLASH.lock().unwrap() = None;
-            } else if !get_data().prefer_reduced_motion {
-                ui.fill_rect(ui.screen_rect(), WHITE);
-            }
+        if flash.is_some() {
+            *prpr::scene::LAUNCH_FLASH.lock().unwrap() = None;
         }
 
         self.render_render_settings(ui);

@@ -47,6 +47,8 @@ pub struct PhigrosLibraryPage {
     covers: HashMap<String, SafeTexture>,
     play_task: LocalTask<Result<NextScene>>,
     ready: Option<NextScene>,
+    /// 点开始后「列表向左滑出、曲名卡与曲绘留在原位」过场的起始时间
+    tr_start: Option<f32>,
     mirror: bool,
     mirror_rect: Rect,
     icon_sort: Option<SafeTexture>,
@@ -69,6 +71,7 @@ impl PhigrosLibraryPage {
             covers: HashMap::new(),
             play_task: None,
             ready: None,
+            tr_start: None,
             mirror: false,
             mirror_rect: Rect::new(0., 0., 0., 0.),
             icon_sort: load_ui_icon("sort.png"),
@@ -128,8 +131,10 @@ impl PhigrosLibraryPage {
         Some(tex)
     }
 
-    fn play(&mut self) {
+    fn play(&mut self, t: f32) {
         let Some(chart) = self.charts.get(self.selected).cloned() else { return };
+        // 点开始的一刻就启动过场：列表整块向左滑出，曲名卡与曲绘留在原位
+        self.tr_start = Some(t);
         let mut mods = chart.mods;
         if self.mirror {
             mods.insert(prpr::config::Mods::FLIP_X);
@@ -157,6 +162,75 @@ impl PhigrosLibraryPage {
             Err(err) => prpr::scene::show_error(err),
         }
     }
+    fn draw_sel_card(&mut self, ui: &mut Ui, top: f32) {
+        let x = |f: f32| -1. + 2. * f;
+        let y = |f: f32| -top + 2. * top * f;
+        let row_h = (y(0.97) - y(0.24)) / 6.3;
+        let rows = 6usize;
+        let start = self.selected.saturating_sub(2).min(self.charts.len().saturating_sub(rows));
+        let sel_y = y(0.240) + (self.selected.saturating_sub(start)) as f32 * row_h;
+        draw_parallelogram(
+            Rect::new(x(0.100), sel_y + row_h * 0.08, x(0.406) - x(0.100), row_h * 0.84),
+            None,
+            Color::new(0., 0., 0., 0.85),
+            false,
+        );
+        let Some(c) = self.charts.get(self.selected) else { return };
+        ui.text(&c.info.name)
+            .pos(x(0.115), sel_y + row_h * 0.18)
+            .size(0.50)
+            .color(WHITE)
+            .max_width(x(0.36) - x(0.115))
+            .draw();
+        ui.text(&c.info.composer)
+            .pos(x(0.115), sel_y + row_h * 0.63)
+            .size(0.24)
+            .color(Color::new(0.6, 0.6, 0.6, 1.))
+            .draw();
+        let dr = Rect::new(
+            x(0.368),
+            sel_y + row_h * 0.5 - (y(0.106) - y(0.)) / 2.,
+            x(0.440) - x(0.368),
+            y(0.106) - y(0.),
+        );
+        draw_parallelogram(dr, None, WHITE, false);
+        ui.text(format!("{:.0}", c.info.difficulty))
+            .pos(dr.center().x, dr.center().y - 0.010)
+            .anchor(0.5, 0.5)
+            .size(0.50)
+            .color(BLACK)
+            .draw();
+        ui.text(c.info.level.split_whitespace().next().unwrap_or("IN"))
+            .pos(dr.center().x, dr.center().y + 0.030)
+            .anchor(0.5, 0.5)
+            .size(0.22)
+            .color(BLACK)
+            .draw();
+    }
+
+    /// 右侧曲绘平行四边形（转场时同样留在原位）
+    fn draw_cover(&mut self, ui: &mut Ui, top: f32) {
+        let x = |f: f32| -1. + 2. * f;
+        let y = |f: f32| -top + 2. * top * f;
+        let art = Rect::new(x(0.440), y(0.140), x(0.920) - x(0.440), y(0.700) - y(0.140));
+        let chart = self.charts.get(self.selected).cloned();
+        let cover = self.cover(self.selected);
+        let Some(chart) = chart else { return };
+        if let Some(tex) = cover {
+            draw_parallelogram(art, Some((tex.clone().into_inner(), Rect::new(0., 0., 1., 1.))), WHITE, false);
+        } else {
+            draw_parallelogram(art, None, Color::new(0.06, 0.07, 0.09, 1.), false);
+        }
+        ui.text(format!("♫  {}", chart.info.name))
+            .pos(art.x + 0.03, art.bottom() - 0.070)
+            .size(0.28)
+            .draw();
+        ui.text(format!("music  ·  made by {}", chart.info.charter))
+            .pos(art.x + 0.03, art.bottom() - 0.035)
+            .size(0.20)
+            .color(Color::new(1., 1., 1., 0.75))
+            .draw();
+    }
 }
 
 impl Page for PhigrosLibraryPage {
@@ -171,6 +245,12 @@ impl Page for PhigrosLibraryPage {
 
     fn update(&mut self, s: &mut SharedState) -> Result<()> {
         self.scroll.update(s.t);
+        // 过场 0.32s 走完才允许切到加载页
+        if let Some(t0) = self.tr_start {
+            if s.t - t0 > 0.33 {
+                self.tr_start = None;
+            }
+        }
         if let Some(task) = &mut self.play_task {
             if let Some(result) = poll_future(task.as_mut()) {
                 self.play_task = None;
@@ -192,7 +272,7 @@ impl Page for PhigrosLibraryPage {
             }
         }
         if self.play_btn.touch(touch, t) {
-            self.play();
+            self.play(t);
             return Ok(true);
         }
         if self.mirror_rect.contains(touch.position) {
@@ -208,10 +288,25 @@ impl Page for PhigrosLibraryPage {
         Ok(self.scroll.touch(touch, t))
     }
 
-    fn render(&mut self, ui: &mut Ui, _s: &mut SharedState) -> Result<()> {
+    /// 选中行那张斜切曲名卡（+ 白色难度块 + 曲名/曲师）。
+    /// 过场时列表滑走，这张卡要留在原位，所以要能单独重画一次。
+    fn render(&mut self, ui: &mut Ui, s: &mut SharedState) -> Result<()> {
         let top = ui.top;
         let x = |f: f32| -1. + 2. * f;
         let y = |f: f32| -top + 2. * top * f;
+        // 谱面列表 → 加载页的过场：整张列表页向左滑出并淡出，
+        // 只有「选中曲名卡」和「曲绘平行四边形」留在原位。
+        let out = match self.tr_start {
+            Some(t0) => {
+                let p = ((s.t - t0) / 0.32).clamp(0., 1.);
+                1. - (1. - p).powi(3)
+            }
+            None => 0.,
+        };
+        let gl = unsafe { get_internal_gl() }.quad_gl;
+        if out > 0. {
+            gl.push_model_matrix(Mat4::from_translation(vec3(-0.55 * out, 0., 0.)));
+        }
         // 对应 challenge_ui.html: list-bg
         ui.fill_rect(Rect::new(-1., -top, x(0.458) + 1., top * 2.), Color::new(0., 0., 0., 0.82));
         // 顶部 main-panel
@@ -248,32 +343,25 @@ impl Page for PhigrosLibraryPage {
         let rows = 6usize;
         let start = self.selected.saturating_sub(2).min(self.charts.len().saturating_sub(rows));
         let sel_y = list.y + (self.selected.saturating_sub(start)) as f32 * row_h;
-        draw_parallelogram(Rect::new(x(0.100), sel_y + row_h * 0.08, x(0.406) - x(0.100), row_h * 0.84), None, Color::new(0., 0., 0., 0.85), false);
-        if let Some(c) = self.charts.get(self.selected) {
-            let dr = Rect::new(x(0.368), sel_y + row_h * 0.5 - (y(0.106) - y(0.)) / 2., x(0.440) - x(0.368), y(0.106) - y(0.));
-            draw_parallelogram(dr, None, WHITE, false);
-            ui.text(format!("{:.0}", c.info.difficulty)).pos(dr.center().x, dr.center().y - 0.010).anchor(0.5, 0.5).size(0.50).color(BLACK).draw();
-            ui.text(c.info.level.split_whitespace().next().unwrap_or("IN")).pos(dr.center().x, dr.center().y + 0.030).anchor(0.5, 0.5).size(0.22).color(BLACK).draw();
-        }
+        let _ = sel_y;
         let mut active_row = Rect::new(0., 0., 0., 0.);
         for (n, i) in (start..self.charts.len()).take(rows).enumerate() {
             let r = Rect::new(list.x, list.y + n as f32 * row_h, list.w, row_h);
             self.row_btns[i].inner.set(ui, r);
             let active = i == self.selected;
-            if active { active_row = r; }
+            // 选中行（曲名卡）由 draw_sel_card 统一在最后画，避免过场时出现两份
+            if active {
+                active_row = r;
+                continue;
+            }
             let c = &self.charts[i];
             ui.text(&c.info.name)
                 .pos(x(0.115), r.y + r.h * 0.18)
-                .size(if active { 0.50 } else { 0.34 })
-                .color(if active { WHITE } else { Color::new(0.90, 0.90, 0.90, 1.) })
+                .size(0.34)
+                .color(Color::new(0.90, 0.90, 0.90, 1.))
                 .max_width(x(0.36) - x(0.115))
                 .draw();
-            if active {
-                ui.text(&c.info.composer).pos(x(0.115), r.y + r.h * 0.63).size(0.24).color(Color::new(0.6, 0.6, 0.6, 1.)).draw();
-            }
-            if !active {
-                ui.text(format!("{:.0}", c.info.difficulty)).pos(x(0.400), r.center().y).anchor(1., 0.5).size(0.42).draw();
-            }
+            ui.text(format!("{:.0}", c.info.difficulty)).pos(x(0.400), r.center().y).anchor(1., 0.5).size(0.42).draw();
         }
         // Mirror
         let mr = Rect::new(x(0.330), y(0.720), x(0.400) - x(0.330), y(0.780) - y(0.720));
@@ -281,18 +369,9 @@ impl Page for PhigrosLibraryPage {
         draw_parallelogram(mr, None, if self.mirror { WHITE } else { Color::new(0.06, 0.07, 0.09, 0.95) }, false);
         ui.text("Mirror").pos(mr.center().x, mr.center().y).anchor(0.5, 0.5).size(0.26).color(if self.mirror { BLACK } else { WHITE }).draw();
         // jacket-container: top213 right40 w860 h484
-        let art = Rect::new(x(0.440), y(0.140), x(0.920) - x(0.440), y(0.700) - y(0.140));
+
+        // 曲绘平行四边形不跟着列表滑走：统一放到函数末尾单独画（过场时留在原位）
         let selected_chart = self.charts.get(self.selected).cloned();
-        let selected_cover = self.cover(self.selected);
-        if let Some(chart) = selected_chart.as_ref() {
-            if let Some(tex) = selected_cover {
-                draw_parallelogram(art, Some((tex.clone().into_inner(), Rect::new(0., 0., 1., 1.))), WHITE, false);
-            } else {
-                draw_parallelogram(art, None, Color::new(0.06, 0.07, 0.09, 1.), false);
-            }
-            ui.text(format!("♫  {}", chart.info.name)).pos(art.x + 0.03, art.bottom() - 0.070).size(0.28).draw();
-            ui.text(format!("music  ·  made by {}", chart.info.charter)).pos(art.x + 0.03, art.bottom() - 0.035).size(0.20).color(Color::new(1., 1., 1., 0.75)).draw();
-        }
         // elem3: diff-list + score
         let labels = ["EZ", "HD", "IN", "AT"];
         let current = selected_chart.as_ref().map(|c| if c.info.level.starts_with("AT") { 3 } else if c.info.level.starts_with("IN") { 2 } else if c.info.level.starts_with("HD") { 1 } else { 0 }).unwrap_or(0);
@@ -325,10 +404,21 @@ impl Page for PhigrosLibraryPage {
         } else {
             ui.text("▶").pos(pr.center().x, pr.center().y).anchor(0.5, 0.5).size(0.60).color(BLACK).draw();
         }
+        if out > 0. {
+            gl.pop_model_matrix();
+            ui.fill_rect(Rect::new(-1., -top, 2., top * 2.), Color::new(0., 0., 0., 0.55 * out));
+        }
+        // 曲名卡与曲绘始终画在不位移的位置：过场时列表向左滑走，它们留在原地
+        self.draw_cover(ui, top);
+        self.draw_sel_card(ui, top);
         Ok(())
     }
 
     fn next_scene(&mut self, _s: &mut SharedState) -> NextScene {
+        // 过场没走完先别切场景，否则列表滑到一半就被加载页顶掉了
+        if self.tr_start.is_some() {
+            return NextScene::None;
+        }
         self.ready.take().unwrap_or(NextScene::None)
     }
 }

@@ -7,7 +7,7 @@ use crate::{
 
 use std::{
     ptr::{self, null_mut},
-    sync::atomic::AtomicU64,
+    sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering},
 };
 
 use winapi::{
@@ -28,11 +28,83 @@ use winapi::{
 mod clipboard;
 mod keycodes;
 mod libopengl32;
+#[path = "touchpad.rs"]
+mod touchpad;
 mod wgl;
 
 use libopengl32::LibOpengl32;
 
 const WHEEL_DELTA: f32 = 120.0;
+
+/// 触摸板手指的 touch id 起点：躲开 WM_POINTER 的指针 id 和鼠标那几个 id
+/// （prpr 那边鼠标用的是 `u64::MAX - n`）。
+const TOUCHPAD_TOUCH_ID_BASE: u64 = 0x7000_0000_0000;
+
+/// [触摸板游玩] 开启时：鼠标指针被钉在客户区正中、光标隐藏，
+/// 触摸板/鼠标的移动、点击、滚轮都不再驱动游戏。
+static TOUCHPAD_PLAY: AtomicBool = AtomicBool::new(false);
+/// 主窗口句柄（CreateWindowExW 之后填），钉指针时要用。
+static MAIN_WINDOW: AtomicIsize = AtomicIsize::new(0);
+
+/// 客户区正中点的屏幕坐标。
+fn client_center(hwnd: HWND) -> (i32, i32) {
+    unsafe {
+        let mut client: RECT = std::mem::zeroed();
+        GetClientRect(hwnd, &mut client);
+        let mut p = POINT {
+            x: client.right / 2,
+            y: client.bottom / 2,
+        };
+        ClientToScreen(hwnd, &mut p);
+        (p.x, p.y)
+    }
+}
+
+/// 把指针钉死在客户区正中（1×1 的裁剪框，物理上动不了）。
+fn pin_pointer(hwnd: HWND) {
+    unsafe {
+        let (cx, cy) = client_center(hwnd);
+        SetCursorPos(cx, cy);
+        let r = RECT {
+            left: cx,
+            top: cy,
+            right: cx + 1,
+            bottom: cy + 1,
+        };
+        ClipCursor(&r);
+    }
+}
+
+/// 取消裁剪，指针交还系统。
+fn unpin_pointer() {
+    unsafe {
+        ClipCursor(std::ptr::null());
+    }
+}
+
+/// [触摸板游玩] 开关。开：钉指针 + 隐藏光标 + 吞掉鼠标输入；
+/// 关：还原。没有窗口时什么也不做。
+pub fn set_touchpad_play(on: bool) {
+    if TOUCHPAD_PLAY.swap(on, Ordering::Relaxed) == on {
+        return;
+    }
+    let hwnd = MAIN_WINDOW.load(Ordering::Relaxed) as HWND;
+    if hwnd.is_null() {
+        return;
+    }
+    if on {
+        pin_pointer(hwnd);
+    } else {
+        unpin_pointer();
+        // 关掉这一局，触摸板手指状态清零，下次开启才不会带着上一局的残留
+        touchpad::release_all();
+    }
+}
+
+/// 当前是否处于触摸板游玩（指针被钉在中间）状态。
+pub fn touchpad_play() -> bool {
+    TOUCHPAD_PLAY.load(Ordering::Relaxed)
+}
 
 pub(crate) struct Display {
     fullscreen: bool,
@@ -310,7 +382,59 @@ unsafe extern "system" fn win32_wndproc(
     } = &mut *(display_ptr as *mut WindowPayload);
 
     match umsg {
+        // [触摸板游玩] 指针钉在正中：鼠标的移动 / 点击 / 滚轮一概不投给游戏，
+        // 免得触摸板的「轻点＝单击」「双指＝滚动」在游戏里生效。
+        // （WM_INPUT 不在这里拦，里面还有触摸板的 HID 报告。）
+        WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_LBUTTONDBLCLK | WM_RBUTTONDOWN
+        | WM_RBUTTONUP | WM_RBUTTONDBLCLK | WM_MBUTTONDOWN | WM_MBUTTONUP | WM_MBUTTONDBLCLK
+        | WM_XBUTTONDOWN | WM_XBUTTONUP | WM_XBUTTONDBLCLK | WM_MOUSEWHEEL | WM_MOUSEHWHEEL
+            if touchpad_play() =>
+        {
+            let main = MAIN_WINDOW.load(Ordering::Relaxed) as HWND;
+            if !main.is_null() {
+                // 万一被系统或别的程序挪了，拽回正中
+                pin_pointer(main);
+            }
+            return 0;
+        }
+        WM_SETCURSOR if touchpad_play() => {
+            // 钉住期间不画光标
+            SetCursor(std::ptr::null_mut());
+            return 1;
+        }
+        WM_SETFOCUS if touchpad_play() => {
+            let main = MAIN_WINDOW.load(Ordering::Relaxed) as HWND;
+            if !main.is_null() {
+                pin_pointer(main);
+            }
+        }
+        WM_KILLFOCUS | WM_ACTIVATEAPP if umsg == WM_KILLFOCUS || wparam == 0 => {
+            // 切走窗口：裁剪框交还系统（否则指针会一直被关在方格里），
+            // 触摸板上还按着的手指也全部抬起，别让判定线一直挂着
+            if touchpad_play() {
+                unpin_pointer();
+                let time = get_uptime();
+                let mut client: RECT = std::mem::zeroed();
+                GetClientRect(hwnd, &mut client);
+                let (cw, ch) = (client.right as f32, client.bottom as f32);
+                for ev in touchpad::release_all() {
+                    event_handler.touch_event(
+                        context.with_display(display),
+                        TouchPhase::Ended,
+                        TOUCHPAD_TOUCH_ID_BASE + ev.id as u64,
+                        ev.x * cw * display.mouse_scale,
+                        ev.y * ch * display.mouse_scale,
+                        time,
+                    );
+                }
+            }
+        }
         WM_CLOSE => {
+            // [触摸板游玩] 退出时一定把裁剪框还回去，别把用户指针锁死在窗口里
+            if touchpad_play() {
+                unpin_pointer();
+                TOUCHPAD_PLAY.store(false, Ordering::Relaxed);
+            }
             // only give user a chance to intervene when sapp_quit() wasn't already called
             if !display.display_data.quit_ordered {
                 // if window should be closed and event handling is enabled, give user code
@@ -494,6 +618,86 @@ unsafe extern "system" fn win32_wndproc(
             update_clip_rect(hwnd);
         }
         WM_INPUT => {
+            // 先问一次需要多大：HID 报告长度是可变的，不能按 RAWINPUT 的固定大小去读
+            let header_size = std::mem::size_of::<RAWINPUTHEADER>() as UINT;
+            let mut size: UINT = 0;
+            GetRawInputData(lparam as _, RID_INPUT, null_mut(), &mut size, header_size);
+            if size as usize > std::mem::size_of::<RAWINPUTHEADER>() {
+                let mut buf = vec![0u8; size as usize];
+                let got = GetRawInputData(
+                    lparam as _,
+                    RID_INPUT,
+                    buf.as_mut_ptr() as *mut _,
+                    &mut size,
+                    header_size,
+                );
+                if got as i32 != -1 {
+                    let header = &*(buf.as_ptr() as *const RAWINPUTHEADER);
+                    if header.dwType == RIM_TYPEHID {
+                        // [触摸板游玩] 报告里的每根手指换算成窗口客户区像素，
+                        // 当作普通触摸事件送进引擎：判定线、按钮都按触点走。
+                        // 没开这个模式（设置里关着 / 不在打歌）就不管，
+                        // 触摸板照常当普通触摸板用。
+                        if !display.iconified && touchpad_play() {
+                            let mut client: RECT = std::mem::zeroed();
+                            GetClientRect(hwnd, &mut client);
+                            let (cw, ch) = (client.right as f32, client.bottom as f32);
+                            let hoff = std::mem::size_of::<RAWINPUTHEADER>();
+                            // RAWHID { dwSizeInBytes, dwCount, data[] }
+                            if buf.len() >= hoff + 8 {
+                                let rep_size = u32::from_ne_bytes([
+                                    buf[hoff],
+                                    buf[hoff + 1],
+                                    buf[hoff + 2],
+                                    buf[hoff + 3],
+                                ]) as usize;
+                                let rep_count = u32::from_ne_bytes([
+                                    buf[hoff + 4],
+                                    buf[hoff + 5],
+                                    buf[hoff + 6],
+                                    buf[hoff + 7],
+                                ]) as usize;
+                                let base = hoff + 8;
+                                if rep_size > 1
+                                    && rep_count > 0
+                                    && base + rep_size * rep_count <= buf.len()
+                                {
+                                    let time = get_uptime();
+                                    for i in 0..rep_count {
+                                        let start = base + i * rep_size;
+                                        let events = touchpad::handle_report(
+                                            header.hDevice as isize,
+                                            &buf[start..start + rep_size],
+                                        );
+                                        for ev in events {
+                                            let phase = match ev.phase {
+                                                0 => TouchPhase::Started,
+                                                1 => TouchPhase::Moved,
+                                                _ => TouchPhase::Ended,
+                                            };
+                                            event_handler.touch_event(
+                                                context.with_display(display),
+                                                phase,
+                                                TOUCHPAD_TOUCH_ID_BASE + ev.id as u64,
+                                                ev.x * cw * display.mouse_scale,
+                                                ev.y * ch * display.mouse_scale,
+                                                time,
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        return 0;
+                    }
+                }
+            }
+
+            // [触摸板游玩] 鼠标的原始输入也不再投给游戏（按钮、滚轮、位移都一样）
+            if touchpad_play() {
+                return 0;
+            }
+
             let mut data: RAWINPUT = std::mem::zeroed();
             let mut size = std::mem::size_of::<RAWINPUT>();
             let get_succeed = GetRawInputData(
@@ -726,6 +930,10 @@ unsafe fn create_window(
         NULL as _,                   // lparam
     );
     EnableMouseInPointer(1);
+    // 精确式触摸板：注册成 Raw Input 设备，后面 WM_INPUT 里按 HID 报告解析
+    touchpad::register(hwnd);
+    // [触摸板游玩] 钉指针要用主窗口句柄
+    MAIN_WINDOW.store(hwnd as isize, Ordering::Relaxed);
     assert!(hwnd.is_null() == false);
     if !headless {
         ShowWindow(hwnd, SW_SHOW);
