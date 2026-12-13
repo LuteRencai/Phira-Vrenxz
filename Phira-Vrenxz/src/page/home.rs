@@ -169,6 +169,8 @@ impl HomePage {
     pub async fn new() -> Result<Self> {
         // 旧存档兼容：1.3.31 之前没有 local_account 标记，先探测一次
         Client::migrate_local_account_flag().await;
+        // 账号列表里的 local 标记（老存档没有这个字段，会把 PV 号当官方号）
+        Client::migrate_saved_accounts_local().await;
         let update_task = if get_data().config.offline_mode {
             None
         } else if let Some(u) = &get_data().me {

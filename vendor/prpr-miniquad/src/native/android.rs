@@ -133,7 +133,34 @@ impl NativeDisplay for AndroidDisplay {
         self.fullscreen = fullscreen;
     }
     fn clipboard_get(&mut self) -> Option<String> {
-        None
+        unsafe {
+            let env = attach_jni_env();
+            let mid = ((**env).GetMethodID.unwrap())(
+                env,
+                ((**env).GetObjectClass.unwrap())(env, ACTIVITY),
+                b"paste\0".as_ptr() as _,
+                b"()Ljava/lang/String;\0".as_ptr() as _,
+            );
+            if mid.is_null() {
+                return None;
+            }
+            let text = ((**env).CallObjectMethod.unwrap())(env, ACTIVITY, mid);
+            if text.is_null() {
+                return None;
+            }
+            let chars = ((**env).GetStringUTFChars.unwrap())(env, text as _, std::ptr::null_mut());
+            if chars.is_null() {
+                return None;
+            }
+            let out = std::ffi::CStr::from_ptr(chars).to_string_lossy().into_owned();
+            ((**env).ReleaseStringUTFChars.unwrap())(env, text as _, chars);
+            ((**env).DeleteLocalRef.unwrap())(env, text);
+            if out.is_empty() {
+                None
+            } else {
+                Some(out)
+            }
+        }
     }
     fn clipboard_set(&mut self, data: &str) {
         unsafe {

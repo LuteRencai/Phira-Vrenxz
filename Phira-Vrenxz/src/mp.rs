@@ -3,6 +3,7 @@ prpr_l10n::tl_file!("multiplayer" mtl);
 
 mod actions;
 mod messages;
+pub mod live_rank;
 mod page;
 mod preview;
 mod scene;

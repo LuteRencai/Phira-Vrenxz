@@ -1,4 +1,4 @@
-use super::{import_chart, L10N_LOCAL, SongScene};
+use super::{import_chart, import_chart_any, L10N_LOCAL, SongScene};
 use async_trait::async_trait;
 use prpr::fs::FileSystem;
 use prpr::config::Config;
@@ -270,12 +270,14 @@ pub struct MainScene {
     /// 所有页面共用的主页底板：左侧主图 + 右侧半圆黑场 + TriGrid + 粒子。
     /// 主页不再自己画一份，避免同一画面叠两层。
     backdrop: crate::splash_ui::Backdrop,
+    /// 底板动画时间：有模态弹窗时冻结，避免弹窗后面的背景透过半透明面板看起来在闪。
+    backdrop_t: f32,
     btn_back: RectButton,
     icon_back: SafeTexture,
 
     pages: Vec<Box<dyn Page>>,
 
-    import_task: Option<Task<Result<(LocalChart, ParseWarnings)>>>,
+    import_task: Option<Task<Result<(Vec<LocalChart>, ParseWarnings)>>>,
     pending_debug_scene: Option<&'static str>,
     debug_scene_task: Option<Pin<Box<dyn Future<Output = Result<NextScene>>>>>,
     pending_debug_scene_result: Option<NextScene>,
@@ -400,6 +402,11 @@ impl MainScene {
             );
         }
         prpr::hud::selftest();
+        // 界面音效音量从存档同步一次（与原版 Phira 一致），之后设置页改动实时写入。
+        prpr::ui::UI_SFX_VOLUME.store(
+            crate::get_data().config.volume_sfx.to_bits(),
+            std::sync::atomic::Ordering::Relaxed,
+        );
         Ok(sf)
     }
 
@@ -411,7 +418,7 @@ impl MainScene {
             it.borrow_mut().create_music(
                 clip,
                 sasa::MusicParams {
-                    amplifier: get_data().config.volume_bgm,
+                    amplifier: prpr::config::volume_amp(get_data().config.volume_bgm),
                     loop_mix_time: 0.,
                     command_buffer_size: 64,
                     ..Default::default()
@@ -549,6 +556,7 @@ impl MainScene {
             bgm: None,
             bgm_resume_on_enter: false,
             backdrop: crate::splash_ui::Backdrop::new(),
+            backdrop_t: 0.,
             btn_back: RectButton::new(),
             icon_back: TEX_ICON_BACK.with(|it| it.borrow().clone().unwrap()),
 
@@ -995,6 +1003,12 @@ impl Scene for MainScene {
                         eprintln!("[Debug] Scene preview: Crash Scene");
                         crate::scene::request_debug_crash();
                     }
+                    "dlg:test" => {
+                        eprintln!("[Debug] Show test dialog");
+                        prpr::ui::Dialog::plain("资源包信息", "名字: 诊断\n作者: 诊断\n描述: 诊断弹窗")
+                            .listener(|_d, pos| pos == -2)
+                            .show();
+                    }
                     "up:loading" => {
                         eprintln!("[Debug] Scene preview: Loading Scene");
                         // 用第一个本地谱面来创建 LoadingScene
@@ -1033,6 +1047,38 @@ impl Scene for MainScene {
                     "up:ending" => {
                         eprintln!("[Debug] Scene preview: Ending Scene");
                         self.pending_debug_scene = Some("ending");
+                    }
+                    // HUD 自定义编辑器：进入编辑模式 / 切换编辑中的页面（自动化排查用）
+                    "hud:edit" => {
+                        eprintln!("[Debug] HUD editor on");
+                        prpr::hud::set_edit(true);
+                    }
+                    "hud:exit" => {
+                        eprintln!("[Debug] HUD editor off");
+                        prpr::hud::set_edit(false);
+                    }
+                    c if c.starts_with("hud:goto:") => {
+                        let p = match &c["hud:goto:".len()..] {
+                            "home" => Some(prpr::hud::PageId::Home),
+                            "library" => Some(prpr::hud::PageId::Library),
+                            "settings" => Some(prpr::hud::PageId::Settings),
+                            "favorites" => Some(prpr::hud::PageId::Favorites),
+                            "message" => Some(prpr::hud::PageId::Message),
+                            "respack" => Some(prpr::hud::PageId::Respack),
+                            "tabs" => Some(prpr::hud::PageId::Tabs),
+                            "game" => Some(prpr::hud::PageId::Game),
+                            "loading" => Some(prpr::hud::PageId::Loading),
+                            "ending" => Some(prpr::hud::PageId::Ending),
+                            _ => None,
+                        };
+                        match p {
+                            Some(p) => {
+                                eprintln!("[Debug] HUD goto {p:?}");
+                                prpr::hud::set_edit(true);
+                                prpr::hud::request_goto(p);
+                            }
+                            None => eprintln!("[Debug] Unknown HUD page: {c}"),
+                        }
                     }
                     "coco" => {
                         eprintln!("[Debug] Console command...");
@@ -1188,7 +1234,7 @@ impl Scene for MainScene {
         }
         if let Some(bgm) = &mut self.bgm {
             if BGM_VOLUME_UPDATED.fetch_and(false, Ordering::Relaxed) {
-                bgm.set_amplifier(get_data().config.volume_bgm)?;
+                bgm.set_amplifier(prpr::config::volume_amp(get_data().config.volume_bgm))?;
             }
         }
         // 设置页换了主页背景：重新装载（异步），装好之后同时更新全局那份和自己的那份。
@@ -1239,12 +1285,12 @@ impl Scene for MainScene {
                     Err(err) => {
                         show_error(err.context(itl!("import-failed")));
                     }
-                    Ok((chart, warnings)) => {
+                    Ok((charts, warnings)) => {
                         if let Some(warn) = parse_warnings_to_string(&warnings) {
                             Dialog::plain(itl!("warning"), warn).show();
                         }
                         show_message(itl!("import-success")).ok();
-                        get_data_mut().charts.push(chart);
+                        get_data_mut().charts.extend(charts);
                         save_data()?;
                         self.state.reload_local_charts();
                         NEED_UPDATE.store(true, Ordering::Relaxed);
@@ -1321,7 +1367,7 @@ impl Scene for MainScene {
                         Ok(None) => {
                             self.import_task = Some(Task::new(async move {
                                 let file = File::open(&file).context("cannot open file")?;
-                                import_chart(file).await
+                                import_chart_any(file).await
                             }));
                         }
                         Ok(Some((info, count))) => {
@@ -1577,6 +1623,13 @@ impl Scene for MainScene {
         // 这样谱面库 / 设置 / 课题模式 / 资源包 / 消息 / 收藏 / 个人资料看到的背景
         // 与主页完全一致；自定义背景只换左侧那张主图。
         set_camera(&ui.camera());
+        // 模态弹窗开着时冻结背景动画：弹窗是半透明的，背景（穹顶/粒子/视频）一继续动，
+        // 透过弹窗和页面半透明面板看过去就像在闪。
+        let dialog_open = prpr::scene::dialog_open();
+        if !dialog_open || self.backdrop_t <= 0. {
+            self.backdrop_t = macroquad::time::get_time() as f32;
+        }
+        let backdrop_t = self.backdrop_t;
         #[cfg(feature = "video")]
         let draw_video = self.home_video.is_some();
         #[cfg(not(feature = "video"))]
@@ -1589,18 +1642,18 @@ impl Scene for MainScene {
                 ui.fill_rect(full, BLACK);
                 push_camera_state();
                 set_camera(&ui.camera());
-                let elapsed = macroquad::time::get_time() as f64 - self.home_video_start;
+                let elapsed = backdrop_t as f64 - self.home_video_start;
                 video.render(elapsed, 1. / top, WHITE);
                 pop_camera_state();
                 // 视频之上先压暗保证 UI 可读，再叠穹顶/TriGrid/粒子。
                 ui.fill_rect(full, Color::new(0., 0., 0., 0.28));
-                self.backdrop.draw_dome(ui, macroquad::time::get_time() as f32, 1.0);
+                self.backdrop.draw_dome(ui, backdrop_t, 1.0);
             }
         } else {
             self.backdrop.draw(
                 ui,
                 crate::splash_ui::key_art().as_ref(),
-                macroquad::time::get_time() as f32,
+                backdrop_t,
                 1.0,
             );
         }

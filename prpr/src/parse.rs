@@ -13,7 +13,22 @@ pub use pgr::parse_phigros;
 mod rpe;
 pub use rpe::{lint, parse_rpe, parse_rpe_with, RPE_HEIGHT, RPE_WIDTH};
 
+mod rpe_snake;
+
 pub mod lyrics;
+
+/// 有些编辑器会把 RPE 谱面导成 snake_case 的 `bpm_list` / `lines_list` 结构，
+/// 这里统一归一化成标准 RPE JSON，后续判定/渲染/分析全部复用同一套解析。
+pub fn normalize_chart_bytes(bytes: Vec<u8>) -> Vec<u8> {
+    if !rpe_snake::looks_like(&bytes) {
+        return bytes;
+    }
+    match rpe_snake::to_rpe(&bytes) {
+        Ok(converted) => converted,
+        // 转换失败就保持原样，后面照旧报它自己的错。
+        Err(_) => bytes,
+    }
+}
 
 #[derive(Debug, Default)]
 pub struct ParseWarnings {

@@ -92,6 +92,8 @@ item-opt = Chart Optimization
 item-opt-sub = Significantly increase peformance while playing. (If unintended behavior arises, disable this.)
 item-use-keyboard = Use Keyboard
 item-use-keyboard-sub = Enable keyboard input for gameplay. Scores go to the separate keyboard leaderboard.
+item-better-keyboard = Better keyboard detection (experimental)
+item-better-keyboard-sub = The right half of the keyboard or the numpad hits notes on the left side of the screen, the left half hits the right side. If that side has no judgeable note, the other side is checked; if neither has one, the key press judges nothing. Scores are never uploaded while enabled.
 item-touchpad-play = Play with touchpad
 item-touchpad-play-sub = Play with a precision touchpad: the pointer is locked to the center of the window and hidden, and your fingers are judged directly (Windows only)
 item-prefer-reduced-motion = Prefer Reduced Motion
@@ -279,7 +281,7 @@ tutorial-load-failed = Failed to load tutorial
 
 
 about-update-log =
-  Version: V1.3.31
+  Version: V1.3.32Pro Beta
   Update notes:
   1. Fixed a few bugs
   2. Added some secret settings
@@ -393,7 +395,7 @@ sx-upload-warning = If enabled, your scores will be uploaded and you accept the 
 sx-cancel = Cancel
 sx-confirm-enable = Enable
 sx-upload-score = Score Upload
-sx-upload-score-sub = Upload scores to the server when enabled; you accept the risk of being banned
+sx-upload-score-sub = Upload scores to the server when enabled
 sx-lan = LAN Multiplayer
 sx-lan-sub = Experimental: host/join on the same LAN, with chart transfer and ready-up
 sx-enter = Enter

@@ -703,6 +703,8 @@ pub fn touch(touch: &macroquad::prelude::Touch) -> bool {
 }
 
 pub fn render_global(ui: &mut prpr::ui::Ui) {
+    // 多人对局实时排名：只在游玩界面存在（内部自带超时隐去）
+    crate::mp::live_rank::render(ui);
     render(ui, macroquad::time::get_time());
 }
 pub fn render(ui: &mut prpr::ui::Ui, time: f64) {

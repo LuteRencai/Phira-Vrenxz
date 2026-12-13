@@ -450,6 +450,25 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** 读取剪贴板文本（miniquad clipboard_get）；读不到就给空串。 */
+    public String paste() {
+        try {
+            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm == null || !cm.hasPrimaryClip()) {
+                return "";
+            }
+            ClipData clip = cm.getPrimaryClip();
+            if (clip == null || clip.getItemCount() == 0) {
+                return "";
+            }
+            CharSequence text = clip.getItemAt(0).coerceToText(this);
+            return text == null ? "" : text.toString();
+        } catch (Throwable t) {
+            Log.e(TAG, "paste failed", t);
+            return "";
+        }
+    }
+
     /** 全屏切换（miniquad setFullscreen）。 */
     public void setFullScreen(final boolean fullscreen) {
         runOnUiThread(() -> {

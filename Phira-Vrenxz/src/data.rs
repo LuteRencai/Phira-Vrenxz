@@ -161,6 +161,9 @@ pub struct Data {
     /// 是否已经做过「旧存档 → PV 服账号」的一次性探测（老版本数据没有 local_account）
     #[serde(default)]
     pub pv_checked: bool,
+    /// 是否已经做过「账号列表 SavedAccount.local 标记」的一次性探测（老版本没有 local 字段）
+    #[serde(default)]
+    pub pv_accounts_checked: bool,
     pub respacks: Vec<String>,
     pub respack_id: usize,
     pub accept_invalid_cert: bool,
@@ -247,6 +250,7 @@ impl Default for Data {
             saved_accounts: Vec::new(),
             local_account: false,
             pv_checked: false,
+            pv_accounts_checked: false,
             respacks: Vec::new(),
             respack_id: 0,
             accept_invalid_cert: false,

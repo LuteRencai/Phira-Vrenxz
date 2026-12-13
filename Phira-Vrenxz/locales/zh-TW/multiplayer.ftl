@@ -153,3 +153,6 @@ mp-library = 谱面库
 mp-chat-title = 聊天
 mp-log-title = 紀錄
 
+
+live-rank-title = 即時排名
+live-rank-playing = 遊玩中

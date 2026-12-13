@@ -117,6 +117,17 @@ struct State {
     messages: Mutex<Vec<Message>>,
     // 对局结算排名（一次性消费）
     room_results: Mutex<VecDeque<Vec<phira_mp_common::RoomResultEntry>>>,
+    /// 本局每个玩家最近一次上报的成绩（服务端广播的 `Message::Played`）。
+    /// 只用于「游玩界面实时排名」：谁先打完谁先上榜，下一局开始时清空。
+    played_scores: Mutex<std::collections::HashMap<i32, PlayedScore>>,
+}
+
+/// 某个玩家在本局上报的最终成绩（`Message::Played`）
+#[derive(Clone, Copy, Debug)]
+pub struct PlayedScore {
+    pub score: u32,
+    pub accuracy: f32,
+    pub full_combo: bool,
 }
 
 impl State {
@@ -191,6 +202,7 @@ impl Client {
             live_players: DashMap::new(),
             messages: Mutex::default(),
             room_results: Mutex::default(),
+            played_scores: Mutex::default(),
         });
         let stream = Arc::new(
             Stream::new(
@@ -275,8 +287,18 @@ impl Client {
         self.state.room_results.blocking_lock().drain(..).collect()
     }
 
+    /// 本局每个玩家上报过的成绩（不清空，供实时排名每帧读取）
+    pub fn blocking_played_scores(&self) -> std::collections::HashMap<i32, PlayedScore> {
+        self.state.played_scores.blocking_lock().clone()
+    }
+
     pub fn blocking_state(&self) -> Option<ClientRoomState> {
         self.state.room.blocking_read().clone()
+    }
+
+    /// 当前房间是否是 live 房间（有观战者）；每次读取不克隆整份房间状态。
+    pub fn blocking_is_live(&self) -> bool {
+        self.state.room.blocking_read().as_ref().is_some_and(|it| it.live)
     }
 
     pub fn blocking_room_id(&self) -> Option<RoomId> {
@@ -755,6 +777,17 @@ async fn process(state: Arc<State>, cmd: ServerCommand) {
                         state.room_results.lock().await.push_back(results.clone());
                     }
                 }
+                // 本局成绩上报：记下来给游玩界面的实时排名用
+                Message::Played { user, score, accuracy, full_combo } => {
+                    state.played_scores.lock().await.insert(
+                        user,
+                        PlayedScore {
+                            score: score.max(0) as u32,
+                            accuracy,
+                            full_combo,
+                        },
+                    );
+                }
                 // 多人同步观战：记录某个玩家（被观战者）的暂停状态
                 Message::PlayerPaused { user, paused } => {
                     state.live_player(user).paused.store(paused, Ordering::SeqCst);
@@ -765,6 +798,8 @@ async fn process(state: Arc<State>, cmd: ServerCommand) {
         }
         ServerCommand::ChangeState(room) => {
             state.live_players.clear();
+            // 新一局开始（或回到选谱）：上一局上报的成绩作废
+            state.played_scores.lock().await.clear();
             let mut guard = state.room.write().await;
             let state = guard.as_mut().unwrap();
             state.state = room;

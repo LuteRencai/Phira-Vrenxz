@@ -138,6 +138,9 @@ struct PgrChart {
     judge_line_list: Vec<PgrJudgeLine>,
     #[serde(default)]
     block_area_list: Vec<PgrBlockArea>,
+    /// Pgr 谱面里不一定存在的扩展键（`effects` / `shaderEvents` / `illusion` 等）。
+    #[serde(default, flatten)]
+    extensions: HashMap<String, serde_json::Value>,
 }
 
 macro_rules! validate_events {
@@ -396,7 +399,181 @@ pub(crate) fn parse_block_areas(list: Vec<PgrBlockArea>) -> Vec<BlockArea> {
         .collect()
 }
 
-pub fn parse_phigros(source: &str, extra: ChartExtra) -> Result<Chart> {
+/// Pgr 谱面里的时间：秒（浮点）或 RPE 三连音（按 `bpm` 换算成秒）。
+fn pgr_effect_time(v: &serde_json::Value, bpm: f64) -> Option<f64> {
+    if let Some(n) = v.as_f64() {
+        return Some(n);
+    }
+    let a = v.as_array()?;
+    if a.len() != 3 {
+        return None;
+    }
+    let beats = a[0].as_f64()? + a[1].as_f64()? / a[2].as_f64()?;
+    Some(beats * 60. / bpm)
+}
+
+/// Phigros 官方 easeType → 引擎 TweenId。
+///
+/// 官方枚举：0 Linear、1 InSine … 12 InOutQuart、13 Zero（保持起点）、
+/// 14 One（立刻到终点）、15 AnimationCurve。引擎表：0 zero、1 one、2 linear、
+/// 3 InSine … 14 InOutQuart，所以 0..12 整体右移一位。
+fn pgr_ease_to_tween(ease: i64) -> u8 {
+    if (0..=12).contains(&ease) {
+        (ease + 2) as u8
+    } else {
+        2
+    }
+}
+
+/// 解析 Pgr 谱面自带的异象后处理（`effects` / `shaderEvents`）。
+///
+/// 和 RPE 那条路不同：Pgr 没有 BPMList 可以换算，事件时间一律按**秒**读，
+/// `vars` 每个值支持 标量 / vec2 / vec4 / 关键帧段数组（`[{startTime,endTime,start,end}, …]`）。
+/// `build = false` 时不建 Effect（后台线程没有 GL 上下文）。
+fn parse_pgr_effects(raw: &serde_json::Value, bpm: f64, build: bool) -> Vec<crate::core::Effect> {
+    if !build {
+        return Vec::new();
+    }
+    let mut events: Vec<&serde_json::Value> = Vec::new();
+    for key in ["effects", "shaderEvents"] {
+        events.extend(raw[key].as_array().into_iter().flatten());
+    }
+    let mut out = Vec::new();
+    for e in events {
+        let Some(name) = e
+            .get("shader")
+            .or_else(|| e.get("shaderType"))
+            .or_else(|| e.get("name"))
+            .and_then(|v| v.as_str())
+        else {
+            continue;
+        };
+        let base = name
+            .replace('\\', "/")
+            .rsplit('/')
+            .next()
+            .unwrap_or(name)
+            .trim_end_matches(".glsl")
+            .trim_end_matches(".frag")
+            .trim_end_matches("_pr")
+            .to_ascii_lowercase();
+        // 优先级：RPE 预设 → Phigros 官方后处理（official_*） → 内置预设。
+        let Some(source) = crate::core::Effect::get_rpe_preset(&format!("{base}_pr"))
+            .or_else(|| crate::core::Effect::get_official_preset(&base))
+            .or_else(|| crate::core::Effect::get_preset(&base))
+        else {
+            continue;
+        };
+        let is_official = crate::core::Effect::get_official_preset(&base).is_some();
+        let start = e
+            .get("startTime")
+            .or_else(|| e.get("start"))
+            .and_then(|v| pgr_effect_time(v, bpm))
+            .unwrap_or(0.);
+        let end = e
+            .get("endTime")
+            .or_else(|| e.get("end"))
+            .and_then(|v| pgr_effect_time(v, bpm))
+            .unwrap_or(start);
+        if end <= start {
+            continue;
+        }
+        let global = e
+            .get("global")
+            .and_then(|v| v.as_bool().or_else(|| v.as_i64().map(|n| n != 0)))
+            .unwrap_or(true);
+        let mut uniforms: Vec<Box<dyn crate::core::Uniform>> = Vec::new();
+        if is_official {
+            // Atlas geometry for the ES2 stand-in of the official sampler2DArray.
+            if base == "official_glitch_dog" {
+                let (tx, ty) = crate::core::official_fx::WIRE_NOISE_TEXEL_SIZE;
+                uniforms.push(Box::new(("wireNoiseTexelSize".to_owned(), macroquad::prelude::vec2(tx, ty))));
+                uniforms.push(Box::new(("wireNoiseFrames".to_owned(), crate::core::official_fx::WIRE_NOISE_FRAMES)));
+            }
+        }
+        if let Some(vars) = e["vars"].as_object() {
+            for (key, value) in vars {
+                if ["time", "screenSize", "UVScale"].contains(&key.as_str()) {
+                    continue;
+                }
+                if let Some(n) = value.as_f64() {
+                    uniforms.push(Box::new((key.clone(), n as f32)));
+                } else if let Some(a) = value.as_array() {
+                    if a.first().is_some_and(|v| v.is_object()) {
+                        let mut kfs: Vec<Keyframe<f32>> = Vec::new();
+                        for item in a {
+                            let Some(k_start) = item.get("startTime").and_then(|v| pgr_effect_time(v, bpm)) else {
+                                continue;
+                            };
+                            let k_end = item
+                                .get("endTime")
+                                .and_then(|v| pgr_effect_time(v, bpm))
+                                .unwrap_or(k_start);
+                            let start_v = item.get("start").and_then(|v| v.as_f64()).unwrap_or(0.) as f32;
+                            let end_v = item.get("end").and_then(|v| v.as_f64()).unwrap_or(start_v as f64) as f32;
+                            // Phigros 官方 easeType：13 = 保持起点值，14 = 立刻跳到终点值，
+                            // 15 = AnimationCurve（引擎收到的是已线性化的分段），其余是标准缓动。
+                            let ease = item.get("ease").and_then(|v| v.as_i64()).unwrap_or(0);
+                            let tween = match ease {
+                                13 => 0, // zero：整段保持起点值
+                                14 => 1, // one：整段保持终点值
+                                _ => pgr_ease_to_tween(ease),
+                            };
+                            // 时间必须严格递增：相邻段共用端点时只保留一份。
+                            if kfs.last().map_or(true, |kf| (kf.time - k_start).abs() > 1e-9) {
+                                kfs.push(Keyframe::new(k_start, start_v, tween));
+                            }
+                            if k_end > k_start {
+                                kfs.push(Keyframe::new(k_end, end_v, tween));
+                            }
+                        }
+                        if !kfs.is_empty() {
+                            uniforms.push(Box::new((key.clone(), Anim::new(kfs))));
+                        }
+                    } else if a.len() == 2 {
+                        if let (Some(x), Some(y)) = (a[0].as_f64(), a[1].as_f64()) {
+                            uniforms.push(Box::new((key.clone(), macroquad::prelude::vec2(x as f32, y as f32))));
+                        }
+                    } else if a.len() == 3 {
+                        let values: Vec<f32> = a.iter().filter_map(|v| v.as_f64().map(|n| n as f32)).collect();
+                        if values.len() == 3 {
+                            uniforms.push(Box::new((
+                                key.clone(),
+                                macroquad::prelude::vec3(values[0], values[1], values[2]),
+                            )));
+                        }
+                    } else if a.len() == 4 {
+                        let values: Vec<f32> = a.iter().filter_map(|v| v.as_f64().map(|n| n as f32)).collect();
+                        if values.len() == 4 {
+                            uniforms.push(Box::new((
+                                key.clone(),
+                                macroquad::prelude::Color::new(values[0], values[1], values[2], values[3]),
+                            )));
+                        }
+                    }
+                } else if value.is_object() {
+                    if let Some(n) = value.get("end").and_then(|v| v.as_f64()) {
+                        uniforms.push(Box::new((key.clone(), n as f32)));
+                    }
+                }
+            }
+        }
+        let textures = if is_official {
+            crate::core::official_fx::textures(&base)
+        } else {
+            Vec::new()
+        };
+        match crate::core::Effect::new_with_textures(start..end, source, uniforms, global, textures)
+        {
+            Ok(effect) => out.push(effect),
+            Err(err) => tracing::warn!("pgr effect `{base}` not built: {err:?}"),
+        }
+    }
+    tracing::info!("pgr effects: {} built", out.len());
+    out
+}
+
+pub fn parse_phigros(source: &str, extra: ChartExtra, build_effects: bool) -> Result<Chart> {
     let pgr: PgrChart = serde_json::from_str(source).with_context(|| ptl!("json-parse-failed"))?;
     let format_version = pgr.format_version;
     let max_time = *pgr
@@ -425,7 +602,17 @@ pub fn parse_phigros(source: &str, extra: ChartExtra) -> Result<Chart> {
 
     process_lines(&mut lines);
     let block_areas = parse_block_areas(pgr.block_area_list);
-    Ok(Chart::new(
+    let bpm = pgr
+        .extensions
+        .get("effectsBpm")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(202.);
+    let effects = parse_pgr_effects(
+        &serde_json::Value::Object(pgr.extensions.into_iter().collect()),
+        bpm,
+        build_effects,
+    );
+    let mut chart = Chart::new(
         pgr.offset,
         lines,
         BpmList::default(),
@@ -433,5 +620,7 @@ pub fn parse_phigros(source: &str, extra: ChartExtra) -> Result<Chart> {
         extra,
         HashMap::new(),
         block_areas,
-    ))
+    );
+    chart.extra.effects.extend(effects);
+    Ok(chart)
 }

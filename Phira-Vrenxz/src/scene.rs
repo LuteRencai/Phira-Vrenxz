@@ -9,6 +9,10 @@ pub use chapter::ChapterScene;
 mod lan_scene;
 pub use lan_scene::LanScene;
 
+// osu!mania（.osz）/ Malody（.mcz）导入，抄自 PhiraPro
+pub mod lane_import;
+pub use lane_import::import_lane_chart;
+
 mod debug;
 pub use debug::DEBUG_LISTENER;
 
@@ -504,6 +508,16 @@ pub async fn import_chart(file: File) -> Result<(LocalChart, ParseWarnings)> {
         }
         Ok(val) => Ok(val),
     }
+}
+
+/// 通用导入入口：osu!mania（.osz）/ Malody（.mcz）包会展开成多个难度，
+/// 其它压缩包照旧只有一个谱面。
+pub async fn import_chart_any(file: File) -> Result<(Vec<LocalChart>, ParseWarnings)> {
+    if lane_import::is_lane_file(&file) {
+        return lane_import::import_lane_chart(file).await;
+    }
+    let (chart, warnings) = import_chart(file).await?;
+    Ok((vec![chart], warnings))
 }
 
 pub struct LdbDisplayItem<'a> {

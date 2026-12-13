@@ -363,6 +363,11 @@ pub struct Config {
     pub chart_server_ids: std::collections::HashMap<String, i32>,
     /// 成绩上传目标服务器。
     pub use_keyboard: bool,
+    /// [实验性] 更好的键盘检测：按按键在键盘上的位置决定打屏幕哪一侧的 note
+    /// （右半键盘/小键盘打左侧，左半键盘打右侧，该侧没有就近 note 时换另一侧，
+    /// 两侧都没有就这次按键不判定）。开启后成绩不计入排行、不上传。
+    #[serde(default)]
+    pub better_keyboard: bool,
     /// [触摸板游玩] 用精确式触摸板打歌：指针钉在窗口正中、光标隐藏，
     /// 触摸板的手指按真实触点参与判定（Windows 专用，其他平台无效）。
     #[serde(default)]
@@ -606,6 +611,7 @@ impl Default for Config {
             upload_score_enabled: false,
             chart_server_ids: Default::default(),
             use_keyboard: false,
+            better_keyboard: false,
             touchpad_play: false,
             volume_music: 1.,
             volume_sfx: 1.,
@@ -852,4 +858,12 @@ impl Config {
     pub fn custom_combo_text(&self) -> &str {
         &self.custom_combo_text
     }
+}
+
+/// 音量滑条按 0~100% 显示与存储（0..1），播放时按平方曲线映射成增益。
+/// 这样 15% 大约是 -33 dB，听起来是真的小声；100% 仍然是原来的满音量。
+#[inline]
+pub fn volume_amp(v: f32) -> f32 {
+    let v = v.clamp(0., 1.);
+    v * v
 }

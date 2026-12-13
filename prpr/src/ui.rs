@@ -47,8 +47,18 @@ use std::{
     cell::RefCell,
     collections::HashMap,
     ops::{Deref, DerefMut, Range},
-    sync::atomic::{AtomicBool, AtomicU64, Ordering},
+    sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
 };
+
+/// 界面音效音量（设置页写入、按钮/切页音从这里读），与原版 Phira 一致。
+pub static UI_SFX_VOLUME: AtomicU32 = AtomicU32::new(1.0f32.to_bits());
+
+#[inline]
+fn ui_sfx_params() -> PlaySfxParams {
+    PlaySfxParams {
+        amplifier: crate::config::volume_amp(f32::from_bits(UI_SFX_VOLUME.load(Ordering::Relaxed))),
+    }
+}
 
 /// 命中帧号：每帧渲染开始时自增一次，控件在 `set` 时记录当前帧号。
 /// 只在最近一两帧里被重新布置过的控件才接受触摸，
@@ -1627,7 +1637,7 @@ thread_local! {
 pub fn button_hit() {
     UI_BTN_HITSOUND.with(|it| {
         if let Some(sfx) = it.borrow_mut().as_mut() {
-            let _ = sfx.play(PlaySfxParams::default());
+            let _ = sfx.play(ui_sfx_params());
         }
     });
 }
@@ -1635,7 +1645,7 @@ pub fn button_hit() {
 pub fn button_hit_large() {
     UI_BTN_HITSOUND_LARGE.with(|it| {
         if let Some(sfx) = it.borrow_mut().as_mut() {
-            let _ = sfx.play(PlaySfxParams::default());
+            let _ = sfx.play(ui_sfx_params());
         }
     });
 }
@@ -1643,7 +1653,7 @@ pub fn button_hit_large() {
 pub fn list_switch() {
     UI_SWITCH_SOUND.with(|it| {
         if let Some(sfx) = it.borrow_mut().as_mut() {
-            let _ = sfx.play(PlaySfxParams::default());
+            let _ = sfx.play(ui_sfx_params());
         }
     });
 }
@@ -1651,7 +1661,7 @@ pub fn list_switch() {
 pub fn play_sound() {
     UI_PLAY_SOUND.with(|it| {
         if let Some(sfx) = it.borrow_mut().as_mut() {
-            let _ = sfx.play(PlaySfxParams::default());
+            let _ = sfx.play(ui_sfx_params());
         }
     });
 }
@@ -1659,7 +1669,7 @@ pub fn play_sound() {
 pub fn back_sound() {
     UI_BACK_SOUND.with(|it| {
         if let Some(sfx) = it.borrow_mut().as_mut() {
-            let _ = sfx.play(PlaySfxParams::default());
+            let _ = sfx.play(ui_sfx_params());
         }
     });
 }
@@ -1667,7 +1677,7 @@ pub fn back_sound() {
 pub fn suspend_sound() {
     UI_SUSPEND_SOUND.with(|it| {
         if let Some(sfx) = it.borrow_mut().as_mut() {
-            let _ = sfx.play(PlaySfxParams::default());
+            let _ = sfx.play(ui_sfx_params());
         }
     });
 }
@@ -1675,7 +1685,7 @@ pub fn suspend_sound() {
 pub fn message_sound() {
     UI_MESSAGE_SOUND.with(|it| {
         if let Some(sfx) = it.borrow_mut().as_mut() {
-            let _ = sfx.play(PlaySfxParams::default());
+            let _ = sfx.play(ui_sfx_params());
         }
     });
 }

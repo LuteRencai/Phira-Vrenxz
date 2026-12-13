@@ -91,6 +91,9 @@ pub struct ResPackPage {
     emitter: Option<ParticleEmitter>,
     sfxs: Option<[Sfx; 3]>,
     last_round: u32,
+    /// 详情弹窗开着时把预览动画（弹跳 note / 粒子 / 打击音）冻结在这一刻，
+    /// 否则弹窗是半透明的，后面的预览一直在动看起来就像在闪。
+    frozen_t: Option<f32>,
 }
 
 impl ResPackPage {
@@ -163,6 +166,7 @@ impl ResPackPage {
             emitter: None,
             sfxs: None,
             last_round: u32::MAX,
+            frozen_t: None,
         })
     }
 }
@@ -316,7 +320,14 @@ impl Page for ResPackPage {
     }
 
     fn render(&mut self, ui: &mut Ui, s: &mut SharedState) -> Result<()> {
-        let t = s.t;
+        // 详情弹窗开着时冻结预览动画：弹窗半透明，后面一直在动看起来就是在闪。
+        let frozen = prpr::scene::dialog_open();
+        let t = if frozen {
+            *self.frozen_t.get_or_insert(s.t)
+        } else {
+            self.frozen_t = None;
+            s.t
+        };
 
         let mut cr = ui.content_rect();
         let d = 0.29;
@@ -447,7 +458,8 @@ impl Page for ResPackPage {
                 draw(r, &pack.note_style_mh, width * pack.note_style_mh.hold.width() / pack.note_style.hold.width());
                 let x = cr.x + 0.05;
                 if let Some(emitter) = &mut self.emitter {
-                    emitter.draw(get_frame_time());
+                    // 冻结时 dt 传 0：粒子停在原地，不会在弹窗后面继续飘
+                    emitter.draw(if frozen { 0. } else { get_frame_time() });
                 };
 
                 let inter = 1.5;
@@ -474,7 +486,10 @@ impl Page for ResPackPage {
                         emitter.emit_at(vec2(cx, line), 0., pack.info.fx_perfect());
                     }
                     if let Some(sfxs) = &mut self.sfxs {
-                        let _ = sfxs[(irnd % 3) as usize].play(PlaySfxParams::default());
+                        let _ = sfxs[(irnd % 3) as usize].play(PlaySfxParams {
+                            // 资源包试听打击音跟随「音效音量」（与原版 Phira 一致）
+                            amplifier: prpr::config::volume_amp(get_data().config.volume_sfx),
+                        });
                     }
                     self.last_round = irnd;
                 }

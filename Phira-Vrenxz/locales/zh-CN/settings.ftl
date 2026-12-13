@@ -135,6 +135,8 @@ item-opt = 激进优化
 item-opt-sub = 采用激进的优化策略，提升性能但可能导致部分谱面显示出错
 item-use-keyboard = 使用键盘游玩
 item-use-keyboard-sub = 开启后可以使用键盘进行游戏，成绩会上传到「键盘游玩排行榜」
+item-better-keyboard = 更好的键盘检测（实验性）
+item-better-keyboard-sub = 键盘右半边或小键盘打屏幕左侧的 Note，左半边打右侧；该侧没有可判的 Note 就换另一侧，两侧都没有则这次按键不判定。开启后成绩不会上传
 item-touchpad-play = 触摸板游玩
 item-touchpad-play-sub = 用精确式触摸板打歌：鼠标指针会锁在窗口正中并隐藏，触摸板的手指直接参与判定（仅 Windows）
 item-particle = 粒子效果
@@ -279,7 +281,7 @@ tutorial-start = 开始教程
 tutorial-load-failed = 加载新手教程失败
 
 about-update-log =
-  版本号：V1.3.31
+  版本号：V1.3.32Pro Beta
   更新内容：
   1.修复一点点bug
   2.又加了一点点神秘的设置
@@ -393,7 +395,7 @@ sx-upload-warning = 打开后被封后果自负。
 sx-cancel = 取消
 sx-confirm-enable = 确认开启
 sx-upload-score = 上传成绩
-sx-upload-score-sub = 开启后成绩将上传至服务器，被封后果自负
+sx-upload-score-sub = 开启后成绩将自动上传至服务器
 sx-lan = 局域网联机
 sx-lan-sub = 实验性：同一局域网内建房/加入，支持传谱与准备
 sx-enter = 进入

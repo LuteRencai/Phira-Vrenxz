@@ -15,7 +15,7 @@ impl BlockAudio {
         *self = Self::default();
     }
 
-    pub(crate) fn sync(&mut self, music: &mut sasa::Music, touching: bool) {
+    pub(crate) fn sync(&mut self, music: &mut sasa::Music, touching: bool, base_volume: f32) {
         // Phira-Pro uses sasa's try_set_low_pass_filter(cutoff, q, seconds);
         // this workspace pins an older sasa (rev e76229b) whose Music only
         // exposes set_low_pass(f32) — and that API is a 0..=1 one-pole
@@ -24,17 +24,20 @@ impl BlockAudio {
         // Official "volume drops inside noise area" semantics are reproduced
         // with set_amplifier (0.35 on entry, 1.0 on release); keep the
         // low-pass at 0 (all-pass).
+        //
+        // 乘上设置里的「音乐音量」：set_amplifier 是绝对增益，早先写死 1.0 会把
+        // 用户调好的音量顶回满音量（0.15 设置照样巨响），这里只保留 0.35 的相对压制。
         self.sync_with(touching, |_cutoff, _seconds| {
-            let amp = if touching { 0.35 } else { 1.0 };
+            let amp = base_volume * if touching { 0.35 } else { 1.0 };
             music.set_amplifier(amp).is_ok() && music.set_low_pass(0.0).is_ok()
         });
     }
 
-    pub(crate) fn suspend(&mut self, music: &mut sasa::Music) {
+    pub(crate) fn suspend(&mut self, music: &mut sasa::Music, base_volume: f32) {
         if self.used {
             self.reset();
         }
-        self.sync(music, false);
+        self.sync(music, false, base_volume);
     }
 
     fn sync_with(&mut self, touching: bool, send: impl FnOnce(Option<f32>, f32) -> bool) {

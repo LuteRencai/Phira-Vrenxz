@@ -105,6 +105,11 @@ pub struct Login {
     btn_forget_pwd: RectButton,
     btn_srv: DRectButton,
     use_local: bool,
+    /// 当前这次登录/注册实际走的是不是 PV 服。
+    ///
+    /// 不能等回调时再读 `use_local`：面板上的服务器开关在请求途中被点一下，
+    /// 就会把「PV 号」记成官方号（存档里 PV 账号的 local 就变 false 了）。
+    pending_local: bool,
 
     t_email: String,
     t_pwd: String,
@@ -228,6 +233,7 @@ impl Login {
             btn_srv: DRectButton::new().with_radius(0.012).with_elevation(0.004),
             // 默认走官方；PHIRA_LOGIN_LOCAL=1 可直接以 PV 服务器状态打开（截图/调试用）。
             use_local: std::env::var_os("PHIRA_LOGIN_LOCAL").is_some(),
+            pending_local: false,
 
             t_email: String::new(),
             t_pwd: String::new(),
@@ -422,6 +428,7 @@ impl Login {
 
     #[inline]
     fn start(&mut self, desc: &'static str, future: impl Future<Output = Result<Option<User>>> + Send + 'static) {
+        self.pending_local = false;
         self.task = Some((desc, Task::new(future)));
     }
 
@@ -556,6 +563,8 @@ impl Login {
             }
             Ok(None)
         });
+        // start() 会把标记清掉，这里补上本次实际走的是哪边
+        self.pending_local = local;
         None
     }
 
@@ -860,6 +869,8 @@ impl Login {
             }
             Ok(Some(me))
         });
+        // start() 会把标记清掉，这里补上本次实际走的是哪边
+        self.pending_local = local;
     }
 
     pub fn update(&mut self, t: f32) -> Result<()> {
@@ -960,7 +971,7 @@ impl Login {
                         } else {
                             if let Some(user) = user {
                                 // PV 服账号的 id 是自建服自己的编号，不能拿去查 Phira 官方用户表
-                                let local = self.use_local && matches!(*action, "login" | "register");
+                                let local = self.pending_local && matches!(*action, "login" | "register");
                                 if !local {
                                     UserManager::request(user.id);
                                 }

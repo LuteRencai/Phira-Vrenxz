@@ -49,6 +49,7 @@ pub use realtime_playlist::{find_cfg_file, is_cfg_file, BeatSwitch, PlaylistCfg,
 
 mod effect;
 pub use effect::{Effect, Uniform};
+pub mod official_fx;
 
 mod line;
 pub use line::{GifFrames, JudgeLine, JudgeLineCache, JudgeLineKind, UIElement};

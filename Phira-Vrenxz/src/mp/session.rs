@@ -133,7 +133,8 @@ impl MpSession {
                 it.borrow_mut().create_music(
                     clip,
                     sasa::MusicParams {
-                        amplifier: BGM_VOLUME,
+                        // 多人页背景乐跟随「BGM 音量」，只保留 0.1 的整体压制
+                        amplifier: prpr::config::volume_amp(crate::get_data().config.volume_bgm) * BGM_VOLUME,
                         loop_mix_time: 2.0,
                         command_buffer_size: 64,
                         ..Default::default()
@@ -814,6 +815,10 @@ impl MpSession {
 
     fn launch_play_scene(&mut self) -> Result<()> {
         let client = self.state.client();
+        // 游玩界面的实时排名：开局登记一份名单
+        if let Some(c) = &client {
+            crate::mp::live_rank::begin(std::sync::Arc::clone(c));
+        }
         if let Some((uuid, _)) = self.state.local_chart.clone() {
             self.scene_task = SongScene::global_launch(
                 None,

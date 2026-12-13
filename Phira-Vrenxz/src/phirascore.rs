@@ -173,7 +173,7 @@ async fn query_async(query: &str) -> Result<B30> {
         bail!("先填 Phira 用户 ID 或用户名");
     }
     let client = reqwest::Client::builder()
-        .user_agent("Phira-Vrenxz/1.3.31PRO")
+        .user_agent("Phira-Vrenxz/1.3.32Pro")
         .timeout(std::time::Duration::from_secs(20))
         .build()?;
 

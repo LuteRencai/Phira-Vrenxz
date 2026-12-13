@@ -901,6 +901,23 @@ impl Editor {
         let (w, h, gap) = (0.2, 0.062, 0.01);
         let radius = 0.016;
         let y = -ui.top + 0.026;
+        // 工具条底衬：整条工具条下面铺一层从底边淡出的黑幕。编辑器是叠在页面上的，
+        // 不压一层的话按钮会和页面自己的底栏（角色页的「位置 / 完成」之类）糊在一起，
+        // 看起来像 UI 叠在一起。
+        {
+            let band_bottom = -ui.top - 0.002;
+            let band_top = y + h * 3. + 0.008 * 2. + 0.026;
+            let band = Rect::new(-1., band_bottom, 2., band_top - band_bottom);
+            ui.fill_rect(
+                band,
+                (
+                    Color::new(0., 0., 0., 0.72),
+                    (0., band_bottom),
+                    Color::new(0., 0., 0., 0.),
+                    (0., band_top),
+                ),
+            );
+        }
         let page_labels = [
             tl!("hud-page-home"),
             tl!("hud-page-library"),

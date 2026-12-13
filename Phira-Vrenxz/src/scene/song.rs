@@ -164,7 +164,8 @@ fn create_music(clip: AudioClip) -> Result<Music> {
         it.borrow_mut().create_music(
             clip,
             MusicParams {
-                amplifier: 0.7,
+                // 试听音量跟随「音乐音量」（原版 Phira 为 volume_music * 0.7）
+                amplifier: prpr::config::volume_amp(get_data().config.volume_music) * 0.7,
                 loop_mix_time: 0.,
                 ..Default::default()
             },
@@ -1477,17 +1478,22 @@ impl SongScene {
         let local_path = local_path.to_owned();
 
         let cfg = &get_data().config;
-        let rated = cfg.upload_score_enabled && !cfg.arcaea_judgement && !cfg.fnf_judgement && !cfg.full_screen_judge;
+        let rated = cfg.upload_score_enabled
+            && !cfg.arcaea_judgement
+            && !cfg.fnf_judgement
+            && !cfg.full_screen_judge
+            // 「更好的键盘检测」是实验性判定辅助，开启后一律不上传成绩。
+            && !cfg.better_keyboard;
         if !rated && can_rated && mode == GameMode::Normal {
             show_message(tl!("warn-unrated")).warn();
         }
         let update_fn = client.and_then(|mut client| {
-            let live = client.blocking_state().unwrap().live;
             let token = get_data().tokens.as_ref().map(|it| it.0.clone()).unwrap();
             let addr = get_data().config.mp_address.clone();
             let mut reconnect_task: Option<Task<Result<phira_mp_client::Client>>> = None;
-            let update_fn: Option<UpdateFn> = if live {
-                Some(Box::new({
+            // 判定事件一直上报：服务端会转发给房里其他人，用于实时排名。
+            // 触摸轨迹只在 live 房间（有观战者）才发，省带宽。
+            let update_fn: Option<UpdateFn> = Some(Box::new({
                     let mut touch_ids: HashMap<u64, i8> = HashMap::new();
                     let mut touch_last_update: HashMap<i8, f32> = HashMap::new();
                     let mut touches: VecDeque<TouchFrame> = VecDeque::new();
@@ -1518,6 +1524,8 @@ impl SongScene {
                                 reconnect_task = None;
                             }
                         }
+                        // 触摸轨迹只给观战用，live 房间才需要
+                        if client.blocking_is_live() {
                         let points: Vec<_> = Judge::get_touches()
                             .into_iter()
                             .filter_map(|it| {
@@ -1554,6 +1562,7 @@ impl SongScene {
                             client.blocking_send(ClientCommand::Touches { frames }).unwrap();
                             last_send_touch_time = t as f32;
                         }
+                        }
                         judges.extend(judge.judgements.borrow_mut().drain(..).map(|it| JudgeEvent {
                             time: it.0 as f32,
                             line_id: it.1 as i32,
@@ -1571,15 +1580,12 @@ impl SongScene {
                                 }
                             },
                         }));
-                        if judges.len() > 10 || judges.front().is_some_and(|it| it.time + 0.6 < t as f32) {
+                        if judges.len() > 10 || judges.front().is_some_and(|it| it.time + 0.35 < t as f32) {
                             let judges = Arc::new(judges.drain(..).collect());
                             client.blocking_send(ClientCommand::Judges { judges }).unwrap();
                         }
                     }
-                }))
-            } else {
-                None
-            };
+                }));
             update_fn
         });
 
@@ -1588,6 +1594,8 @@ impl SongScene {
             move |stats: FinishedStats| -> Result<()> {
 
                 *LAST_MP_FINISH.lock().unwrap() = Some(stats);
+                // 交卷即撤掉游玩界面的实时排名面板
+                crate::mp::live_rank::end();
                 let new_rec = SimpleRecord {
                     score: stats.score as i32,
                     accuracy: stats.accuracy,
@@ -1692,10 +1700,18 @@ impl SongScene {
                 historic_best: record.map_or(0, |it| it.score as u32),
             });
             let upload_local_path = local_path.to_string();
+            // [判定预设] 只有 Phigros / Phira 两套官方判定窗口的局才算“正常成绩”：
+            // 内置（Default）和自定义窗口都能随手改 Perfect/Good/Bad 窗口，等于改判定刷分，
+            // 这种局连上传入口都不给（结算页也就不会有成绩上榜）。
+            let judge_ok = matches!(
+                config.judge_preset,
+                prpr::config::JudgePreset::Phigros | prpr::config::JudgePreset::Phira
+            );
             // 内置谱面没有服务器 id，也不存在可压缩的本地目录 —— 直接不上传，
             // 否则会拿 `builtin:` 拼磁盘路径，在 Windows 上炸出 os error 123。
             let upload_fn: Option<UploadFn> = if can_rated
                 && config.upload_score_enabled
+                && judge_ok
                 && !config.arcaea_judgement
                 && !config.fnf_judgement
                 && !config.full_screen_judge

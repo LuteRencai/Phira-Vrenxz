@@ -95,6 +95,15 @@ fn ensure_upload_allowed() -> Result<()> {
     if data.config.offline_mode {
         anyhow::bail!("offline mode: score uploading is disabled");
     }
+    // [判定预设] 只认 Phigros / Phira 两套官方判定窗口：
+    // 内置（Default）与“自定义窗口”都能改 Perfect/Good/Bad 窗口，等于改判定刷分，
+    // 这种局一律不给上传（调用方 song.rs 早已不给上传入口，这里再兜一层）。
+    if !matches!(
+        data.config.judge_preset,
+        prpr::config::JudgePreset::Phigros | prpr::config::JudgePreset::Phira
+    ) {
+        anyhow::bail!("judge preset must be Phira or Phigros to upload scores");
+    }
     Ok(())
 }
 

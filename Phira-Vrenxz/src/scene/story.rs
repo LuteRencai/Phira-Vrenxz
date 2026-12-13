@@ -13,6 +13,7 @@ use prpr::{
 use sasa::{AudioClip, AudioManager, Music, MusicParams, PlaySfxParams, Sfx};
 use std::sync::Arc;
 
+use crate::get_data;
 use crate::icons::Icons;
 
 /// 剧情背景 slash.png（编译期内嵌，避免运行时读取 assets 失败）。
@@ -86,7 +87,9 @@ impl StoryScene {
 
     fn play_msg(&mut self) {
         if let Some(sfx) = &mut self.msg_sfx {
-            let _ = sfx.play(PlaySfxParams::default());
+            let _ = sfx.play(PlaySfxParams {
+                amplifier: prpr::config::volume_amp(get_data().config.volume_sfx),
+            });
         }
     }
 
@@ -124,7 +127,8 @@ impl Scene for StoryScene {
                     match audio.create_music(
                         clip,
                         MusicParams {
-                            amplifier: 1.0,
+                            // 剧情背景乐跟随「BGM 音量」
+                            amplifier: prpr::config::volume_amp(get_data().config.volume_bgm),
                             loop_mix_time: 0.0,
                             ..Default::default()
                         },

@@ -635,7 +635,7 @@ impl GameScene {
         let format = Self::infer_chart_format(info, &bytes);
         let chart = match format {
             ChartFormat::Pec => crate::parse::parse_pec(&String::from_utf8_lossy(&bytes), ChartExtra::default())?,
-            ChartFormat::Pgr => crate::parse::parse_phigros(&String::from_utf8_lossy(&bytes), ChartExtra::default())?,
+            ChartFormat::Pgr => crate::parse::parse_phigros(&String::from_utf8_lossy(&bytes), ChartExtra::default(), false)?,
             ChartFormat::Rpe => crate::parse::parse_rpe_with(
                 &String::from_utf8_lossy(&bytes),
                 fs,
@@ -649,6 +649,11 @@ impl GameScene {
     }
 
     pub async fn load_chart_bytes(fs: &mut dyn FileSystem, info: &ChartInfo) -> Result<Vec<u8>> {
+        let bytes = Self::load_raw_chart_bytes(fs, info).await?;
+        Ok(crate::parse::normalize_chart_bytes(bytes))
+    }
+
+    async fn load_raw_chart_bytes(fs: &mut dyn FileSystem, info: &ChartInfo) -> Result<Vec<u8>> {
         if let Ok(bytes) = fs.load_file(&info.chart).await {
             return Ok(bytes);
         }
@@ -706,7 +711,7 @@ impl GameScene {
         let format = Self::infer_chart_format(info, &bytes);
         let mut chart = match format {
             ChartFormat::Rpe => parse_rpe(&String::from_utf8_lossy(&bytes), fs, extra, info.use_rpe_170_speed.unwrap_or_default()).await,
-            ChartFormat::Pgr => parse_phigros(&String::from_utf8_lossy(&bytes), extra),
+            ChartFormat::Pgr => parse_phigros(&String::from_utf8_lossy(&bytes), extra, true),
             ChartFormat::Pec => parse_pec(&String::from_utf8_lossy(&bytes), extra),
             ChartFormat::Pbc => {
                 let mut r = BinaryReader::new(Cursor::new(&bytes));
@@ -1069,7 +1074,7 @@ impl GameScene {
             res.audio.create_music(
                 res.music.clone(),
                 MusicParams {
-                    amplifier: res.config.volume_music as _,
+                    amplifier: crate::config::volume_amp(res.config.volume_music) as _,
                     playback_rate: res.config.speed as _,
                     ..Default::default()
                 },
@@ -1567,12 +1572,10 @@ impl GameScene {
         }
 
         // 手指 / 按下中的鼠标位置：屏幕 (x, y) → 谱面坐标 (x, -y)
-        // [必须按住] 只认真正按下的触点：桌面端悬停的鼠标指针不再算作手指，
-        // 松开鼠标 / 抬起手指即视为「没按住」，交给下面的 idle 判定强制暂停。
-        let points: Vec<Vector> = crate::judge::Judge::get_touches()
-            .iter()
-            .map(|it| Vector::new(it.position.x, -it.position.y))
-            .collect();
+        // [必须按住] 只认真正按下的触点：桌面端悬停的鼠标指针不算手指，松开鼠标 /
+        // 抬起手指才算「没按住」。取的是持久输入状态，手指停在原地也依然算按住
+        // （按「本帧触摸事件」判断会在触点静止时误判成松手，按住不动也会被暂停）。
+        let points: Vec<Vector> = crate::judge::Judge::held_points();
 
         // 碰噪域扣血：把指针变换进噪域自身坐标系做矩形判定
         const GRACE: f64 = 0.6;
@@ -1602,8 +1605,8 @@ impl GameScene {
         let no_pointer_env = std::env::var_os("PHIRA_RENDER_MODE").is_some();
         if points.is_empty() && !self.res.config.offline_mode && !no_pointer_env {
             self.noise_idle += get_frame_time().min(0.1);
-            // PC 上鼠标一出去就停（0.1s 缓冲防抖），手机上松手 0.4s 才停
-            let limit = if cfg!(target_os = "android") { 0.4 } else { 0.10 };
+            // PC 上松手 0.2s 停（留一帧卡顿的余量，避免掉帧被当成松手），手机上松手 0.4s 才停
+            let limit = if cfg!(target_os = "android") { 0.4 } else { 0.2 };
             if self.noise_idle > limit {
                 self.noise_idle = 0.;
                 self.pause_need_blur = true;
@@ -1709,7 +1712,7 @@ impl GameScene {
                 )
             };
             if res.config.show_watermark {
-                let wm_label = format!("Phira-Vrenxz v{}", "1.3.31PRO");
+                let wm_label = format!("Phira-Vrenxz v{}", "1.3.32Pro");
                 ui.text(&wm_label)
                     .pos(pause_center.x + 0.08 + wdx, pause_center.y + wdy)
                     .anchor(0., 0.5)
@@ -1720,7 +1723,7 @@ impl GameScene {
 
             // 瀹炴椂甯х巼锛氭樉绀哄湪鐗堟湰姘村嵃姝ｄ笅鏂癸紙鎸囨暟骞虫粦锛岀ǔ瀹氭樉绀猴級
             if res.config.show_fps && self.fps_smooth > 0.0 {
-                let wm_label = format!("Phira-Vrenxz v{}", "1.3.31PRO");
+                let wm_label = format!("Phira-Vrenxz v{}", "1.3.32Pro");
                 let wm_h = ui.text(&wm_label).size(0.4 * wk).measure().h;
                 ui.text(format!("FPS {:.0}", self.fps_smooth))
                     .pos(pause_center.x + 0.08 + wdx, pause_center.y + wdy + wm_h / 2. + 0.02 * wk)
@@ -2333,7 +2336,7 @@ impl GameScene {
                     self.music = res.audio.create_music(
                         res.music.clone(),
                         MusicParams {
-                            amplifier: res.config.volume_music as _,
+                            amplifier: crate::config::volume_amp(res.config.volume_music) as _,
                             playback_rate: res.config.speed as _,
                             ..Default::default()
                         },
@@ -3409,11 +3412,15 @@ impl Scene for GameScene {
         }
         // [噪域] 官方 JudgeControl 手势过渡：手指落入生效噪域 → BGM 低通滤波（音量减小感）+ SFX 反馈
         if tm.paused() || self.pause_rewind.is_some() {
-            self.block_audio.suspend(&mut self.music);
+            self.block_audio.suspend(
+                &mut self.music,
+                crate::config::volume_amp(self.res.config.volume_music),
+            );
         } else {
             self.block_audio.sync(
                 &mut self.music,
                 !self.res.config.block_area_simple && matches!(self.state, State::Playing) && !self.chart.blocked_touches.is_empty(),
+                crate::config::volume_amp(self.res.config.volume_music),
             );
         }
         if let Some(update) = &mut self.update_fn {
@@ -3718,6 +3725,8 @@ impl Scene for GameScene {
 
     fn render(&mut self, tm: &mut TimeManager, ui: &mut Ui) -> Result<()> {
         let pf_t0 = std::time::Instant::now();
+        // 全局每帧钩子：拿到本局实时 Judge（多人游玩界面的实时排名用）
+        crate::scene::fire_global_frame(&self.judge);
         let pf = pf_on();
         if self.res.config.show_fps || self.res.config.show_avg_fps {
             let current_time = tm.real_time();
@@ -3882,6 +3891,11 @@ impl Scene for GameScene {
                         .as_ref()
                         .map(|it| it.output())
                         .or(res.camera.render_target),
+                    // [宽高比锁定] 必须和血条/UI 一样锁到谱面游玩区域：viewport=None 时
+                    // NDC 全幅铺满窗口尺寸的离屏 target，而 chart 是画在 LetterBox 后的
+                    // chart_target_vp 里，两边宽高比不同 → 每打一个 note 弹出来的
+                    // 打击特效（粒子/方块）就被拉成窗口比例、还偏到谱面外面去。
+                    viewport: chart_target_vp,
                     ..Default::default()
                 });
                 res.emitter.draw(dt);

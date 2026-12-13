@@ -525,8 +525,14 @@ impl CharacterPage {
 
         let top = inner.y + 0.062;
         let avail = inner.bottom() - top;
-        let row_h = ((avail - 0.24) / 6.).clamp(0.075, 0.115);
-        let panel_h = (avail - row_h * 6.).max(0.16);
+        // 简介面板先拿三成高度，剩下六行（角色/名字/Artist/Designer/立绘/位置）再均分。
+        // 关键是两者加起来恒等于 avail：以前行高有 0.075 的下限、面板有 0.16 的下限，
+        // 卡片一矮（宽屏手机）就顶出去，立绘/位置会压到简介框和「完成」上。
+        let n_rows = 6.;
+        let mut panel_h = (avail * 0.30).clamp(0.10, 0.26);
+        let mut row_h = ((avail - panel_h) / n_rows).max(0.03);
+        panel_h = (avail - row_h * n_rows).max(0.06);
+        row_h = ((avail - panel_h) / n_rows).max(0.03);
         let mut y = top;
 
         let role = c.display_name().to_owned();

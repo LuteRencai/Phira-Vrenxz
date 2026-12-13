@@ -72,3 +72,6 @@ mp-local*
 
 # phi-plugin 参考源码（不随游戏发布）
 third_party/
+
+# 本地构建产物（不随仓库发布）
+/dist_ios/

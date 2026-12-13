@@ -997,9 +997,9 @@ impl AudioList {
     pub fn new() -> Self {
         Self {
             adjust_btn: DRectButton::new(),
-            music_slider: Slider::new(0.0..2.0, 0.05),
-            sfx_slider: Slider::new(0.0..2.0, 0.05),
-            bgm_slider: Slider::new(0.0..2.0, 0.05),
+            music_slider: Slider::new(0.0..1.0, 0.01),
+            sfx_slider: Slider::new(0.0..1.0, 0.01),
+            bgm_slider: Slider::new(0.0..1.0, 0.01),
             cali_btn: DRectButton::new(),
             #[cfg(not(target_os = "android"))]
             preferred_sample_rate_btn: DRectButton::new(),
@@ -1026,6 +1026,8 @@ impl AudioList {
             return Ok(wt);
         }
         if let wt @ Some(_) = self.sfx_slider.touch(touch, t, &mut config.volume_sfx) {
+            // 界面按钮/切页音效实时跟随音效音量（与原版 Phira 一致）
+            prpr::ui::UI_SFX_VOLUME.store(config.volume_sfx.to_bits(), Ordering::Relaxed);
             return Ok(wt);
         }
         let old = config.volume_bgm;
@@ -1093,15 +1095,15 @@ impl AudioList {
         }
         item! {
             render_title(ui, tl!("item-music"), None);
-            self.music_slider.render(ui, rr, t, config.volume_music, format!("{:.2}", config.volume_music));
+            self.music_slider.render(ui, rr, t, config.volume_music, format!("{:.0}%", config.volume_music * 100.));
         }
         item! {
             render_title(ui, tl!("item-sfx"), None);
-            self.sfx_slider.render(ui, rr, t, config.volume_sfx, format!("{:.2}", config.volume_sfx));
+            self.sfx_slider.render(ui, rr, t, config.volume_sfx, format!("{:.0}%", config.volume_sfx * 100.));
         }
         item! {
             render_title(ui, tl!("item-bgm"), None);
-            self.bgm_slider.render(ui, rr, t, config.volume_bgm, format!("{:.2}", config.volume_bgm));
+            self.bgm_slider.render(ui, rr, t, config.volume_bgm, format!("{:.0}%", config.volume_bgm * 100.));
         }
         item! {
             render_title(ui, tl!("item-cali"), None);

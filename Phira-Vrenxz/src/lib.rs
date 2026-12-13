@@ -111,7 +111,7 @@ static CACHE_DIR: Mutex<Option<String>> = Mutex::new(None);
 pub static mut DATA: Option<Data> = None;
 
 /// UI 显示版本（协议版本仍用 CARGO_PKG_VERSION）
-pub const APP_VERSION: &str = "1.3.31PRO";
+pub const APP_VERSION: &str = "1.3.32Pro";
 static CRASH_SCENE_SHOWN: AtomicBool = AtomicBool::new(false);
 
 /// 拖拽导入谱面完成后置位，主场景 update 消费后刷新内存谱面列表（与手动导入一致）。
@@ -285,12 +285,14 @@ async fn import_dropped_chart(path: String) {
             return;
         }
     };
-    match scene::import_chart(file).await {
-        Ok((chart, warnings)) => {
-            eprintln!("[drop-debug] import ok: {}", chart.info.name);
+    match scene::import_chart_any(file).await {
+        Ok((charts, warnings)) => {
+            for chart in &charts {
+                eprintln!("[drop-debug] import ok: {}", chart.info.name);
+            }
             {
                 let data = get_data_mut();
-                data.charts.push(chart);
+                data.charts.extend(charts);
             }
             let _ = save_data();
             DROPPED_IMPORT_DIRTY.store(true, Ordering::Relaxed);
@@ -558,6 +560,7 @@ async fn the_main() -> Result<()> {
     set_data(data);
     plugins::init();
     prpr::scene::GLOBAL_OVERLAY.with(|f| *f.borrow_mut() = Some(crate::plugins::render_global));
+    prpr::scene::GLOBAL_FRAME.with(|f| *f.borrow_mut() = Some(crate::mp::live_rank::frame));
     sync_data();
     save_data()?;
 
@@ -932,6 +935,32 @@ async fn the_main() -> Result<()> {
             30.0
         } else {
             get_data().config.fps_limit as f32
+        };
+        // 模态弹窗是一整块半透明遮罩。关掉垂直同步时界面能跑到 1000+ fps，
+        // 呈现和桌面合成器抢跑，合成出来的画面偶尔会把「页面」和「页面+遮罩」
+        // 叠进同一帧 —— 看着就是弹窗后面的页面整片忽明忽暗。弹窗期间临时把帧率
+        // 压到 60 并打开垂直同步，关掉弹窗再按用户的设置恢复。
+        let dialog_open = prpr::scene::dialog_open();
+        {
+            use std::sync::atomic::{AtomicU8, Ordering};
+            static FORCED_VSYNC: AtomicU8 = AtomicU8::new(0);
+            if dialog_open {
+                if FORCED_VSYNC.swap(1, Ordering::Relaxed) != 1 {
+                    prpr::set_swap_interval(1);
+                }
+            } else if FORCED_VSYNC.swap(0, Ordering::Relaxed) == 1 {
+                let c = &get_data().config;
+                prpr::set_swap_interval(if c.vsync && !c.eff_vsync_off() { 1 } else { 0 });
+            }
+        }
+        let limit = if dialog_open {
+            if limit <= 0.0 {
+                60.0
+            } else {
+                limit.min(60.0)
+            }
+        } else {
+            limit
         };
         let t_sleep_start = tm.real_time();
         if limit > 0.0 {

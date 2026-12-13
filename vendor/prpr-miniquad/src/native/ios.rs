@@ -54,9 +54,36 @@ impl crate::native::NativeDisplay for IosDisplay {
     fn set_window_size(&mut self, _new_width: u32, _new_height: u32) {}
     fn set_fullscreen(&mut self, _fullscreen: bool) {}
     fn clipboard_get(&mut self) -> Option<String> {
-        None
+        // UIPasteboard 是系统剪贴板；取不到（空 / 没有文本）就返回 None，
+        // 让上层「粘贴」按钮什么都别插。
+        unsafe {
+            let pasteboard: ObjcId = msg_send![class!(UIPasteboard), generalPasteboard];
+            if pasteboard.is_null() {
+                return None;
+            }
+            let text: ObjcId = msg_send![pasteboard, string];
+            if text.is_null() {
+                return None;
+            }
+            let out = nsstring_to_string(text);
+            if out.is_empty() {
+                None
+            } else {
+                Some(out)
+            }
+        }
     }
-    fn clipboard_set(&mut self, _data: &str) {}
+    fn clipboard_set(&mut self, data: &str) {
+        unsafe {
+            let pasteboard: ObjcId = msg_send![class!(UIPasteboard), generalPasteboard];
+            if pasteboard.is_null() {
+                return;
+            }
+            // str_to_nsstring 内部已经 autorelease，这里不要再 release
+            let text = str_to_nsstring(data);
+            let _: () = msg_send![pasteboard, setString: text];
+        }
+    }
     fn as_any(&mut self) -> &mut dyn std::any::Any {
         self
     }

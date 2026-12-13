@@ -65,7 +65,7 @@ pub fn play_sfx(sfx: &mut Sfx, config: &Config) {
         return;
     }
     let _ = sfx.play(PlaySfxParams {
-        amplifier: config.volume_sfx,
+        amplifier: crate::config::volume_amp(config.volume_sfx),
     });
 }
 
@@ -75,7 +75,7 @@ pub fn play_noise_sfx(res: &mut Resource) {
         return;
     }
     let _ = res.sfx_click.play(PlaySfxParams {
-        amplifier: res.config.volume_sfx * 0.5,
+        amplifier: crate::config::volume_amp(res.config.volume_sfx) * 0.5,
     });
 }
 
@@ -436,6 +436,38 @@ struct TouchStatus {
     touches: Vec<Touch>,
     key_delta: i32,
     keys_down: u32,
+    /// 这一帧里每次按下的键位于键盘的哪一侧（配合「更好的键盘检测」）。
+    /// 与 `keys_down` 一一对应；取不到时按「任意」处理。
+    key_sides: Vec<KeySide>,
+}
+
+/// 按键在物理键盘上的位置分区，用于「更好的键盘检测」。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum KeySide {
+    /// 键盘左半边
+    Left,
+    /// 键盘右半边
+    Right,
+    /// 小键盘（数字键区）
+    Numpad,
+    /// 分不出左右（空格、方向键、未知键等），沿用原来的「全谱最早」逻辑
+    Any,
+}
+
+/// 把键码映射到键盘分区：主键区左半（QWERT/ASDFG/ZXCVB + 1~5）、
+/// 右半（YUIOP/HJKL/NM + 6~0）、小键盘（数字区）。
+pub(crate) fn key_side_of(keycode: KeyCode) -> KeySide {
+    use KeyCode::*;
+    match keycode {
+        Kp0 | Kp1 | Kp2 | Kp3 | Kp4 | Kp5 | Kp6 | Kp7 | Kp8 | Kp9 | KpDecimal | KpDivide | KpMultiply
+        | KpSubtract | KpAdd | KpEnter | KpEqual => KeySide::Numpad,
+        Q | W | E | R | T | A | S | D | F | G | Z | X | C | V | B | Key1 | Key2 | Key3 | Key4 | Key5 | Tab
+        | CapsLock | LeftShift | LeftControl | LeftAlt | LeftSuper => KeySide::Left,
+        Y | U | I | O | P | H | J | K | L | N | M | Key6 | Key7 | Key8 | Key9 | Key0 | Minus | Equal
+        | LeftBracket | RightBracket | Backslash | Semicolon | Apostrophe | Comma | Period | Slash
+        | RightShift | RightControl | RightAlt | RightSuper | Backspace | Enter => KeySide::Right,
+        _ => KeySide::Any,
+    }
 }
 
 static SUBSCRIBER_ID: Lazy<usize> = Lazy::new(register_input_subscriber);
@@ -463,6 +495,50 @@ fn touch_phase_code(phase: TouchPhase) -> u8 {
 
 pub fn take_wheel() -> (f32, f32) {
     WHEEL.with(|it| mem::take(&mut *it.borrow_mut()))
+}
+
+/// 一次按键里挑出一条可判的 note（时间最早者）。
+///
+/// * `left == Some(true)`：只找屏幕左半边的 note；`Some(false)`：只找右半边；
+/// * `left == None`：不区分左右（原来的键盘判定）。
+/// * 只考虑仍在 Bad 窗口内、且不是 Hold 尾段的 Click / Hold 头。
+fn pick_key_note(
+    chart: &mut Chart,
+    notes: &mut [(Vec<u32>, usize)],
+    t: f64,
+    spd: f64,
+    left: Option<bool>,
+    limit_good: f64,
+    limit_bad: f64,
+) -> Option<(usize, u32)> {
+    let mut best: Option<(usize, u32, f64)> = None;
+    for (line_id, (line, (idx, st))) in chart.lines.iter_mut().zip(notes.iter_mut()).enumerate() {
+        for id in idx[*st..].iter().cloned() {
+            let Some(note) = line.notes.get_mut(id as usize) else { continue };
+            if !matches!(note.judge, JudgeStatus::NotJudged) {
+                continue;
+            }
+            if !matches!(note.kind, NoteKind::Click | NoteKind::Hold { .. }) {
+                continue;
+            }
+            let window = if matches!(note.kind, NoteKind::Click) { limit_bad } else { limit_good };
+            if ((t - note.time) / spd).abs() > window {
+                continue;
+            }
+            if let Some(left) = left {
+                let x = &mut note.object.translation.0;
+                x.set_time(t);
+                if (x.now() < 0.) != left {
+                    continue;
+                }
+            }
+            let key = *note.time.not_nan();
+            if best.as_ref().map_or(true, |it| key < it.2) {
+                best = Some((line_id, id, key));
+            }
+        }
+    }
+    best.map(|(line_id, id, _)| (line_id, id))
 }
 
 impl Judge {
@@ -688,6 +764,35 @@ impl Judge {
         })
     }
 
+    /// [噪域模式] 当前「真正按住」的触点位置（谱面坐标，y 已取反，和 Note / 噪域同一套）。
+    ///
+    /// 这里必须看**持久输入状态**，不能看「本帧触摸事件」：手指或鼠标停在原地时，
+    /// 系统不会每帧都发触摸事件，按事件判断就会得出「没按住」，于是按住不动也会被
+    /// 强制暂停。桌面端左键按住算一根手指（触摸板游玩时针被钉在正中，不算）。
+    pub fn held_points() -> Vec<Vector> {
+        let tr = Self::touch_transform(false, false);
+        let mut touches: Vec<Touch> = touches()
+            .into_iter()
+            .filter(|it| !matches!(it.phase, TouchPhase::Ended | TouchPhase::Cancelled))
+            .collect();
+        if !crate::touchpad::play_mode() && is_mouse_button_down(MouseButton::Left) {
+            let (x, y) = mouse_position();
+            touches.push(Touch {
+                id: button_to_id(MouseButton::Left),
+                phase: TouchPhase::Moved,
+                position: vec2(x, y),
+                time: f64::NEG_INFINITY,
+            });
+        }
+        touches
+            .into_iter()
+            .map(|mut it| {
+                tr(&mut it);
+                Vector::new(it.position.x, -it.position.y)
+            })
+            .collect()
+    }
+
     pub fn update(&mut self, res: &mut Resource, chart: &mut Chart, bad_notes: &mut Vec<BadNote>) {
         self.sync_notes(chart);
         if res.config.autoplay() || res.config.noise_zone() {
@@ -756,15 +861,15 @@ impl Judge {
                 })
                 .collect()
         };
-        let (events, keys_down, key_delta) = if replay_mode {
-            (Vec::new(), 0, 0)
+        let (events, keys_down, key_delta, key_sides) = if replay_mode {
+            (Vec::new(), 0, 0, Vec::new())
         } else { TOUCHES.with(|it| {
             let guard = it.borrow();
             let events = guard.touches.clone();
             if res.config.use_keyboard {
-                (events, guard.keys_down, guard.key_delta)
+                (events, guard.keys_down, guard.key_delta, guard.key_sides.clone())
             } else {
-                (events, 0, 0)
+                (events, 0, 0, Vec::new())
             }
         }) };
         self.key_down_count = self.key_down_count.saturating_add_signed(key_delta);
@@ -1048,24 +1153,29 @@ impl Judge {
                 }
             }
         }
-        for _ in 0..keys_down {
-
-            if let Some((line_id, id)) = chart
-                .lines
-                .iter()
-                .zip(self.notes.iter())
-                .enumerate()
-                .filter_map(|(line_id, (line, (idx, st)))| {
-                    idx[*st..]
-                        .iter()
-                        .cloned()
-                        .find(|id| {
-                            let note = &line.notes[*id as usize];
-                            matches!(note.judge, JudgeStatus::NotJudged) && matches!(note.kind, NoteKind::Click | NoteKind::Hold { .. })
-                        })
-                        .map(|id| (line_id, id))
-                })
-                .min_by_key(|(line_id, id)| chart.lines[*line_id].notes[*id as usize].time.not_nan())
+        for key_idx in 0..keys_down {
+            // 「更好的键盘检测」：用按键所在区域决定先打屏幕的哪一侧。
+            // 右半键盘 / 小键盘 → 屏幕左侧；左半键盘 → 屏幕右侧。
+            let side = key_sides.get(key_idx as usize).copied().unwrap_or(KeySide::Any);
+            let better = res.config.better_keyboard && side != KeySide::Any;
+            let found = if better {
+                let prefer_left = matches!(side, KeySide::Right | KeySide::Numpad);
+                let mut found = pick_key_note(chart, &mut self.notes, t, spd, Some(prefer_left), limit_good, limit_bad);
+                if found.is_none() {
+                    // 该侧在 Bad 窗口内没有可判的 note，改查另一侧。
+                    found = pick_key_note(chart, &mut self.notes, t, spd, Some(!prefer_left), limit_good, limit_bad);
+                }
+                found
+            } else {
+                pick_key_note(chart, &mut self.notes, t, spd, None, limit_good, limit_bad)
+            };
+            let Some((line_id, id)) = found else {
+                // 两侧都没有可判的 note：这次按键不产生任何判定（不打 Bad）。
+                if better {
+                    continue;
+                }
+                break;
+            };
             {
                 let note = &mut chart.lines[line_id].notes[id as usize];
                 let dt = (t - note.time).abs() / spd;
@@ -1095,8 +1205,6 @@ impl Judge {
                         _ => unreachable!(),
                     };
                 }
-            } else {
-                break;
             }
         }
         for (line_id, ((line, pos), (idx, st))) in chart.lines.iter_mut().zip(pos.iter()).zip(self.notes.iter()).enumerate() {
@@ -1440,10 +1548,11 @@ impl EventHandler for Handler {
         });
     }
 
-    fn key_down_event(&mut self, _ctx: &mut miniquad::Context, _keycode: KeyCode, _keymods: miniquad::KeyMods, repeat: bool) {
+    fn key_down_event(&mut self, _ctx: &mut miniquad::Context, keycode: KeyCode, _keymods: miniquad::KeyMods, repeat: bool) {
         if !repeat {
             self.status.key_delta += 1;
             self.status.keys_down += 1;
+            self.status.key_sides.push(key_side_of(keycode));
         }
     }
 

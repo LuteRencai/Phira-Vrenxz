@@ -41,6 +41,8 @@ impl OffsetPage {
         let cali = audio.create_music(
             AudioClip::new(load_file("sfx/cali.ogg").await?)?,
             MusicParams {
+                // 校准音乐跟随「音乐音量」（与原版 Phira 一致）
+                amplifier: prpr::config::volume_amp(get_data().config.volume_music),
                 loop_mix_time: 0.,
                 ..Default::default()
             },
@@ -179,7 +181,10 @@ impl Page for OffsetPage {
                 if self.cali_last {
                     let g = ui.to_global(ct);
                     self.emitter.emit_at(vec2(g.0, g.1), 0., self.color);
-                    let _ = self.cali_hit.play(PlaySfxParams::default());
+                    let _ = self.cali_hit.play(PlaySfxParams {
+                        // 校准打击音跟随「音效音量」（与原版 Phira 一致）
+                        amplifier: prpr::config::volume_amp(get_data().config.volume_sfx),
+                    });
                 }
                 self.cali_last = false;
             }

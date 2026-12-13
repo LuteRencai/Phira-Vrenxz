@@ -85,7 +85,7 @@ impl UnlockScene {
                 let music = audio_manager.create_music(
                     clip,
                     MusicParams {
-                        amplifier: config.volume_music,
+                        amplifier: prpr::config::volume_amp(config.volume_music),
                         ..Default::default()
                     },
                 )?;

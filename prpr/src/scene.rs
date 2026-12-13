@@ -118,12 +118,28 @@ fn close_input_dialog() {
 
 thread_local! {
     pub static GLOBAL_OVERLAY: RefCell<Option<fn(&mut crate::ui::Ui)>> = const { RefCell::new(None) };
+    /// 游玩场景每帧回调（拿到当前 Judge，供外部实时面板取分数）。
+    pub static GLOBAL_FRAME: RefCell<Option<fn(&crate::judge::Judge)>> = const { RefCell::new(None) };
     pub static BILLBOARD: RefCell<(BillBoard, TimeManager)> = RefCell::new((BillBoard::new(), TimeManager::default()));
     pub static DIALOG: RefCell<Option<Dialog>> = const { RefCell::new(None) };
     pub static FULL_LOADING: RefCell<Option<FullLoadingView>> = const { RefCell::new(None) };
     pub static INPUT_DIALOG: RefCell<Option<InputDialog>> = const { RefCell::new(None) };
     /// 成就解锁横幅（独立于 BillBoard 消息：带图标与主题色的横幅，几秒后淡出）
     pub static ACH_BANNERS: RefCell<Vec<AchievementBanner>> = const { RefCell::new(Vec::new()) };
+}
+
+/// 是否有模态弹窗正开着（普通弹窗或输入框弹窗）。
+/// 弹窗是半透明的，下面的页面/背景若继续动，会透过弹窗看起来在闪，所以调用方据此冻结动画。
+pub fn dialog_open() -> bool {
+    DIALOG.with(|it| it.borrow().is_some()) || INPUT_DIALOG.with(|it| it.borrow().is_some())
+}
+
+/// 触发游玩场景每帧回调（当前 Judge）。没有注册回调时是空操作。
+pub fn fire_global_frame(judge: &crate::judge::Judge) {
+    let cb = GLOBAL_FRAME.with(|f| *f.borrow());
+    if let Some(cb) = cb {
+        cb(judge);
+    }
 }
 
 /// 一条成就解锁横幅
@@ -1621,11 +1637,37 @@ impl Main {
                 }
             }
             NextScene::PopN(num) => {
-                for _ in 0..num {
-                    self.scenes.pop();
-                    if let Some(t) = self.times.pop() { self.tm.seek_to(t); }
+                // 结算页「重试」用的是 PopN(2)：弹掉结算页和游玩场景，再让下面的谱面场景
+                // 重新 enter。以前这里弹完直接 last_mut().unwrap()，只要场景栈不够深
+                // （例如栈里只剩结算页、或游玩场景本身就是 Replace 上来的）就会
+                // panic: called `Option::unwrap()` on a `None` value —— 也就是玩家看到的
+                // 「错误代码 6010」。现在弹到至少留一层，实在弹空了就退回最近的 main 场景。
+                if self.scenes.len() > num {
+                    for _ in 0..num {
+                        self.scenes.pop();
+                        if let Some(t) = self.times.pop() { self.tm.seek_to(t); }
+                    }
+                    if let Some(scene) = self.scenes.last_mut() {
+                        scene.enter(&mut self.tm, self.target_chooser.choose())?;
+                    } else {
+                        self.should_exit = true;
+                    }
+                } else {
+                    let main_idx = self.scenes.iter().rposition(|it| it.is_main());
+                    match main_idx {
+                        Some(idx) => {
+                            self.scenes.truncate(idx + 1);
+                            self.times.truncate(idx);
+                            if let Some(scene) = self.scenes.last_mut() {
+                                scene.enter(&mut self.tm, self.target_chooser.choose())?;
+                            }
+                        }
+                        None => {
+                            warn!("PopN({num}) 时场景栈只剩 {} 层且没有 main 场景，直接退出", self.scenes.len());
+                            self.should_exit = true;
+                        }
+                    }
                 }
-                self.scenes.last_mut().unwrap().enter(&mut self.tm, self.target_chooser.choose())?;
             }
             NextScene::PopWithResult(result) => {
                 self.scenes.pop();
@@ -1659,7 +1701,12 @@ impl Main {
             }
             NextScene::Replace(mut scene) => {
                 scene.enter(&mut self.tm, self.target_chooser.choose())?;
-                *self.scenes.last_mut().unwrap() = scene;
+                // 栈被前面某种流程清空时，Replace 不能直接 unwrap（会和 PopN 一样 6010），
+                // 退化成 push，保证游戏还能继续。
+                match self.scenes.last_mut() {
+                    Some(slot) => *slot = scene,
+                    None => self.scenes.push(scene),
+                }
             }
         }
         if transiting {
@@ -1712,7 +1759,8 @@ impl Main {
                             false
                         } else {
                             self.tm.seek_to(t);
-                            match self.scenes.last_mut().unwrap().touch(&mut self.tm, touch) {
+                            let Some(scene) = self.scenes.last_mut() else { return false };
+                            match scene.touch(&mut self.tm, touch) {
                                 Ok(val) => !val,
                                 Err(err) => {
                                     warn!(?err, "failed to handle touch");
@@ -1759,7 +1807,11 @@ impl Main {
             }
         });
         if !had_input_dialog {
-            self.scenes.last_mut().unwrap().update(&mut self.tm)?;
+            if let Some(scene) = self.scenes.last_mut() {
+                scene.update(&mut self.tm)?;
+            } else {
+                self.should_exit = true;
+            }
         }
         Ok(())
     }
@@ -1830,12 +1882,20 @@ impl Main {
 
     pub fn pause(&mut self) -> Result<()> {
         self.paused = true;
-        self.scenes.last_mut().unwrap().pause(&mut self.tm)
+        // 切后台/失焦时可能正好赶上场景栈被弹空（结算「重试」的过渡帧），
+        // 这里以前直接 unwrap 会 panic，改成没有场景就当没事发生。
+        match self.scenes.last_mut() {
+            Some(scene) => scene.pause(&mut self.tm),
+            None => Ok(()),
+        }
     }
 
     pub fn resume(&mut self) -> Result<()> {
         self.paused = false;
-        self.scenes.last_mut().unwrap().resume(&mut self.tm)
+        match self.scenes.last_mut() {
+            Some(scene) => scene.resume(&mut self.tm),
+            None => Ok(()),
+        }
     }
 
     pub fn should_exit(&self) -> bool {

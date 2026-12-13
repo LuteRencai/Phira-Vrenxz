@@ -67,6 +67,10 @@ impl UniformValue for Vec2 {
     const UNIFORM_TYPE: UniformType = UniformType::Float2;
 }
 
+impl UniformValue for Vec3 {
+    const UNIFORM_TYPE: UniformType = UniformType::Float3;
+}
+
 impl UniformValue for Color {
     const UNIFORM_TYPE: UniformType = UniformType::Float4;
 }
@@ -122,6 +126,11 @@ impl Effect {
         RPE_SHADERS.get(name).copied()
     }
 
+    /// Official Phigros LevelEffects passes (verbatim ports).
+    pub fn get_official_preset(name: &str) -> Option<&'static str> {
+        super::official_fx::shader_source(name)
+    }
+
     pub fn new(time_range: Range<f64>, shader: &str, uniforms: Vec<Box<dyn Uniform>>, global: bool) -> Result<Self> {
         Self::new_with_textures(time_range, shader, uniforms, global, Vec::new())
     }
@@ -146,6 +155,13 @@ impl Effect {
                         let (x, y) = value.split_once(',').ok_or_else(|| anyhow!("Expected x,y"))?;
                         vec2(x.trim().parse()?, y.trim().parse()?)
                     })),
+                    "vec3" => {
+                        let values: Vec<_> = value.split(',').map(|it| it.trim()).collect();
+                        if values.len() != 3 {
+                            bail!("Expected x,y,z");
+                        }
+                        Box::new((name, vec3(values[0].parse()?, values[1].parse()?, values[2].parse()?)))
+                    }
                     "vec4" => Box::new((name, {
                         let values: Vec<_> = value.split(',').map(|it| it.trim()).collect();
                         if values.len() != 4 {

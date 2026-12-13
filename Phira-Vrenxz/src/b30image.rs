@@ -628,7 +628,7 @@ pub fn export(b30: &B30) -> Result<PathBuf> {
     let fy = analysis_top + 440.;
     cv.rect(0., fy - 46., W as f32, total_h as f32 - (fy - 46.), C(0., 0., 0., 0.34));
     cv.hline(pad, fy, W as f32 - pad * 2., gray(0.10));
-    cv.text(&font, "Phira-Vrenxz 1.3.31PRO", pad, fy + 34., 22., gray(0.62), Align::Left);
+    cv.text(&font, "Phira-Vrenxz 1.3.32Pro", pad, fy + 34., 22., gray(0.62), Align::Left);
     cv.text(
         &font,
         if b30.phira {

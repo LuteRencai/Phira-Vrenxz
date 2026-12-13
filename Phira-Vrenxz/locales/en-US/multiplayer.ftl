@@ -176,3 +176,6 @@ mp-servers-name-title = Server name
 mp-servers-name-prompt = A name for this server, e.g. Tian Studio
 mp-servers-addr-title = Server address
 mp-servers-addr-prompt = host:port, e.g. mp2.phira.cn:12345
+
+live-rank-title = Live Ranking
+live-rank-playing = Playing

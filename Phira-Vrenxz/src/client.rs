@@ -430,18 +430,17 @@ impl Client {
 
     /// 登录成功后落盘：按「这次登录实际拿到的 id + token」写进账号列表。
     ///
-    /// 凭据必须跟着 id 走：同一个号重登要刷新 token，不同号之间绝不能互相覆盖
-    /// （以前是拿“当前 me + 当前 tokens”去凑，登录面板被提前关掉时会把别的号的
-    /// token 盖掉，那个号从此切不过去）。
+    /// 凭据必须跟着「id + 是否 PV 服号」走：同一个号重登要刷新 token，不同号之间绝不能互相覆盖
+    /// （PV 服编号和官方编号是两套体系，只按 id 匹配会撞号；以前是拿“当前 me + 当前 tokens”
+    /// 去凑，登录面板被提前关掉时会把别的号的 token 盖掉，那个号从此切不过去）。
     async fn store_login(id: i32, token: String, refresh_token: String, local: bool) -> Result<()> {
         set_access_token(&token).await?;
         {
             let data = get_data_mut();
-            match data.saved_accounts.iter_mut().find(|it| it.id == id) {
+            match data.saved_accounts.iter_mut().find(|it| it.id == id && it.local == local) {
                 Some(it) => {
                     it.token = token.clone();
                     it.refresh_token = refresh_token.clone();
-                    it.local = local;
                 }
                 None => data.saved_accounts.push(SavedAccount {
                     id,
@@ -666,59 +665,184 @@ impl Client {
         Ok(())
     }
 
-    /// 把「当前 me + tokens」写进已保存账号列表（切换账号用），已存在则刷新名称/token。
+    /// 账号列表里按「id + 是否 PV 服号」定位一条记录。
     ///
-    /// 注意：**已存在的账号只刷新展示信息，绝不覆盖它的 token**。
+    /// id 单独不能当键：PV 服自己的编号（1、2、3…）和 Phira 官方编号是两套体系，
+    /// 一旦撞号，按 id 匹配会把一个号的 token 写到另一个号头上，那个号从此切不过去。
+    fn saved_account_index(id: i32, local: bool) -> Option<usize> {
+        get_data()
+            .saved_accounts
+            .iter()
+            .position(|it| it.id == id && it.local == local)
+    }
+
+    /// 去掉账号列表里 (id, local) 完全重复的记录（保留靠后、也就是较新的一条）。
+    ///
+    /// 老版本在登录回调被打断时会多写一条「同一个号、local 标错」的记录，
+    /// 列表里就会出现两个一模一样的账号，点错那个切换必失败。
+    fn dedupe_accounts() -> bool {
+        let data = get_data_mut();
+        let mut seen = std::collections::HashSet::new();
+        let mut keep = vec![true; data.saved_accounts.len()];
+        for i in (0..data.saved_accounts.len()).rev() {
+            if !seen.insert((data.saved_accounts[i].id, data.saved_accounts[i].local)) {
+                keep[i] = false;
+            }
+        }
+        let changed = keep.iter().any(|it| !*it);
+        if changed {
+            let mut i = 0;
+            data.saved_accounts.retain(|_| {
+                let k = keep[i];
+                i += 1;
+                k
+            });
+        }
+        changed
+    }
+
+    /// 记录里的 id 跟 token 换出来的真实身份不一致时，把这条记录改正过来。
+    ///
+    /// 账号列表里的 id 会被写错（PV 编号和官方编号撞号、登录回调被打断时拿错了 me），
+    /// 以前这种记录一点就报「返回的账号与所选不符」、只能重新输密码。现在直接按 token
+    /// 的真实身份重挂：目标 id 已有记录就合并凭据过去，没有就原地改 id。
+    fn rekey_account(id: i32, local: bool, me: &User) {
+        let data = get_data_mut();
+        let tokens = data.tokens.clone();
+        if id == me.id {
+            return;
+        }
+        let Some(src) = data
+            .saved_accounts
+            .iter()
+            .position(|it| it.id == id && it.local == local)
+        else {
+            return;
+        };
+        match data
+            .saved_accounts
+            .iter()
+            .position(|it| it.id == me.id && it.local == local)
+        {
+            Some(dst) => {
+                let acc = &mut data.saved_accounts[dst];
+                if let Some((token, refresh)) = tokens {
+                    acc.token = token;
+                    acc.refresh_token = refresh;
+                }
+                acc.name = me.name.clone();
+                acc.rks = me.rks;
+                acc.avatar = me.pv_avatar.clone();
+                data.saved_accounts.remove(src);
+            }
+            None => {
+                let acc = &mut data.saved_accounts[src];
+                acc.id = me.id;
+                acc.name = me.name.clone();
+                acc.rks = me.rks;
+                acc.avatar = me.pv_avatar.clone();
+            }
+        }
+        data.pv_checked = true;
+        Self::dedupe_accounts();
+    }
+
+    /// 把「当前 me + tokens」写进已保存账号列表（切换账号用），已存在则刷新展示信息。
+    ///
+    /// 同一账号（id + local 都相同）只刷新展示信息，**不覆盖 token**：
     /// `me` 和 `tokens` 在切换/登录失败的瞬间可能不是同一个号的（比如登录面板提前关掉，
     /// 这里被回调一次），一旦拿当前 token 去覆盖别的账号，那个账号的凭据就永久坏了，
     /// 下次切过去必定失败。
     pub fn sync_current_account() {
+        Self::dedupe_accounts();
         let data = get_data_mut();
         let (Some(me), Some((token, refresh_token))) = (data.me.clone(), data.tokens.clone()) else {
             return;
         };
-        match data.saved_accounts.iter_mut().find(|it| it.id == me.id) {
-            Some(it) => {
-                it.name = me.name.clone();
-                it.rks = me.rks;
-                it.local = data.local_account;
-                it.avatar = me.pv_avatar.clone();
-            }
-            None => data.saved_accounts.push(SavedAccount {
+        let local = data.local_account;
+        if let Some(it) = data
+            .saved_accounts
+            .iter_mut()
+            .find(|it| it.id == me.id && it.local == local)
+        {
+            it.name = me.name.clone();
+            it.rks = me.rks;
+            it.avatar = me.pv_avatar.clone();
+        } else if let Some(it) = data
+            .saved_accounts
+            .iter_mut()
+            .find(|it| it.id == me.id && it.token == token)
+        {
+            // 同一个号、只是 local 标错了（登录回调被打断时会出现）：就地改正，别再插一条新的
+            it.local = local;
+            it.name = me.name.clone();
+            it.rks = me.rks;
+            it.avatar = me.pv_avatar.clone();
+        } else {
+            data.saved_accounts.push(SavedAccount {
                 id: me.id,
                 name: me.name.clone(),
                 rks: me.rks,
                 token,
                 refresh_token,
-                local: data.local_account,
+                local,
                 avatar: me.pv_avatar.clone(),
-            }),
+            });
         }
         if let Err(err) = save_data() {
             tracing::warn!(?err, "sync_current_account: save failed");
         }
     }
 
-    /// 切换到已保存的账号：换 token → 拉一次 /me 校验新身份 → 落盘。
+    /// 把服务器上的最新资料写回账号列表（只动展示字段，不动 token）。
+    fn store_me(me: &User, local: bool) {
+        let data = get_data_mut();
+        data.me = Some(me.clone());
+        if let Some(acc) = data
+            .saved_accounts
+            .iter_mut()
+            .find(|it| it.id == me.id && it.local == local)
+        {
+            acc.name = me.name.clone();
+            acc.rks = me.rks;
+            acc.avatar = me.pv_avatar.clone();
+        }
+    }
+
+    /// 把某条记录的 `local` 标记改成 true（老存档里 PV 号被记成官方号时用）。
+    ///
+    /// 只动「这个 id 的那条记录」和「当前账号确实是这个 id」时的全局标记：
+    /// 以前无条件写 `data.local_account = true`，会把别人的当前账号也标成 PV 号，
+    /// 之后拿 PV 接口去校验官方 token，必然 invalid token → 主页直接把账号清空（要重新登录）。
+    fn mark_account_local(id: i32) {
+        let data = get_data_mut();
+        data.pv_checked = true;
+        if data.me.as_ref().is_some_and(|it| it.id == id) {
+            data.local_account = true;
+        }
+        if data.saved_accounts.iter().any(|it| it.id == id && it.local) {
+            // 已经有 PV 记录：同 id 的「官方」记录就是写错的那条，删掉
+            data.saved_accounts.retain(|it| !(it.id == id && !it.local));
+        } else if let Some(acc) = data.saved_accounts.iter_mut().find(|it| it.id == id) {
+            acc.local = true;
+        }
+        Self::dedupe_accounts();
+    }
+
+    /// 切换到已保存的账号：换 token → 校验新身份 → 落盘。
+    ///
+    /// 官方号的 access token 可能已经过期，这时先用存档里的 refreshToken 换一对新的，
+    /// 换到了就写回账号列表（"切走再切回来还得重新输密码"就是这么修掉的）；
+    /// 换不到才报错，并且**不删账号**，让用户还有机会用密码重新登录。
     ///
     /// 失败必须把登录态整体回滚：否则会把「别人的 token + 原来的 me」这种半截状态
     /// 留在内存和存档里，当前账号看起来还在、实际已经掉线。
-    pub async fn switch_to(id: i32) -> Result<()> {
+    pub async fn switch_to(id: i32, local: bool) -> Result<()> {
         let prev = {
             let data = get_data();
             (data.tokens.clone(), data.me.clone(), data.local_account, data.pv_checked)
         };
-        // 坏凭据自愈：目标账号的 token 和当前账号一模一样，说明这条记录在某次错误的
-        // 同步里被抓了别的号的 token，切过去必然失败 —— 直接清掉，让用户重新登录补回。
-        let same_token = prev
-            .0
-            .as_ref()
-            .is_some_and(|(token, _)| get_data().saved_accounts.iter().any(|it| it.id == id && &it.token == token));
-        if same_token && prev.1.as_ref().map(|it| it.id) != Some(id) {
-            Self::forget_account(id);
-            bail!("该账号的登录凭据已失效，请在「添加账号」里用邮箱密码重新登录");
-        }
-        match Self::switch_to_impl(id).await {
+        match Self::switch_to_impl(id, local).await {
             Ok(()) => Ok(()),
             Err(err) => {
                 let data = get_data_mut();
@@ -735,17 +859,23 @@ impl Client {
         }
     }
 
-    async fn switch_to_impl(id: i32) -> Result<()> {
-        let (token, refresh_token, local) = get_data()
-            .saved_accounts
-            .iter()
-            .find(|it| it.id == id)
-            .map(|it| (it.token.clone(), it.refresh_token.clone(), it.local))
-            .ok_or_else(|| anyhow!("account not found: {id}"))?;
+    async fn switch_to_impl(id: i32, local: bool) -> Result<()> {
+        let (token, refresh_token) = {
+            let data = get_data();
+            // 先按 (id, local) 找；找不到再退回只按 id 找（老存档的 local 标记可能是错的）
+            let acc = Self::saved_account_index(id, local)
+                .or_else(|| data.saved_accounts.iter().position(|it| it.id == id))
+                .and_then(|i| data.saved_accounts.get(i))
+                .ok_or_else(|| anyhow!("account not found: {id}"))?;
+            (acc.token.clone(), acc.refresh_token.clone())
+        };
+        if token.is_empty() {
+            bail!("该账号没有保存登录凭据，请在「添加账号」里用邮箱密码重新登录");
+        }
         set_access_token(&token).await?;
         {
             let data = get_data_mut();
-            data.tokens = Some((token, refresh_token));
+            data.tokens = Some((token, refresh_token.clone()));
             data.local_account = local;
             data.pv_checked = true;
         }
@@ -753,62 +883,61 @@ impl Client {
             // PV 服账号：只向 PV 服校验身份，绝不拿这个 id 去查 Phira 官方
             Self::ensure_local_client().await?;
             let me = Self::get_me_local().await?;
-            {
-                let data = get_data_mut();
-                data.me = Some(me.clone());
-                if let Some(acc) = data.saved_accounts.iter_mut().find(|it| it.id == me.id) {
-                    acc.name = me.name.clone();
-                    acc.rks = me.rks;
-                    acc.avatar = me.pv_avatar.clone();
-                }
+            if me.id != id {
+                // 记录被写错了（撞号 / 登录中断）：按 token 的真实身份改正，别让用户重新输密码
+                Self::rekey_account(id, local, &me);
             }
+            Self::store_me(&me, true);
             save_data()?;
+            crate::sync_data();
             return Ok(());
         }
+        // 官方账号：先用存档里的 access token 校验，过期就用 refreshToken 续期
         let me = match Self::get_me_unchecked().await {
             Ok(me) => me,
             Err(err) => {
-                // 旧存档里的账号没有 local 标记，实际可能是 PV 服账号：官方校验失败就回退探一次
-                Self::ensure_local_client().await.ok();
-                if let Ok(u) = Self::get_me_local().await {
-                    if u.id == id {
-                        {
-                            let data = get_data_mut();
-                            data.me = Some(u.clone());
-                            data.local_account = true;
-                            data.pv_checked = true;
-                            if let Some(acc) = data.saved_accounts.iter_mut().find(|it| it.id == u.id) {
-                                acc.name = u.name.clone();
-                                acc.rks = u.rks;
-                                acc.local = true;
-                                acc.avatar = u.pv_avatar.clone();
-                            }
-                        }
-                        save_data()?;
-                        return Ok(());
+                let mut renewed = None;
+                if !refresh_token.is_empty() {
+                    if Self::login(LoginParams::RefreshToken { token: &refresh_token }).await.is_ok() {
+                        renewed = Self::get_me_unchecked().await.ok();
                     }
                 }
-                return Err(err);
+                match renewed {
+                    Some(me) => me,
+                    None => {
+                        // 存档里的 local 标记可能是旧的（老版本没有这个字段）：
+                        // 官方校验失败再探一次 PV 服，id 对得上就按 PV 号处理
+                        Self::ensure_local_client().await.ok();
+                        if let Ok(u) = Self::get_me_local().await {
+                            if u.id == id {
+                                Self::mark_account_local(id);
+                                Self::store_me(&u, true);
+                                save_data()?;
+                                crate::sync_data();
+                                return Ok(());
+                            }
+                        }
+                        return Err(err);
+                    }
+                }
             }
         };
-        UserManager::request(me.id);
-        {
-            let data = get_data_mut();
-            data.me = Some(me.clone());
-            if let Some(acc) = data.saved_accounts.iter_mut().find(|it| it.id == me.id) {
-                acc.name = me.name.clone();
-                acc.rks = me.rks;
-                acc.avatar = me.pv_avatar.clone();
-            }
+        if me.id != id {
+            // token 能换出身份、只是记录里的 id 写错了：按真实身份重挂这条记录，照常切过去
+            Self::rekey_account(id, local, &me);
         }
+        UserManager::request(me.id);
+        Self::store_me(&me, false);
+        Self::dedupe_accounts();
         save_data()?;
+        crate::sync_data();
         Ok(())
     }
 
     /// 从已保存账号列表里移除（不动当前登录态）。
-    pub fn forget_account(id: i32) {
+    pub fn forget_account(id: i32, local: bool) {
         let data = get_data_mut();
-        data.saved_accounts.retain(|it| it.id != id);
+        data.saved_accounts.retain(|it| !(it.id == id && it.local == local));
         if let Err(err) = save_data() {
             tracing::warn!(?err, "forget_account: save failed");
         }
@@ -818,6 +947,9 @@ impl Client {
     /// 用当前 token 探一次 PV 服 `/me`，若返回的 id 与本地 `me` 一致，就判定这是 PV 服账号。
     /// 无论是哪边，探测完都记下标记，避免每次启动都多打一次请求。
     pub async fn migrate_local_account_flag() {
+        if Self::dedupe_accounts() {
+            let _ = save_data();
+        }
         if get_data().pv_checked || get_data().me.is_none() {
             return;
         }
@@ -831,6 +963,54 @@ impl Client {
         get_data_mut().pv_checked = true;
         if let Err(err) = save_data() {
             tracing::warn!(?err, "migrate_local_account_flag: save failed");
+        }
+    }
+
+    /// 老存档修复：`SavedAccount.local` 是后加的字段，老数据里一律是 false。
+    /// 结果 PV 号被当成官方号：切过去要拿 PV token 去打官方 `/me`（必失败），
+    /// 账号列表里的头像也会按这个 id 去拉官方同号的人。
+    ///
+    /// 这里用每条记录**自己的 token** 探一次 PV 服 `/me`，id 对得上就补上 `local` 标记。
+    /// 只跑一次（`pv_accounts_checked`），PV 服没开时直接跳过。
+    pub async fn migrate_saved_accounts_local() {
+        if get_data().pv_accounts_checked {
+            return;
+        }
+        let entries: Vec<(i32, String)> = get_data()
+            .saved_accounts
+            .iter()
+            .filter(|it| !it.local && !it.token.is_empty())
+            .map(|it| (it.id, it.token.clone()))
+            .collect();
+        let mut reached = entries.is_empty();
+        for (id, token) in entries {
+            let client = build_local_client_inner(Some(&token));
+            let resp = tokio::time::timeout(
+                std::time::Duration::from_secs(6),
+                client
+                    .get(format!("{}/me", crate::score_upload::UPLOAD_BASE))
+                    .send(),
+            )
+            .await;
+            let Ok(Ok(resp)) = resp else { continue };
+            // 能拿到响应就说明 PV 服是通的（401 也算），可以认定这条不是 PV 号
+            reached = true;
+            if !resp.status().is_success() {
+                continue;
+            }
+            let Ok(value) = resp.json::<serde_json::Value>().await else {
+                continue;
+            };
+            if value.get("id").and_then(|it| it.as_i64()) == Some(id as i64) {
+                Self::mark_account_local(id);
+            }
+        }
+        // PV 服整条都没连上就别记标记，下次启动再试
+        if reached {
+            get_data_mut().pv_accounts_checked = true;
+            if let Err(err) = save_data() {
+                tracing::warn!(?err, "migrate_saved_accounts_local: save failed");
+            }
         }
     }
 

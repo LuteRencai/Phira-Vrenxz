@@ -789,14 +789,13 @@ async fn process(user: Arc<User>, cmd: ClientCommand) -> Option<ServerCommand> {
                         // 使用批量更新方法，只广播一次
                         room.update_judgement_stats_batch(user_id, user_name, &judges_clone2).await;
                         
-                        // 如果房间是live模式，广播给观察者（用于观战）
-                        if room.is_live() {
-                            room.broadcast_monitors(ServerCommand::Judges {
-                                player: user_id,
-                                judges: judges_clone2,
-                            })
-                            .await;
-                        }
+                        // 判定事件发给房里所有人（不只观战者）：
+                        // 各端据此计算他人的实时分数，供游玩界面的实时排名使用。
+                        room.broadcast(ServerCommand::Judges {
+                            player: user_id,
+                            judges: judges_clone2,
+                        })
+                        .await;
                     });
                 }
                 None => {

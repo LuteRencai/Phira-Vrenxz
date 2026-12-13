@@ -119,7 +119,7 @@ impl EndingScene {
         let bgm = audio.create_music(
             bgm,
             MusicParams {
-                amplifier: config.volume_music,
+                amplifier: crate::config::volume_amp(config.volume_music),
                 loop_mix_time: 0.,
                 ..Default::default()
             },

@@ -149,7 +149,7 @@ impl StudioLogoScene {
                         clip,
                         MusicParams {
                             // 开屏 / 主页共用 BGM 音量：和设置里的 BGM 音量保持一致。
-                            amplifier: get_data().config.volume_bgm,
+                            amplifier: prpr::config::volume_amp(get_data().config.volume_bgm),
                             loop_mix_time: 0.,
                             ..Default::default()
                         },

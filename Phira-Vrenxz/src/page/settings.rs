@@ -1446,7 +1446,12 @@ impl SettingsPage {
                 }
                 data.me.as_ref().map(|it| it.id)
             };
-            if let Some(acc) = get_data_mut().saved_accounts.iter_mut().find(|it| Some(it.id) == id) {
+            // 头像只属于 PV 服账号，按 (id, PV 号) 定位，别写到官方同 id 的记录上
+            if let Some(acc) = get_data_mut()
+                .saved_accounts
+                .iter_mut()
+                .find(|it| Some(it.id) == id && it.local)
+            {
                 acc.avatar = Some(url);
             }
             crate::client::UserManager::clear_pv_avatar();
@@ -1457,8 +1462,13 @@ impl SettingsPage {
 
     /// 切换账号弹窗：列出登录过的账号（头像 + 昵称 + ID/RKS），点一行直接切换。
     fn render_account_overlay(&mut self, ui: &mut Ui, t: f32) {
-        let accounts = get_data().saved_accounts.clone();
-        let cur = get_data().me.as_ref().map(|it| it.id);
+        let (accounts, cur) = {
+            let data = get_data();
+            (
+                data.saved_accounts.clone(),
+                data.me.as_ref().map(|it| (it.id, data.local_account)),
+            )
+        };
         let icon = self.icon.clone();
         ui.fill_rect(ui.screen_rect(), semi_black(0.62));
         let row_h = 0.125;
@@ -1485,7 +1495,7 @@ impl SettingsPage {
         let mut y = r.y + 0.155;
         for (i, acc) in accounts.iter().take(4).enumerate() {
             let row = Rect::new(r.x + 0.03, y, r.w - 0.06, row_h);
-            let is_cur = cur == Some(acc.id);
+            let is_cur = cur == Some((acc.id, acc.local));
             let name = if acc.name.is_empty() { format!("#{}", acc.id) } else { acc.name.clone() };
             let info = format!("ID {}    RKS {:.2}", acc.id, acc.rks);
             let cur_tag = if is_cur { tl!("sx-account-current").into_owned() } else { String::new() };
@@ -1617,19 +1627,30 @@ impl Page for SettingsPage {
                 self.login_open = true;
                 return Ok(true);
             }
-            let cur = get_data().me.as_ref().map(|it| it.id);
-            let ids: Vec<i32> = get_data().saved_accounts.iter().map(|it| it.id).collect();
-            for (i, id) in ids.iter().enumerate() {
-                if cur == Some(*id) {
+            // 当前账号也用 (id, local) 认：PV 服 id 和官方 id 是两套编号，可能撞号
+            let (cur, rows): (Option<(i32, bool)>, Vec<(i32, bool)>) = {
+                let data = get_data();
+                (
+                    data.me.as_ref().map(|it| (it.id, data.local_account)),
+                    data.saved_accounts
+                        .iter()
+                        .map(|it| (it.id, it.local))
+                        .collect(),
+                )
+            };
+            for (i, (id, local)) in rows.iter().enumerate() {
+                if cur == Some((*id, *local)) {
                     continue;
                 }
                 if i < self.account_del_btns.len() && self.account_del_btns[i].touch(touch, tt) {
-                    crate::client::Client::forget_account(*id);
+                    crate::client::Client::forget_account(*id, *local);
                     return Ok(true);
                 }
                 if i < self.account_rows.len() && self.account_rows[i].touch(touch, tt) {
-                    let id = *id;
-                    self.switch_task = Some(Task::new(async move { crate::client::Client::switch_to(id).await }));
+                    let (id, local) = (*id, *local);
+                    self.switch_task = Some(Task::new(async move {
+                        crate::client::Client::switch_to(id, local).await
+                    }));
                     self.account_overlay = false;
                     show_message(tl!("sx-account-switching")).ok();
                     return Ok(true);
@@ -1902,10 +1923,11 @@ impl Page for SettingsPage {
                                 }
                                 data.me.as_ref().map(|it| it.id)
                             };
+                            // 改的是 PV 服昵称，只写 PV 服那条记录
                             if let Some(acc) = get_data_mut()
                                 .saved_accounts
                                 .iter_mut()
-                                .find(|it| Some(it.id) == id)
+                                .find(|it| Some(it.id) == id && it.local)
                             {
                                 acc.name = name;
                             }
@@ -2316,23 +2338,8 @@ impl GeneralList {
             return Ok(Some(true));
         }
         if self.upload_score_btn.touch(touch, t) {
-            if config.upload_score_enabled {
-                config.upload_score_enabled = false;
-            } else {
-                Dialog::plain(
-                    tl!("sx-upload-title"),
-                    format!("{}\n{}", tl!("sx-upload-body"), tl!("sx-upload-warning")),
-                )
-                    .buttons(vec![tl!("sx-cancel").to_string(), tl!("sx-confirm-enable").to_string()])
-                    .listener(move |_dialog, pos| {
-                        if pos == 1 {
-                            get_data_mut().config.upload_score_enabled = true;
-                            let _ = crate::save_data();
-                        }
-                        false
-                    })
-                    .show();
-            }
+            // 直接切换，不再弹「开启上传」的警告框
+            config.upload_score_enabled = !config.upload_score_enabled;
             return Ok(Some(true));
         }
         if self.server_status_btn.touch(touch, t) {
@@ -2611,9 +2618,9 @@ impl AudioList {
     pub fn new() -> Self {
         Self {
             adjust_btn: DRectButton::new(),
-            music_slider: Slider::new(0.0..2.0, 0.05),
-            sfx_slider: Slider::new(0.0..2.0, 0.05),
-            bgm_slider: Slider::new(0.0..2.0, 0.05),
+            music_slider: Slider::new(0.0..1.0, 0.01),
+            sfx_slider: Slider::new(0.0..1.0, 0.01),
+            bgm_slider: Slider::new(0.0..1.0, 0.01),
             cali_btn: DRectButton::new(),
             #[cfg(not(target_os = "android"))]
             preferred_sample_rate_btn: DRectButton::new(),
@@ -2637,6 +2644,8 @@ impl AudioList {
             return Ok(wt);
         }
         if let wt @ Some(_) = self.sfx_slider.touch(touch, t, &mut config.volume_sfx) {
+            // 界面按钮/切页音效实时跟随音效音量（与原版 Phira 一致）
+            prpr::ui::UI_SFX_VOLUME.store(config.volume_sfx.to_bits(), Ordering::Relaxed);
             return Ok(wt);
         }
         let old = config.volume_bgm;
@@ -2692,21 +2701,21 @@ impl AudioList {
             None,
             &mut self.music_slider,
             config.volume_music,
-            format!("{:.2}", config.volume_music),
+            format!("{:.0}%", config.volume_music * 100.),
         ));
         v.push(row_slider(
             tl!("item-sfx"),
             None,
             &mut self.sfx_slider,
             config.volume_sfx,
-            format!("{:.2}", config.volume_sfx),
+            format!("{:.0}%", config.volume_sfx * 100.),
         ));
         v.push(row_slider(
             tl!("item-bgm"),
             Some(tl!("item-bgm-sub")),
             &mut self.bgm_slider,
             config.volume_bgm,
-            format!("{:.2}", config.volume_bgm),
+            format!("{:.0}%", config.volume_bgm * 100.),
         ));
         v.push(row_value(
             tl!("item-cali"),
@@ -2751,6 +2760,7 @@ struct ChartList {
     dhint_btn: DRectButton,
     opt_btn: DRectButton,
     use_keyboard_btn: DRectButton,
+    better_keyboard_btn: DRectButton,
     touchpad_play_btn: DRectButton,
     particle_btn: DRectButton,
     disable_effect_btn: DRectButton,
@@ -2821,6 +2831,7 @@ impl ChartList {
             dhint_btn: DRectButton::new(),
             opt_btn: DRectButton::new(),
             use_keyboard_btn: DRectButton::new(),
+            better_keyboard_btn: DRectButton::new(),
             touchpad_play_btn: DRectButton::new(),
             particle_btn: DRectButton::new(),
             disable_effect_btn: DRectButton::new(),
@@ -2984,6 +2995,10 @@ impl ChartList {
         }
         if self.use_keyboard_btn.touch(touch, t) {
             config.use_keyboard ^= true;
+            return Ok(Some(true));
+        }
+        if self.better_keyboard_btn.touch(touch, t) {
+            config.better_keyboard ^= true;
             return Ok(Some(true));
         }
         if self.touchpad_play_btn.touch(touch, t) {
@@ -3267,6 +3282,12 @@ impl ChartList {
             Some(tl!("item-use-keyboard-sub")),
             &mut self.use_keyboard_btn,
             config.use_keyboard,
+        ).with_group(1));
+        v.push(row_switch(
+            tl!("item-better-keyboard"),
+            Some(tl!("item-better-keyboard-sub")),
+            &mut self.better_keyboard_btn,
+            config.better_keyboard,
         ).with_group(1));
         v.push(row_switch(
             tl!("item-touchpad-play"),

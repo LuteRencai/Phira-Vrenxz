@@ -60,6 +60,8 @@ item-ap-fc-indicator = AP/FC 指示器
 item-ap-fc-indicator-sub = 以判定線顏色呈現 All Perfect / Full Combo 狀態
 item-use-keyboard = 使用鍵盤遊玩
 item-use-keyboard-sub = 開啟後可以使用鍵盤進行遊戲，成績會上傳到「鍵盤遊玩排行榜」
+item-better-keyboard = 更好的鍵盤偵測（實驗性）
+item-better-keyboard-sub = 鍵盤右半邊或小鍵盤打螢幕左側的 Note，左半邊打右側；該側沒有可判的 Note 就換另一側，兩側都沒有則這次按鍵不判定。開啟後成績不會上傳
 item-touchpad-play = 觸控板遊玩
 item-touchpad-play-sub = 用精確式觸控板打歌：滑鼠指標會鎖在視窗正中央並隱藏，觸控板的手指直接參與判定（僅 Windows）
 item-prefer-reduced-motion = 減少動畫效果
@@ -73,7 +75,7 @@ item-touch-debug-sub = 遊玩過程中顯示觸摸點
 load-cali-failed = 載入音訊失敗
 
 about-update-log =
-  Version: V1.3.31
+  Version: V1.3.32Pro Beta
   Update notes:
   1. Fixed a few bugs
   2. Added some secret settings
@@ -376,7 +378,7 @@ sx-upload-warning = 開啟後被封后果自負。
 sx-cancel = 取消
 sx-confirm-enable = 確認開啟
 sx-upload-score = 上傳成績
-sx-upload-score-sub = 開啟後成績將上傳至伺服器，被封后果自負
+sx-upload-score-sub = 開啟後成績將自動上傳至伺服器
 sx-lan = 區域網聯機
 sx-lan-sub = 實驗性：同一區域網內建房/加入，支援傳譜與準備
 sx-enter = 進入

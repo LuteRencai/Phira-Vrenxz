@@ -214,9 +214,9 @@ impl SetupScene {
             #[cfg(target_os = "windows")]
             native_visible: Vec::new(),
             last_field_click: None,
-            music_slider: Slider::new(0.0..2.0, 0.05),
-            sfx_slider: Slider::new(0.0..2.0, 0.05),
-            bgm_slider: Slider::new(0.0..2.0, 0.05),
+            music_slider: Slider::new(0.0..1.0, 0.01),
+            sfx_slider: Slider::new(0.0..1.0, 0.01),
+            bgm_slider: Slider::new(0.0..1.0, 0.01),
             offset_slider: Slider::new(-0.5..0.5, 0.005),
             perf_btn: ChooseButton::new()
                 .with_options(l10n::settings::perf_tiers())
@@ -460,7 +460,7 @@ impl SetupScene {
             let v = get_data_mut().config.volume_music;
             Self::row_label(ui, x0, w, cy, &l10n::settings::music());
             let cr = Self::ctrl_rect(x0, w, cy, SLIDER_W, CTL_H);
-            Self::slider_value(ui, cr, &format!("{v:.2}"));
+            Self::slider_value(ui, cr, &format!("{:.0}%", v * 100.));
             self.music_slider.render_flat(ui, Self::track_of(cr), v);
         }
         cy += 0.20;
@@ -468,7 +468,7 @@ impl SetupScene {
             let v = get_data_mut().config.volume_sfx;
             Self::row_label(ui, x0, w, cy, &l10n::settings::sfx());
             let cr = Self::ctrl_rect(x0, w, cy, SLIDER_W, CTL_H);
-            Self::slider_value(ui, cr, &format!("{v:.2}"));
+            Self::slider_value(ui, cr, &format!("{:.0}%", v * 100.));
             self.sfx_slider.render_flat(ui, Self::track_of(cr), v);
         }
         cy += 0.20;
@@ -476,7 +476,7 @@ impl SetupScene {
             let v = get_data_mut().config.volume_bgm;
             Self::row_label(ui, x0, w, cy, &l10n::settings::bgm());
             let cr = Self::ctrl_rect(x0, w, cy, SLIDER_W, CTL_H);
-            Self::slider_value(ui, cr, &format!("{v:.2}"));
+            Self::slider_value(ui, cr, &format!("{:.0}%", v * 100.));
             self.bgm_slider.render_flat(ui, Self::track_of(cr), v);
         }
         let label = l10n::library::next_page();
