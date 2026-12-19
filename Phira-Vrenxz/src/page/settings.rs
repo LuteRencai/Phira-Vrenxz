@@ -2752,6 +2752,8 @@ struct ChartList {
     indicator_delay_mode_btn: ChooseButton,
     indicator_color_mode_btn: ChooseButton,
     indicator_shape_btn: ChooseButton,
+    upper_hide_btn: DRectButton,
+    upper_hide_slider: Slider,
     show_avg_fps_btn: DRectButton,
     show_fps_btn: DRectButton,
     fps_pos_btn: ChooseButton,
@@ -2821,6 +2823,8 @@ impl ChartList {
                     tl!("sx-shape-curved").to_string(),
                 ])
                 .with_selected(get_data().config.indicator_curved as usize),
+            upper_hide_btn: DRectButton::new(),
+            upper_hide_slider: Slider::new(0.05..0.60, 0.01),
             show_avg_fps_btn: DRectButton::new(),
             show_fps_btn: DRectButton::new(),
             fps_pos_btn: ChooseButton::new()
@@ -2972,6 +2976,18 @@ impl ChartList {
         if self.indicator_enabled_btn.touch(touch, t) {
             config.indicator_enabled ^= true;
             return Ok(Some(true));
+        }
+        if self.upper_hide_btn.touch(touch, t) {
+            config.upper_hide ^= true;
+            return Ok(Some(true));
+        }
+        {
+            let mut v = config.upper_hide_height;
+            if let wt @ Some(_) = self.upper_hide_slider.touch(touch, t, &mut v) {
+                config.upper_hide_height = (v * 100.).round() / 100.;
+                config.upper_hide_height = config.upper_hide_height.clamp(0.05, 0.60);
+                return Ok(wt);
+            }
         }
         if self.show_avg_fps_btn.touch(touch, t) {
             config.show_avg_fps ^= true;
@@ -3251,6 +3267,19 @@ impl ChartList {
             Some(tl!("item-indicator-shape-sub")),
             &mut self.indicator_shape_btn,
             0.20,
+        ).with_group(2));
+        v.push(row_switch(
+            tl!("item-upper-hide"),
+            Some(tl!("item-upper-hide-sub")),
+            &mut self.upper_hide_btn,
+            config.upper_hide,
+        ).with_group(2));
+        v.push(row_slider(
+            tl!("item-upper-hide-height"),
+            Some(tl!("item-upper-hide-height-sub")),
+            &mut self.upper_hide_slider,
+            config.upper_hide_height,
+            format!("{:.0}%", config.upper_hide_height * 100.),
         ).with_group(2));
         v.push(row_switch(tl!("item-show-fps"), Some(tl!("item-show-fps-sub")), &mut self.show_fps_btn, config.show_fps).with_group(1));
         v.push(row_choose(

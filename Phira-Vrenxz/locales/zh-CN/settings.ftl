@@ -513,3 +513,8 @@ item-indicator-shape = 指示器形状
 item-indicator-shape-sub = 冰与火原版两种样式：直线 / 弧形
 sx-shape-straight = 直线
 sx-shape-curved = 弧形
+
+item-upper-hide = 上隐条
+item-upper-hide-sub = 游玩界面顶部显示黑色遮挡条，盖住最上方一段谱面
+item-upper-hide-height = 上隐条高度
+item-upper-hide-height-sub = 遮挡条占游玩画面高度的比例

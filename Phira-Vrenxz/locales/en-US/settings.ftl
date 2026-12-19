@@ -513,3 +513,8 @@ item-indicator-shape = Indicator Shape
 item-indicator-shape-sub = Both original A Dance of Fire and Ice styles: straight / curved
 sx-shape-straight = Straight
 sx-shape-curved = Curved
+
+item-upper-hide = Upper Hide Bar
+item-upper-hide-sub = Show a black masking bar covering the top of the playfield.
+item-upper-hide-height = Upper Hide Height
+item-upper-hide-height-sub = Height of the masking bar as a percentage of the play area.

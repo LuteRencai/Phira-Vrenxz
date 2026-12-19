@@ -218,6 +218,10 @@ pub struct Config {
     /// 指示器形状：false=直线形（冰与火默认），true=弧形
     #[serde(default)]
     pub indicator_curved: bool,
+    /// [上隐] 游玩界面顶部黑色遮挡条开关
+    pub upper_hide: bool,
+    /// [上隐] 遮挡条高度占游玩画面高度的比例（0.05..0.60）
+    pub upper_hide_height: f32,
     pub full_screen_judge: bool,
     /// 普通游玩自定义判定窗口（毫秒）；0/0/0 表示使用内置默认。
     #[serde(default = "default_judge_perfect_ms")]
@@ -528,6 +532,8 @@ impl Default for Config {
             indicator_delay_phigros: false,
             indicator_color_phira: false,
             indicator_curved: false,
+            upper_hide: true,
+            upper_hide_height: 0.15,
             full_screen_judge: false,
             judge_perfect_ms: default_judge_perfect_ms(),
             judge_good_ms: default_judge_good_ms(),

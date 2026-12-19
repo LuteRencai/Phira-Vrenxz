@@ -3910,6 +3910,20 @@ impl Scene for GameScene {
             }
         }
 
+        // [上隐] 游玩界面顶部遮挡条：盖住游玩区域最上方一段；HUD（combo/分数/暂停键）在其后绘制，仍在条上方。
+        // 离线渲染时跳过，避免污染出片。
+        if res.config.upper_hide && !res.config.offline_mode && std::env::var_os("PHIRA_RENDER_MODE").is_none() {
+            let zoom = if self.mode == GameMode::Reveal { REVEAL_ZOOM_OUT } else { 1.0 };
+            let top_y = -h * zoom;
+            let full_h = 2.0 * h * zoom;
+            let bar_h = full_h * res.config.upper_hide_height.clamp(0.0, 0.9);
+            if bar_h > 0.0 {
+                draw_rectangle(-1.0, top_y, 2.0, bar_h, Color::new(0.0, 0.0, 0.0, res.alpha));
+                // 下沿细白线，标出上隐边界
+                draw_rectangle(-1.0, top_y + bar_h - 0.003, 2.0, 0.006, Color::new(1.0, 1.0, 1.0, 0.35 * res.alpha));
+            }
+        }
+
         let combo_debug = res.config.combo_text_debug();
         let combo = self.judge.combo();
         let alpha = res.alpha;
