@@ -3542,7 +3542,12 @@ impl Scene for GameScene {
                 self.life_flash = (self.life_flash - dt).max(0.0);
             }
         }
-        self.res.judge_line_color.a *= self.res.alpha;
+        // 注意：这里不能写 self.res.judge_line_color.a *= self.res.alpha。
+        // judge_line_color 是持久字段，每帧乘一次 res.alpha 是累积运算：开局淡入时
+        // res.alpha 从 0 涨到 1，第一帧就把基础色 alpha 乘成 0，之后 0 乘任何数仍是 0，
+        // 导致所有用基础色绘制的判定线（没有 colorEvents 的那些）整局透明——表现为
+        // “判定线有时不显示”，只有重开或某次判定重置颜色后才恢复。
+        // 线的透明度已经由 JudgeLine::render 里的 alpha（含 res.alpha）负责，这里不再乘。
         self.chart.update(&mut self.res);
         let res = &mut self.res;
         if res.config.interactive
@@ -3815,7 +3820,7 @@ impl Scene for GameScene {
         pop_camera_state();
 
         let chart_target_vp = if res.chart_target.is_some() {
-            let vp = res.camera.viewport.unwrap();
+            let vp = res.camera.viewport.unwrap_or(ui.viewport);
             Some((vp.0 - ui.viewport.0, vp.1 - ui.viewport.1, vp.2, vp.3))
         } else {
             res.camera.viewport

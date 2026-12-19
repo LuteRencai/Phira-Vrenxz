@@ -101,7 +101,11 @@ impl TimeManager {
     }
 
     pub fn resume(&mut self) {
-        self.start_time += self.real_time() - self.pause_time.take().unwrap();
+        // 未处于暂停状态时调用 resume 不应 panic（旧实现直接 unwrap pause_time，
+        // 生命周期回调重复 resume 时会报 Option::unwrap() on None）。
+        if let Some(pause_time) = self.pause_time.take() {
+            self.start_time += self.real_time() - pause_time;
+        }
         self.wait();
     }
 

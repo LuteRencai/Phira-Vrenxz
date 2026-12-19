@@ -802,7 +802,10 @@ impl Resource {
     }
 
     pub fn screen_to_world(&self, pt: Point) -> Point {
-        self.model_stack.last().unwrap().try_inverse().unwrap().transform_point(&pt)
+        match self.model_stack.last().and_then(|it| it.try_inverse()) {
+            Some(inv) => inv.transform_point(&pt),
+            None => pt,
+        }
     }
 
     #[inline]

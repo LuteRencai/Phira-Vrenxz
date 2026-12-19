@@ -110,15 +110,31 @@ impl<T: Tweenable> Anim<T> {
         } else {
             let kf1 = &self.keyframes[self.cursor];
             let kf2 = &self.keyframes[self.cursor + 1];
-            let t = (self.time - kf1.time) / (kf2.time - kf1.time);
+            let dt = kf2.time - kf1.time;
+            if !(dt > 0.0) {
+                // 两个关键帧时间相同（RPE 里 startTime == endTime 的事件会展开成这样一对），
+                // 或者关键帧不是严格递增。这里不能做除法：0/0 会得到 NaN，NaN 一路传到
+                // alpha 上会让判定线和它的 Note 整帧消失（表现为“判定线有时不显示”）。
+                // 时间相同意味着瞬时跳变，直接取后一帧的值。
+                return Some(kf2.value.clone());
+            }
+            // 时间回退（重开、暂停恢复、跳转）时 t 会变成负数并向外插值，
+            // 同样可能把 alpha 拉成负值，这里一律钳在 [0, 1]。
+            let t = ((self.time - kf1.time) / dt).clamp(0.0, 1.0);
             T::tween(&kf1.value, &kf2.value, kf1.tween.y(t as f32))
         })
     }
 
     pub fn now_opt(&self) -> Option<T> {
         self.now_opt_inner().map(|now| {
+            // 后继链为空（RPE 多层事件里某一层没有任何事件）时 now_opt 会返回 None，
+            // 以前直接 unwrap 会 panic（called Option::unwrap() on a None value）。
             if let Some(next) = &self.next {
-                T::add(&now, &next.now_opt().unwrap())
+                if let Some(next_now) = next.now_opt() {
+                    T::add(&now, &next_now)
+                } else {
+                    now
+                }
             } else {
                 now
             }

@@ -1825,7 +1825,7 @@ impl Main {
             return Ok(());
         }
         let mut ui = Ui::new(painter, self.viewport);
-        ui.set_touches(self.touches.take().unwrap());
+        ui.set_touches(self.touches.take().unwrap_or_default());
         ui.scope(|ui| self.scenes.last_mut().unwrap().render(&mut self.tm, ui))?;
         draw_fps_overlay(&mut ui);
         GLOBAL_OVERLAY.with(|f| { if let Some(f) = *f.borrow() { f(&mut ui); } });

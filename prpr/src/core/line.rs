@@ -276,7 +276,24 @@ impl JudgeLine {
                         let mut color = color.unwrap_or(res.judge_line_color);
                         color.a *= alpha.max(0.0);
                         let len = res.info.line_length;
-                        draw_line(-len, 0., len, 0., if line_scaled { 0.0076 } else { 0.01 }, color);
+                        let thickness = if line_scaled { 0.0076 } else { 0.01 };
+                        // AP/FC 指示器开启时，掉一个 Bad/Miss 判定线就会从金色切回纯白
+                        // （game.rs 里 judge_line_color = WHITE）。白色判定线落在浅色谱面背景
+                        // （con::neC 从 2 秒起就是浅青背景）上对比度几乎为零，观感上就是
+                        // “判定线有时不显示”。Phigros 原版判定线本身带暗色描边，这里补上：
+                        // 只对接近白色的线加一层更深更粗的底线，金色/彩色线不受影响。
+                        let near_white = color.r > 0.82 && color.g > 0.82 && color.b > 0.82;
+                        if near_white && color.a > 0.02 {
+                            draw_line(
+                                -len,
+                                0.,
+                                len,
+                                0.,
+                                thickness * 2.4,
+                                Color::new(color.r * 0.25, color.g * 0.25, color.b * 0.25, color.a * 0.45),
+                            );
+                        }
+                        draw_line(-len, 0., len, 0., thickness, color);
                     }
                     JudgeLineKind::Texture(texture, _) => {
                         let mut color = color.unwrap_or(WHITE);
@@ -528,7 +545,7 @@ pub(crate) fn run_line_note_pass(frame: &FrameGeo, view: &LineNoteView, ctrl: &m
     let height_above;
     let height_below;
     {
-        let inv = view.m_line.try_inverse().unwrap();
+        let inv = view.m_line.try_inverse().unwrap_or_else(Matrix::identity);
         let (vw, vh) = (1.1, 1.);
         let p = [
             inv.transform_point(&Point::new(-vw, -vh)),

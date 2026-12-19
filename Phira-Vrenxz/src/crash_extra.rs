@@ -8,6 +8,9 @@ use prpr::scene::CrashCode;
 use std::io::Write;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+/// 最近一次 panic 的位置（文件:行:列），供崩溃页直接显示，免去翻应用私有目录的 crash.log。
+static LAST_PANIC_LOCATION: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
 const CODE_RENDER: u32 = 6001;
 const CODE_AUDIO: u32 = 6002;
 const CODE_RESOURCE: u32 = 6003;
@@ -61,6 +64,9 @@ fn log_path() -> String {
 
 /// Called from the panic hook; never panics or allocates the crash page.
 pub fn record_panic(message: &str, location: Option<String>) {
+    if let Ok(mut guard) = LAST_PANIC_LOCATION.lock() {
+        *guard = location.clone();
+    }
     let (code, reason) = classify(message);
     let backtrace = std::backtrace::Backtrace::force_capture();
     let timestamp = SystemTime::now()
@@ -91,8 +97,13 @@ backtrace:
 /// Build the code/reason pair shown by the existing crash page.
 pub fn make_crash_code(message: &str) -> CrashCode {
     let (code, reason) = classify(message);
+    let location = LAST_PANIC_LOCATION
+        .lock()
+        .ok()
+        .and_then(|it| it.clone())
+        .unwrap_or_else(|| "unknown".to_string());
     CrashCode::Custom {
         code,
-        reason: format!("{reason}\n{message}"),
+        reason: format!("{reason}\n{message}\n位置: {location}"),
     }
 }

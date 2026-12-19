@@ -968,7 +968,7 @@ impl Judge {
                 pos.push(touches.iter().map(|touch| Some(Point::new(touch.position.x, -touch.position.y))).collect());
                 continue;
             }
-            let inv = chart.lines[id].now_transform(res, &chart.lines).try_inverse().unwrap();
+            let inv = chart.lines[id].now_transform(res, &chart.lines).try_inverse().unwrap_or_else(crate::core::Matrix::identity);
             pos.push(
                 touches
                     .iter()
