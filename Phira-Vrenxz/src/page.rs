@@ -1,5 +1,7 @@
 mod challenge;
+mod fnf_mod;
 pub use challenge::ChallengePage;
+pub use fnf_mod::FnfModPage;
 pub(crate) use challenge::HP_MAX_OPTIONS;
 
 mod character;
