@@ -183,6 +183,12 @@ mod imp {
 
     /// 找本进程的主窗口（游戏窗口）
     fn find_game_window() -> Result<isize> {
+        // 启动时缓存的主窗口句柄最可靠：EnumWindows 可能先枚举到其它带标题的
+        // 顶层窗口（如输入法/辅助窗口），改错窗口就会表现成「开了全屏=没开」。
+        let cached = crate::MAIN_HWND.load(Ordering::Relaxed);
+        if cached != 0 {
+            return Ok(cached);
+        }
         let mut found: isize = 0;
         unsafe {
             EnumWindows(Some(enum_proc), &mut found as *mut isize as LPARAM);

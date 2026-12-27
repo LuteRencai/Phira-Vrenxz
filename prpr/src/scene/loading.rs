@@ -137,11 +137,37 @@ pub struct BasicPlayer {
     pub historic_best: u32,
 }
 
+/// 加载页的背景/曲绘/动态背景材料（不含谱面本身；谱面在 GameScene::new_preview 里加载）
+struct ArtPart {
+    background: SafeTexture,
+    illustration: SafeTexture,
+    dynamic_bg: Option<DynamicBackground>,
+    realtime_bg: Option<RealtimePlaylist>,
+}
+
+/// 先进加载页再加载：等曲绘材料备好后再构建 GameScene 的材料
+struct PendingGame {
+    mode: GameMode,
+    info: ChartInfo,
+    config: Config,
+    player: Option<BasicPlayer>,
+    upload_fn: Option<UploadFn>,
+    update_fn: Option<UpdateFn>,
+    save_fn: Option<SaveFn>,
+    preview_mode: bool,
+    interrupt: Option<Arc<std::sync::atomic::AtomicBool>>,
+    challenge: Option<ChallengeConfig>,
+}
+
 pub struct LoadingScene {
     info: ChartInfo,
     background: SafeTexture,
     illustration: SafeTexture,
     pub load_task: LocalTask<Result<GameScene>>,
+    /// 先进加载页再加载：进页之后才解码曲绘/做模糊/建动态背景的后台任务
+    art_task: LocalTask<Result<(ArtPart, Box<dyn FileSystem>)>>,
+    /// 曲绘材料好了之后用来构建 GameScene 的材料
+    pending_game: Option<Box<PendingGame>>,
     next_scene: Option<NextScene>,
     finish_time: f32,
 
@@ -204,47 +230,161 @@ impl LoadingScene {
         if config.dynamic_background != DynamicBackgroundMode::Off {
             info.dynamic_background = config.dynamic_background.as_u8();
         }
-        async fn load(fs: &mut Box<dyn FileSystem>, path: &str) -> Result<(Texture2D, Texture2D)> {
-            let image = image::load_from_memory(&fs.load_file(path).await?).context("Failed to decode image")?;
-            let (w, h) = (image.width(), image.height());
+        let _get_size_fn = get_size_fn.unwrap_or_else(|| Rc::new(|| (screen_width() as u32, screen_height() as u32)));
+        if info.tip.is_none() {
+            info.tip = Some(crate::config::TIPS.choose(&mut thread_rng()).unwrap().to_owned());
+        }
+        let ArtPart {
+            background,
+            illustration,
+            dynamic_bg,
+            realtime_bg,
+        } = Self::prepare_art(&mut fs, &info).await;
+        let info_for_scene = info.clone();
+        let background_for_scene = background.clone();
+        let illustration_for_scene = illustration.clone();
+        let future = Box::pin(async move {
+            let mut scene = GameScene::new_preview(
+                mode,
+                info_for_scene,
+                config,
+                fs,
+                player,
+                background_for_scene,
+                illustration_for_scene,
+                upload_fn,
+                update_fn,
+                save_fn,
+                preview_mode,
+                interrupt,
+                false,
+                challenge,
+            )
+            .await?;
+            scene.dynamic_bg = dynamic_bg;
+            scene.realtime_bg = realtime_bg;
+            Ok(scene)
+        });
+        let charter = Regex::new(r"\[!:[0-9]+:([^:]*)\]").unwrap().replace_all(&info.charter, "$1").to_string();
+        Ok(Self {
+            info,
+            background,
+            illustration,
+            load_task: Some(future),
+            art_task: None,
+            pending_game: None,
+            next_scene: None,
+            finish_time: f32::INFINITY,
+            enter_time: None,
+            target: None,
+            charter,
+        })
+    }
 
-            let max_w = 1920.0;
-            let scale = (max_w / w as f32).min(1.0);
-            let (sw, sh) = ((w as f32 * scale) as u32, (h as f32 * scale) as u32);
-            let scaled = image.resize_exact(sw, sh, image::imageops::FilterType::Triangle);
-            let original_rgba = scaled.to_rgba8();
+    /// 先进加载页再加载：构造时不做曲绘解码/模糊等重活，官方加载页立刻就能显示出来；
+    /// 曲绘、动态背景和谱面（GameScene）都在进加载页之后由后台任务加载。
+    /// `preload` 是选谱页已经解好的 (模糊背景, 曲绘) 贴图，加载页第一帧直接拿来占位。
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_loading_first(
+        mode: GameMode,
+        mut info: ChartInfo,
+        config: Config,
+        mut fs: Box<dyn FileSystem>,
+        player: Option<BasicPlayer>,
+        upload_fn: Option<UploadFn>,
+        update_fn: Option<UpdateFn>,
+        save_fn: Option<SaveFn>,
+        preload: Option<(SafeTexture, SafeTexture)>,
+        preview_mode: bool,
+        interrupt: Option<Arc<std::sync::atomic::AtomicBool>>,
+        challenge: Option<ChallengeConfig>,
+    ) -> Self {
+        if config.dynamic_background != DynamicBackgroundMode::Off {
+            info.dynamic_background = config.dynamic_background.as_u8();
+        }
+        if info.tip.is_none() {
+            info.tip = Some(crate::config::TIPS.choose(&mut thread_rng()).unwrap().to_owned());
+        }
+        let (background, illustration) = match preload {
+            Some((bg, illu)) => (bg, illu),
+            None => (BLACK_TEXTURE.clone(), BLACK_TEXTURE.clone()),
+        };
+        let charter = Regex::new(r"\[!:[0-9]+:([^:]*)\]").unwrap().replace_all(&info.charter, "$1").to_string();
+        let pending = PendingGame {
+            mode,
+            info: info.clone(),
+            config,
+            player,
+            upload_fn,
+            update_fn,
+            save_fn,
+            preview_mode,
+            interrupt,
+            challenge,
+        };
+        let art_info = info.clone();
+        let art_task: LocalTask<Result<(ArtPart, Box<dyn FileSystem>)>> = Some(Box::pin(async move {
+            let part = Self::prepare_art(&mut fs, &art_info).await;
+            Ok::<_, anyhow::Error>((part, fs))
+        }));
+        Self {
+            info,
+            background,
+            illustration,
+            load_task: None,
+            art_task,
+            pending_game: Some(Box::new(pending)),
+            next_scene: None,
+            finish_time: f32::INFINITY,
+            enter_time: None,
+            target: None,
+            charter,
+        }
+    }
 
-            let blur_scale = (1280.0 / sw as f32).min(1.0);
-            let (bw, bh) = ((sw as f32 * blur_scale) as u32, (sh as f32 * blur_scale) as u32);
-            let blurred = scaled.resize_exact(bw, bh, image::imageops::FilterType::Triangle);
-            let blurred_rgb = blurred.to_rgb8();
-            let mut pixel_data: Vec<[u8; 3]> = blurred_rgb
-                .chunks_exact(3)
-                .map(|chunk| [chunk[0], chunk[1], chunk[2]])
-                .collect();
-            fastblur::gaussian_blur(&mut pixel_data, bw as _, bh as _, 50.0);
-            let blurred_rgb_u8: Vec<u8> = pixel_data
-                .into_iter()
-                .flat_map(|pixel| pixel.to_vec())
-                .collect();
+    async fn load_art_textures(fs: &mut Box<dyn FileSystem>, path: &str) -> Result<(Texture2D, Texture2D)> {
+        let image = image::load_from_memory(&fs.load_file(path).await?).context("Failed to decode image")?;
+        let (w, h) = (image.width(), image.height());
 
-            let mut blurred_rgba = Vec::with_capacity(bw as usize * bh as usize * 4);
-            for chunk in blurred_rgb_u8.chunks_exact(3) {
-                blurred_rgba.extend_from_slice(chunk);
-                blurred_rgba.push(255);
-            }
+        let max_w = 1920.0;
+        let scale = (max_w / w as f32).min(1.0);
+        let (sw, sh) = ((w as f32 * scale) as u32, (h as f32 * scale) as u32);
+        let scaled = image.resize_exact(sw, sh, image::imageops::FilterType::Triangle);
+        let original_rgba = scaled.to_rgba8();
 
-            Ok((
-                Texture2D::from_rgba8(sw as _, sh as _, &original_rgba),
-                Texture2D::from_image(&Image {
-                    width: bw as u16,
-                    height: bh as u16,
-                    bytes: blurred_rgba,
-                }),
-            ))
+        let blur_scale = (1280.0 / sw as f32).min(1.0);
+        let (bw, bh) = ((sw as f32 * blur_scale) as u32, (sh as f32 * blur_scale) as u32);
+        let blurred = scaled.resize_exact(bw, bh, image::imageops::FilterType::Triangle);
+        let blurred_rgb = blurred.to_rgb8();
+        let mut pixel_data: Vec<[u8; 3]> = blurred_rgb
+            .chunks_exact(3)
+            .map(|chunk| [chunk[0], chunk[1], chunk[2]])
+            .collect();
+        fastblur::gaussian_blur(&mut pixel_data, bw as _, bh as _, 50.0);
+        let blurred_rgb_u8: Vec<u8> = pixel_data
+            .into_iter()
+            .flat_map(|pixel| pixel.to_vec())
+            .collect();
+
+        let mut blurred_rgba = Vec::with_capacity(bw as usize * bh as usize * 4);
+        for chunk in blurred_rgb_u8.chunks_exact(3) {
+            blurred_rgba.extend_from_slice(chunk);
+            blurred_rgba.push(255);
         }
 
-        let background = match load(&mut fs, &info.illustration).await {
+        Ok((
+            Texture2D::from_rgba8(sw as _, sh as _, &original_rgba),
+            Texture2D::from_image(&Image {
+                width: bw as u16,
+                height: bh as u16,
+                bytes: blurred_rgba,
+            }),
+        ))
+    }
+
+    /// 解码曲绘、生成模糊背景、加载实时演算 / 动态背景（比较重，先进加载页路径放到进页后再做）
+    async fn prepare_art(fs: &mut Box<dyn FileSystem>, info: &ChartInfo) -> ArtPart {
+        let background = match Self::load_art_textures(fs, &info.illustration).await {
             Ok((ill, bg)) => Some((ill, bg)),
             Err(err) => {
                 warn!("Failed to load background: {:?}", err);
@@ -254,10 +394,6 @@ impl LoadingScene {
         let (illustration, background): (SafeTexture, SafeTexture) = background
             .map(|(ill, back)| (ill.into(), back.into()))
             .unwrap_or_else(|| (BLACK_TEXTURE.clone(), BLACK_TEXTURE.clone()));
-        let _get_size_fn = get_size_fn.unwrap_or_else(|| Rc::new(|| (screen_width() as u32, screen_height() as u32)));
-        if info.tip.is_none() {
-            info.tip = Some(crate::config::TIPS.choose(&mut thread_rng()).unwrap().to_owned());
-        }
         // 谱面内 .cfg 播放列表优先，其次单个 .pbfx；都没有时按设置走曲绘动态背景
         let roots = fs.list_root().unwrap_or_default();
         let realtime_bg: Option<RealtimePlaylist> = if let Some(cfg_name) = find_cfg_file(&roots) {
@@ -322,43 +458,12 @@ impl LoadingScene {
         } else {
             None
         };
-        let info_for_scene = info.clone();
-        let background_for_scene = background.clone();
-        let illustration_for_scene = illustration.clone();
-        let future = Box::pin(async move {
-            let mut scene = GameScene::new_preview(
-                mode,
-                info_for_scene,
-                config,
-                fs,
-                player,
-                background_for_scene,
-                illustration_for_scene,
-                upload_fn,
-                update_fn,
-                save_fn,
-                preview_mode,
-                interrupt,
-                false,
-                challenge,
-            )
-            .await?;
-            scene.dynamic_bg = dynamic_bg;
-            scene.realtime_bg = realtime_bg;
-            Ok(scene)
-        });
-        let charter = Regex::new(r"\[!:[0-9]+:([^:]*)\]").unwrap().replace_all(&info.charter, "$1").to_string();
-        Ok(Self {
-            info,
+        ArtPart {
             background,
             illustration,
-            load_task: Some(future),
-            next_scene: None,
-            finish_time: f32::INFINITY,
-            enter_time: None,
-            target: None,
-            charter,
-        })
+            dynamic_bg,
+            realtime_bg,
+        }
     }
 
     /// 读取谱面内的 `.pbfx` 实时演算效果并创建（单效果）播放列表。
@@ -410,6 +515,8 @@ impl LoadingScene {
             background,
             illustration,
             load_task: None,
+            art_task: None,
+            pending_game: None,
             next_scene: None,
             finish_time: f32::INFINITY,
             enter_time: None,
@@ -433,6 +540,8 @@ impl LoadingScene {
             background: BLACK_TEXTURE.clone(),
             illustration: BLACK_TEXTURE.clone(),
             load_task: None,
+            art_task: None,
+            pending_game: None,
             next_scene: None,
             finish_time: f32::INFINITY,
             enter_time: None,
@@ -482,6 +591,69 @@ impl Scene for LoadingScene {
                             Some(game_scene.map_or_else(|e| NextScene::PopWithResult(Box::new(e)), |it| NextScene::Replace(Box::new(it))));
                         self.finish_time = tm.now() as f32 + BEFORE_TIME;
                         break;
+                    }
+                }
+            }
+        }
+        // 先进加载页再加载：进页后先解曲绘/背景（曲绘解码+模糊），完成后再开始加载谱面
+        if self.art_task.is_some() {
+            // 先让加载页的入场动画画几帧，再去干解码曲绘这类重活
+            let now = tm.now() as f32;
+            let wait = self.enter_time.is_some_and(|e| now - e < 0.10);
+            if !wait {
+                if let Some(task) = &mut self.art_task {
+                    if let Some(res) = poll_future(task.as_mut()) {
+                        self.art_task = None;
+                        match res {
+                            Ok((art, fs)) => {
+                                self.background = art.background.clone();
+                                self.illustration = art.illustration.clone();
+                                if let Some(p) = self.pending_game.take() {
+                                    let PendingGame {
+                                        mode,
+                                        info,
+                                        config,
+                                        player,
+                                        upload_fn,
+                                        update_fn,
+                                        save_fn,
+                                        preview_mode,
+                                        interrupt,
+                                        challenge,
+                                    } = *p;
+                                    let background_for_scene = art.background;
+                                    let illustration_for_scene = art.illustration;
+                                    let dynamic_bg = art.dynamic_bg;
+                                    let realtime_bg = art.realtime_bg;
+                                    self.load_task = Some(Box::pin(async move {
+                                        let mut scene = GameScene::new_preview(
+                                            mode,
+                                            info,
+                                            config,
+                                            fs,
+                                            player,
+                                            background_for_scene,
+                                            illustration_for_scene,
+                                            upload_fn,
+                                            update_fn,
+                                            save_fn,
+                                            preview_mode,
+                                            interrupt,
+                                            false,
+                                            challenge,
+                                        )
+                                        .await?;
+                                        scene.dynamic_bg = dynamic_bg;
+                                        scene.realtime_bg = realtime_bg;
+                                        Ok(scene)
+                                    }));
+                                }
+                            }
+                            Err(err) => {
+                                self.next_scene = Some(NextScene::PopWithResult(Box::new(err)));
+                                self.finish_time = tm.now() as f32 + BEFORE_TIME;
+                            }
+                        }
                     }
                 }
             }

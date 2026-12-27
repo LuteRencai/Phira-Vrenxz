@@ -95,14 +95,11 @@ fn ensure_upload_allowed() -> Result<()> {
     if data.config.offline_mode {
         anyhow::bail!("offline mode: score uploading is disabled");
     }
-    // [判定预设] 只认 Phigros / Phira 两套官方判定窗口：
-    // 内置（Default）与“自定义窗口”都能改 Perfect/Good/Bad 窗口，等于改判定刷分，
+    // [判定预设] 内置（Default）与 Phigros 是同一套窗口（80 / 160 / 220 ms），Phira 是官方社区窗口，
+    // 这两类都算正常成绩；只有「自定义窗口」（Custom）是玩家自己改 Perfect/Good/Bad 窗口，等于改判定刷分，
     // 这种局一律不给上传（调用方 song.rs 早已不给上传入口，这里再兜一层）。
-    if !matches!(
-        data.config.judge_preset,
-        prpr::config::JudgePreset::Phigros | prpr::config::JudgePreset::Phira
-    ) {
-        anyhow::bail!("judge preset must be Phira or Phigros to upload scores");
+    if data.config.judge_preset == prpr::config::JudgePreset::Custom {
+        anyhow::bail!("custom judge preset is not allowed to upload scores");
     }
     Ok(())
 }
@@ -310,6 +307,20 @@ async fn ensure_chart_on_server(local_path: &str) -> Result<i32> {
 
 /// 结算页入口（带谱面登记）：本地自定义谱没有服务器 id 时，先把谱面提交到服务器，
 /// 再用服务器返回的 id 上传成绩，满足「谱面必须先存在于服务器才能存成绩」。
+/// 本地谱面先用 0 占位生成成绩记录，登记到服务器拿到 id 后要把记录里的 `chart`
+/// 字段改写成服务器 id；否则服务端按记录里的 chart(=0) 入库，成绩会挂到不存在的谱面上。
+fn rewrite_record_chart(data: Vec<u8>, chart_id: i32) -> Vec<u8> {
+    let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(&data) else {
+        return data;
+    };
+    if let Some(obj) = value.as_object_mut() {
+        obj.insert("chart".to_owned(), serde_json::json!(chart_id));
+    }
+    serde_json::to_vec(&value).unwrap_or(data)
+}
+
+/// 结算页入口（带谱面登记）：本地自定义谱没有服务器 id 时，先把谱面提交到服务器，
+/// 再用服务器返回的 id 上传成绩，满足「谱面必须先存在于服务器才能存成绩」。
 pub fn submit_score_with_chart_registration(
     data: Vec<u8>,
     chart: i32,
@@ -323,6 +334,14 @@ pub fn submit_score_with_chart_registration(
                 chart_id = ensure_chart_on_server(path).await?;
             }
         }
+        if chart_id <= 0 {
+            anyhow::bail!("谱面未登记到服务器，无法上传成绩");
+        }
+        let data = if chart_id != chart {
+            rewrite_record_chart(data, chart_id)
+        } else {
+            data
+        };
         let resp = upload_score(data, chart_id, chart_updated).await?;
         Ok(RecordUpdateState {
             best: resp.new_best,

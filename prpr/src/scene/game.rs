@@ -2396,8 +2396,10 @@ impl GameScene {
                 // 灏嗙粌涔犳ā寮忔帶鍒跺厓绱犳斁鍦ㄦ挱鏀炬寜閽笅鏂癸紝閬垮厤涓庣粺璁￠潰鏉垮拰璋遍潰閲嶅彔
                 ui.dy(-0.16);
                 ui.scope(|ui| {
-                    ui.dx(0.3);
-                    ui.dy(-0.19);
+                    // 速度滑条整体水平居中，并往上提一点：原来 dx(0.3) 会把 -/+ 按钮顶到
+                    // 屏幕右缘，和下面「起点 至 终点」时间框挤在一起。
+                    ui.dx(-0.32);
+                    ui.dy(-0.235);
                     ui.slider(tl!("speed"), 0.5..2.0, 0.05, &mut self.res.config.speed, Some(0.5));
                 });
                 let hw = 0.7;
@@ -2474,13 +2476,14 @@ impl GameScene {
                         }
                     }
                 }
-                ui.dy(-0.12);
-                let r = ui.text(tl!("to")).size(0.8).anchor(0.5, 0.).draw();
+                ui.dy(-0.123);
+                // 时间框缩小并抬到进度条上方，避免大字压住进度条/滑块挤成一团
+                let r = ui.text(tl!("to")).size(0.42).anchor(0.5, 0.).draw();
                 let mut tx = ui
                     .text(fmt_time(self.exercise_range.start as f32))
                     .pos(r.x - 0.02, 0.)
                     .anchor(1., 0.)
-                    .size(0.8)
+                    .size(0.42)
                     .color(BLACK);
                 let re = tx.measure();
                 self.exercise_btns.0.set(tx.ui, re);
@@ -2491,7 +2494,7 @@ impl GameScene {
                 let mut tx = ui
                     .text(fmt_time(self.exercise_range.end as f32))
                     .pos(r.right() + 0.02, 0.)
-                    .size(0.8)
+                    .size(0.42)
                     .color(BLACK);
                 let re = tx.measure();
                 self.exercise_btns.1.set(tx.ui, re);
@@ -2649,9 +2652,14 @@ impl GameScene {
                     && self.res.config.speed >= 1.0 - 1e-3
                 {
                     if let Some(player) = &self.player {
-                        if let Some(chart) = &self.res.info.id {
-                            record_data = Some(encode_record(self, player.id, *chart));
-                        }
+                        // [移动端上传] 手机端玩的谱面基本都是本地导入的，没有服务器谱面 id
+                        // （info.id == None）。以前这里直接不生成 record_data，但 upload_fn
+                        // 已经建好了 —— 结算页拿到 upload_fn 却没有成绩字节，上传任务根本
+                        // 不会启动，表现就是「手机上打完结算了但没上传」。
+                        // 现在统一用 0 占位，由 submit_score_with_chart_registration 先把
+                        // 谱面登记到服务器拿到真实 id，再把记录里的 chart 改写成服务器 id。
+                        let chart = self.res.info.id.unwrap_or(0);
+                        record_data = Some(encode_record(self, player.id, chart));
                     }
                 }
             }
@@ -3910,20 +3918,6 @@ impl Scene for GameScene {
             }
         }
 
-        // [上隐] 游玩界面顶部遮挡条：盖住游玩区域最上方一段；HUD（combo/分数/暂停键）在其后绘制，仍在条上方。
-        // 离线渲染时跳过，避免污染出片。
-        if res.config.upper_hide && !res.config.offline_mode && std::env::var_os("PHIRA_RENDER_MODE").is_none() {
-            let zoom = if self.mode == GameMode::Reveal { REVEAL_ZOOM_OUT } else { 1.0 };
-            let top_y = -h * zoom;
-            let full_h = 2.0 * h * zoom;
-            let bar_h = full_h * res.config.upper_hide_height.clamp(0.0, 0.9);
-            if bar_h > 0.0 {
-                draw_rectangle(-1.0, top_y, 2.0, bar_h, Color::new(0.0, 0.0, 0.0, res.alpha));
-                // 下沿细白线，标出上隐边界
-                draw_rectangle(-1.0, top_y + bar_h - 0.003, 2.0, 0.006, Color::new(1.0, 1.0, 1.0, 0.35 * res.alpha));
-            }
-        }
-
         let combo_debug = res.config.combo_text_debug();
         let combo = self.judge.combo();
         let alpha = res.alpha;
@@ -4246,8 +4240,6 @@ impl Scene for GameScene {
             }
         }
 
-        self.overlay_ui(ui, tm)?;
-
         if !watermark_text.is_empty() {
             let top = ui.top;
             ui.text(&watermark_text)
@@ -4258,6 +4250,24 @@ impl Scene for GameScene {
                 .color(Color::new(1., 1., 1., 0.3))
                 .draw_using(&PGR_FONT);
         }
+
+        // [上隐] 游玩界面顶部遮挡条：层级高于所有游玩 HUD（分数/连击/准度指示/水印等），
+        // 只让暂停菜单（overlay_ui，随后绘制）盖在它上面。离线渲染时跳过，避免污染出片。
+        if self.res.config.upper_hide
+            && !self.res.config.offline_mode
+            && std::env::var_os("PHIRA_RENDER_MODE").is_none()
+        {
+            let h = 1.0 / self.res.aspect_ratio;
+            let bar_h = 2.0 * h * self.res.config.upper_hide_height.clamp(0.0, 0.9);
+            let a = self.res.alpha;
+            if bar_h > 0.0 {
+                ui.fill_rect(Rect::new(-1.0, -h, 2.0, bar_h), Color::new(0.0, 0.0, 0.0, a));
+                // 下沿细白线，标出上隐边界
+                ui.fill_rect(Rect::new(-1.0, -h + bar_h - 0.003, 2.0, 0.006), Color::new(1.0, 1.0, 1.0, 0.35 * a));
+            }
+        }
+
+        self.overlay_ui(ui, tm)?;
 
         if self.mode == GameMode::TweakOffset {
             push_camera_state();

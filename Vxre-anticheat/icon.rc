@@ -1,0 +1,30 @@
+#pragma code_page(65001)
+
+1 ICON "icon.ico"
+1 VERSIONINFO
+FILEVERSION 1,3,32,0
+PRODUCTVERSION 1,3,32,0
+FILEFLAGSMASK 0x3fL
+FILEFLAGS 0x0L
+FILEOS 0x40004L
+FILETYPE 0x1L
+FILESUBTYPE 0x0L
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "080404b0"
+    BEGIN
+      VALUE "CompanyName", "Vxre"
+      VALUE "FileDescription", "Vxre反作弊"
+      VALUE "FileVersion", "1.3.32"
+      VALUE "InternalName", "VxreAntiCheat"
+      VALUE "OriginalFilename", "Vxre反作弊.exe"
+      VALUE "ProductName", "Vxre反作弊"
+      VALUE "ProductVersion", "1.3.32Pro"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x0804, 1200
+  END
+END

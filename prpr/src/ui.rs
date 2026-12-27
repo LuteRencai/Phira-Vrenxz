@@ -208,6 +208,15 @@ impl RectButton {
         self.id = None;
     }
 
+    /// 彻底作废命中区（隐藏 / 禁用控件时用）：之后既不再命中也不再吃触摸，直到再次 `set`。
+    /// 注意别拿一个「占位小矩形」代替它 —— 例如 `Rect::new(-1., -1., 0., 0.)` 在 UI 坐标里
+    /// 覆盖整个左上象限，会把左上角其它控件（搜索框之类）的点击全部吞掉。
+    pub fn invalidate(&mut self) {
+        self.pts = None;
+        self.id = None;
+        self.epoch = 0;
+    }
+
     pub fn contains(&self, pos: Vec2) -> bool {
         if !self.fresh() {
             return false;
@@ -1628,6 +1637,8 @@ thread_local! {
     pub static UI_BTN_HITSOUND_LARGE: RefCell<Option<Sfx>> = const { RefCell::new(None) };
     pub static UI_BTN_HITSOUND: RefCell<Option<Sfx>> = const { RefCell::new(None) };
     pub static UI_SWITCH_SOUND: RefCell<Option<Sfx>> = const { RefCell::new(None) };
+    /// 选谱列表切换谱面音效（Choosechart.ogg）
+    pub static UI_CHART_SWITCH_SOUND: RefCell<Option<Sfx>> = const { RefCell::new(None) };
     pub static UI_PLAY_SOUND: RefCell<Option<Sfx>> = const { RefCell::new(None) };
     pub static UI_BACK_SOUND: RefCell<Option<Sfx>> = const { RefCell::new(None) };
     pub static UI_SUSPEND_SOUND: RefCell<Option<Sfx>> = const { RefCell::new(None) };
@@ -1652,6 +1663,15 @@ pub fn button_hit_large() {
 
 pub fn list_switch() {
     UI_SWITCH_SOUND.with(|it| {
+        if let Some(sfx) = it.borrow_mut().as_mut() {
+            let _ = sfx.play(ui_sfx_params());
+        }
+    });
+}
+
+/// 选谱页列表切换谱面：整段播一遍 Choosechart.ogg（与原版 Phigros 行为一致）
+pub fn chart_switch() {
+    UI_CHART_SWITCH_SOUND.with(|it| {
         if let Some(sfx) = it.borrow_mut().as_mut() {
             let _ = sfx.play(ui_sfx_params());
         }

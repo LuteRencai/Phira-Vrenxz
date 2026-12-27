@@ -9,7 +9,7 @@ use once_cell::sync::Lazy;
 use prpr::{ext::SafeTexture, task::Task};
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, sync::Arc};
-use tokio::sync::Mutex;
+use std::sync::Mutex;
 use tracing::warn;
 
 bitflags! {
@@ -169,15 +169,15 @@ impl UserManager {
 
     pub fn clear_cache(id: i32) -> Result<()> {
         for key in [id, Self::pv_key(id)] {
-            TASKS.blocking_lock().remove(&key);
-            RESULTS.blocking_lock().remove(&key);
+            TASKS.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
+            RESULTS.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
         }
         Ok(())
     }
 
     /// 官方 /user/{id}
     pub fn request(id: i32) {
-        let mut tasks = TASKS.blocking_lock();
+        let mut tasks = TASKS.lock().unwrap_or_else(|e| e.into_inner());
         if tasks.contains_key(&id) {
             return;
         }
@@ -185,7 +185,7 @@ impl UserManager {
             id,
             Task::new(async move {
                 let user: Arc<User> = Client::load(id).await?;
-                RESULTS.lock().await.insert(id, (user.name.clone(), user.name_color(), None));
+                RESULTS.lock().unwrap_or_else(|e| e.into_inner()).insert(id, (user.name.clone(), user.name_color(), None));
                 if let Some(avatar) = &user.avatar {
                     Ok(Some(image::load_from_memory(&avatar.fetch().await?)?))
                 } else {
@@ -198,7 +198,7 @@ impl UserManager {
     /// PV 服 /user/{id}：昵称、自定义头像只有本服知道（官方 /user/{id} 是另一个人）。
     pub fn request_pv(id: i32) {
         let key = Self::pv_key(id);
-        let mut tasks = TASKS.blocking_lock();
+        let mut tasks = TASKS.lock().unwrap_or_else(|e| e.into_inner());
         if tasks.contains_key(&key) {
             return;
         }
@@ -207,7 +207,7 @@ impl UserManager {
             Task::new(async move {
                 let user = Client::get_user_local(id).await?;
                 let color = user.name_color();
-                RESULTS.lock().await.insert(key, (user.name.clone(), color, None));
+                RESULTS.lock().unwrap_or_else(|e| e.into_inner()).insert(key, (user.name.clone(), color, None));
                 match user.pv_avatar.as_deref() {
                     Some(path) if !path.is_empty() => {
                         let bytes = Client::get_avatar_bytes_local(path).await?;
@@ -228,7 +228,7 @@ impl UserManager {
     }
 
     fn name_and_color_at(key: i32) -> Option<(String, Color)> {
-        let names = RESULTS.blocking_lock();
+        let names = RESULTS.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((name, color, ..)) = names.get(&key) {
             Some((name.to_owned(), *color))
         } else {
@@ -261,7 +261,7 @@ impl UserManager {
     }
 
     fn take_task(key: i32) -> Option<Option<SafeTexture>> {
-        let mut guard = TASKS.blocking_lock();
+        let mut guard = TASKS.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(task) = guard.get_mut(&key) {
             if let Some(result) = task.take() {
                 match result {
@@ -270,7 +270,7 @@ impl UserManager {
                         guard.remove(&key);
                     }
                     Ok(image) => {
-                        if let Some(entry) = RESULTS.blocking_lock().get_mut(&key) {
+                        if let Some(entry) = RESULTS.lock().unwrap_or_else(|e| e.into_inner()).get_mut(&key) {
                             entry.2 = Some(image.map(|it| SafeTexture::from(it).with_mipmap()));
                         }
                     }
@@ -279,7 +279,7 @@ impl UserManager {
         } else {
             drop(guard);
         }
-        RESULTS.blocking_lock().get(&key).and_then(|it| it.2.clone())
+        RESULTS.lock().unwrap_or_else(|e| e.into_inner()).get(&key).and_then(|it| it.2.clone())
     }
 
     /// PV 服自定义头像：按相对路径后台下载并缓存成纹理。

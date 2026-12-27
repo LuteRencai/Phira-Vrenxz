@@ -1,5 +1,6 @@
 mod challenge;
 pub use challenge::ChallengePage;
+pub(crate) use challenge::HP_MAX_OPTIONS;
 
 mod character;
 pub use character::CharacterPage;
@@ -696,6 +697,10 @@ pub trait Page {
 
     fn can_play_bgm(&self) -> bool {
         true
+    }
+    /// 进出这个页面时改走黑屏过场（淡到全黑 → 切页 → 从全黑淡出），而不是默认的滑入/淡入
+    fn black_transition(&self) -> bool {
+        false
     }
     fn on_result(&mut self, _result: Box<dyn Any>, _s: &mut SharedState) -> Result<()> {
         Ok(())

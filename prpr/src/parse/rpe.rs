@@ -433,6 +433,10 @@ fn parse_events<T: Tweenable, V: Clone + Into<T>>(
         });
         kfs.push(Keyframe::new(r.time(&e.end_time), e.end.clone().into(), 0));
     }
+    // 注意：这里不能把同时间戳的关键帧合并掉。
+    // RPE 里 startTime == endTime 的事件表示“到点瞬时跳变”：前一个关键帧保持到 t，
+    // 然后立刻变成 end 值。合并会把它变成从上一个事件缓慢插值过来，整条线的
+    // 位置/透明度都会偏。重复时间戳交给 Anim 自己在插值时处理。
     Ok(Anim::new(kfs))
 }
 
@@ -785,7 +789,16 @@ async fn parse_judge_line(
     let cache = JudgeLineCache::new(&mut notes);
     Ok(JudgeLine {
         object: Object {
-            alpha: events_with_factor(r, &event_layers, |it| &it.alpha_events, 1. / 255., "alpha", bezier_map)?,
+            alpha: {
+                // RPE 的 alphaEvents 合法范围是 0..255，部分谱面（如 Con::neC）会写 -1 表示
+                // “判定线完全透明”。Phira 里 alpha<0 是 PEC 专用的 peAlphaExtension 编码，
+                // RPE 谱面没开该扩展时 JudgeLine::render 会直接 return，把整条判定线的 Note
+                // 一起吞掉（判定线 alpha 在两个事件之间还会从 -1 缓慢插值回 0，负值段能拖几十秒）。
+                // 这里把 RPE 的负 alpha 归零：判定线照常隐藏，Note 正常显示。
+                let mut alpha = events_with_factor(r, &event_layers, |it| &it.alpha_events, 1. / 255., "alpha", bezier_map)?;
+                alpha.map_value(|v| v.max(0.0));
+                alpha
+            },
             rotation: events_with_factor(r, &event_layers, |it| &it.rotate_events, -1., "rotate", bezier_map)?,
             translation: AnimVector(
                 events_with_factor(r, &event_layers, |it| &it.move_x_events, 2. / RPE_WIDTH, "move X", bezier_map)?,

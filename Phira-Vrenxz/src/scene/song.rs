@@ -97,6 +97,23 @@ const PLAY_ICON_RATIO: f32 = 0.38;
 
 const LAUNCH_FLASH_MAX: f32 = 3.;
 
+/// 能否上传成绩的统一判定：入场时「本次游玩不计成绩」的提示和结算页的上传入口都用它。
+///
+/// 只拦真正改了判定的东西：
+/// - 判定预设只拦「自定义窗口」（Custom）；内置（Default）与 Phigros 是同一套窗口
+///   （80 / 160 / 220 ms），以前把 Default 也拦了，导致默认设置下没人能上传成绩；
+/// - 全屏判定只是判定区域放大（本 fork 自带的选项，界面也没标注不计成绩），不再拦上传；
+/// - 异判（Arcaea / FNF）、更好的键盘检测、离线模式照旧拦。
+/// 自动演奏 / 关闭着色器 / 噪域 / 速度 < 1 等仍在开局面时按不计分 mod 处理。
+pub fn upload_policy_ok(config: &prpr::config::Config) -> bool {
+    config.upload_score_enabled
+        && !config.offline_mode
+        && !config.arcaea_judgement
+        && !config.fnf_judgement
+        && !config.better_keyboard
+        && config.judge_preset != prpr::config::JudgePreset::Custom
+}
+
 static MENTION_RE: Lazy<Regex> = Lazy::new(|| {
     Regex::new(r"@([^\s#@(（]+)(?:#(\d+))?(?:\s*[（]?([^)）]+)[)）]?)?")
         .unwrap_or_else(|e| {
@@ -159,7 +176,7 @@ fn edit_transit() -> Option<f32> {
     }
 }
 
-fn create_music(clip: AudioClip) -> Result<Music> {
+pub fn create_music(clip: AudioClip) -> Result<Music> {
     let mut music = UI_AUDIO.with(|it| {
         it.borrow_mut().create_music(
             clip,
@@ -175,7 +192,7 @@ fn create_music(clip: AudioClip) -> Result<Music> {
     Ok(music)
 }
 
-fn with_effects((mut frames, sample_rate): (Vec<Frame>, u32), range: Option<(f32, f32)>) -> Result<AudioClip> {
+pub fn with_effects((mut frames, sample_rate): (Vec<Frame>, u32), range: Option<(f32, f32)>) -> Result<AudioClip> {
     if let Some((begin, end)) = range {
         frames.drain(((end * sample_rate as f32) as usize).min(frames.len())..);
         frames.drain(..((begin * sample_rate as f32) as usize).min(frames.len()));
@@ -1462,6 +1479,80 @@ impl SongScene {
         hud_preview: bool,
         challenge: Option<prpr::scene::ChallengeConfig>,
     ) -> Result<LocalSceneTask> {
+        Self::global_launch_impl(
+            id,
+            local_path,
+            mods,
+            hp,
+            mode,
+            client,
+            background_output,
+            record,
+            is_unlock,
+            is_xcsim,
+            preview_mode,
+            interrupt,
+            hud_preview,
+            challenge,
+            None,
+        )
+    }
+
+    /// 选谱页「开始」用：先进官方加载页再加载谱面。
+    /// 构造加载页只做轻活，曲绘解码/模糊和谱面加载都放到加载页出来之后；
+    /// `preload` 是选谱页里已经显示过的 (模糊背景, 曲绘) 贴图，加载页第一帧直接拿来占位。
+    #[must_use = "futures do nothing unless you `.await` or poll them"]
+    #[allow(clippy::too_many_arguments)]
+    pub fn launch_loading_first(
+        id: Option<i32>,
+        local_path: &str,
+        mods: Mods,
+        hp: HpMode,
+        record: Option<SimpleRecord>,
+        is_unlock: bool,
+        is_xcsim: bool,
+        preload: Option<(SafeTexture, SafeTexture)>,
+    ) -> Result<LocalSceneTask> {
+        Self::global_launch_impl(
+            id,
+            local_path,
+            mods,
+            hp,
+            GameMode::Normal,
+            None,
+            None,
+            record,
+            is_unlock,
+            is_xcsim,
+            false,
+            None,
+            false,
+            None,
+            preload,
+        )
+    }
+
+    #[must_use = "futures do nothing unless you `.await` or poll them"]
+    #[allow(clippy::too_many_arguments)]
+    fn global_launch_impl(
+        id: Option<i32>,
+        local_path: &str,
+        mods: Mods,
+        hp: HpMode,
+        mode: GameMode,
+        client: Option<Arc<phira_mp_client::Client>>,
+        background_output: Option<Arc<Mutex<Option<SafeTexture>>>>,
+        record: Option<SimpleRecord>,
+        is_unlock: bool,
+        is_xcsim: bool,
+        preview_mode: bool,
+        interrupt: Option<Arc<AtomicBool>>,
+        hud_preview: bool,
+        challenge: Option<prpr::scene::ChallengeConfig>,
+        preload: Option<(SafeTexture, SafeTexture)>,
+    ) -> Result<LocalSceneTask> {
+        // 先进加载页再加载谱面：选谱页点开始（带 preload）或普通游玩且不需要旧版滑入过场时走这条路
+        let use_loading_first = preload.is_some() || (background_output.is_none() && !preview_mode && !hud_preview && !is_unlock);
         prpr::replay::set_chart_path(local_path);
         let mut fs = fs_from_path(local_path)?;
         // 内置谱面（`builtin:`，也就是 `assets/Level` 包里的谱面）没有服务器谱面 id，
@@ -1478,12 +1569,9 @@ impl SongScene {
         let local_path = local_path.to_owned();
 
         let cfg = &get_data().config;
-        let rated = cfg.upload_score_enabled
-            && !cfg.arcaea_judgement
-            && !cfg.fnf_judgement
-            && !cfg.full_screen_judge
-            // 「更好的键盘检测」是实验性判定辅助，开启后一律不上传成绩。
-            && !cfg.better_keyboard;
+        // 入场「本次游玩不计成绩」提示与结算上传入口共用同一套条件（upload_policy_ok），
+        // 不再出现「入场没提示、结算却悄悄不上传」的情况。
+        let rated = can_rated && upload_policy_ok(cfg);
         if !rated && can_rated && mode == GameMode::Normal {
             show_message(tl!("warn-unrated")).warn();
         }
@@ -1652,6 +1740,7 @@ impl SongScene {
             config.hp = hp; // [HP 血量模式] 谱面级 HP 档位注入，不再全局生效
 
             if let Some(output) = &background_output {
+                if !use_loading_first {
                 let background = match async {
                     let image = image::load_from_memory(&fs.load_file(&info.illustration).await?)
                         .context("Failed to decode image")?;
@@ -1681,6 +1770,7 @@ impl SongScene {
                     }
                 };
                 *output.lock().unwrap() = background;
+                }
             }
 
             // 结算页玩家信息跟随当前登录账号：PV 服账号用服务器上的自定义头像，
@@ -1700,22 +1790,11 @@ impl SongScene {
                 historic_best: record.map_or(0, |it| it.score as u32),
             });
             let upload_local_path = local_path.to_string();
-            // [判定预设] 只有 Phigros / Phira 两套官方判定窗口的局才算“正常成绩”：
-            // 内置（Default）和自定义窗口都能随手改 Perfect/Good/Bad 窗口，等于改判定刷分，
-            // 这种局连上传入口都不给（结算页也就不会有成绩上榜）。
-            let judge_ok = matches!(
-                config.judge_preset,
-                prpr::config::JudgePreset::Phigros | prpr::config::JudgePreset::Phira
-            );
+            // 上传条件与入场「不计成绩」提示同一套（upload_policy_ok）：
+            // 判定预设只拦「自定义窗口」；全屏判定只是判定区域放大，不算改判定，不再拦上传。
             // 内置谱面没有服务器 id，也不存在可压缩的本地目录 —— 直接不上传，
             // 否则会拿 `builtin:` 拼磁盘路径，在 Windows 上炸出 os error 123。
-            let upload_fn: Option<UploadFn> = if can_rated
-                && config.upload_score_enabled
-                && judge_ok
-                && !config.arcaea_judgement
-                && !config.fnf_judgement
-                && !config.full_screen_judge
-            {
+            let upload_fn: Option<UploadFn> = if can_rated && upload_policy_ok(&config) {
                 Some(Arc::new(move |data: Vec<u8>| {
                     crate::score_upload::submit_score_with_chart_registration(
                         data,
@@ -1771,8 +1850,24 @@ impl SongScene {
                     .await
                     .map(|it| NextScene::Overlay(Box::new(it)))
                 }
+            } else if use_loading_first {
+                // 先进官方加载页再加载：加载页立刻出来（首帧用选谱页的曲绘/模糊背景占位），
+                // 曲绘解码/模糊/动态背景以及谱面本身都在加载页里异步加载
+                Ok(NextScene::Overlay(Box::new(LoadingScene::new_loading_first(
+                    mode,
+                    info,
+                    config,
+                    fs,
+                    player,
+                    upload_fn,
+                    update_fn,
+                    save_fn,
+                    preload,
+                    preview_mode,
+                    interrupt,
+                    challenge.clone(),
+                ))))
             } else {
-
                 LoadingScene::new_preview(
                     mode,
                     info,
@@ -2367,11 +2462,10 @@ impl SongScene {
         let data = get_data();
         let col = data.collection_info(&uuid).as_ref().clone();
         let mut chart_ref = self.to_bare_chart_ref();
-        if self.info.id.is_some() {
-            let Some(entity) = self.entity.clone() else {
-                show_message(tl!("still-loading")).error();
-                return;
-            };
+        // 融合选谱页里 SongScene 是点按钮那一刻才建的，谱面实体（entity）往往还没拉回来：
+        // 不能再像以前那样直接报 still-loading 拒绝收藏。ChartRef 的相等只比 path，
+        // 先拿裸 ref 落库，线上收藏同步回来会 merge 补全 info。
+        if let Some(entity) = self.entity.clone() {
             chart_ref.info = Some(Box::new(ChartRefChartInfo::from_chart(&entity)));
         }
         let add = col.charts.iter().all(|it| it != &chart_ref);
@@ -2999,6 +3093,7 @@ impl Scene for SongScene {
 
     fn touch(&mut self, tm: &mut TimeManager, touch: &Touch) -> Result<bool> {
         let t = tm.now() as f32;
+        let rt = tm.real_time() as f32;
         if (t as f64) < self.render_settings.suppress_until {
             return Ok(true);
         }
@@ -3035,7 +3130,6 @@ impl Scene for SongScene {
             }
             return Ok(false);
         }
-        let rt = tm.real_time() as f32;
         if self.tags.touch(touch, rt) {
             return Ok(true);
         }
@@ -3051,7 +3145,7 @@ impl Scene for SongScene {
             return Ok(true);
         }
         if self.side_enter_time.is_finite() {
-            if self.side_enter_time > 0. && tm.real_time() as f32 > self.side_enter_time + edit_transit().unwrap_or_default() {
+            if self.side_enter_time > 0. && rt > self.side_enter_time + edit_transit().unwrap_or_default() {
                 if touch.position.x < 1. - self.side_content.width() && touch.phase == TouchPhase::Started && self.save_task.is_none() {
                     if matches!(self.side_content, SideContent::Mods) {
                         if let Some(index) = get_data().find_chart_by_path(self.local_path.as_deref().unwrap()) {
@@ -3130,7 +3224,6 @@ impl Scene for SongScene {
                         if self.mod_scroll.touch(touch, t) {
                             return Ok(true);
                         }
-                        let rt = tm.real_time() as _;
                         for (btn, clicked) in &mut self.mod_btns {
                             if btn.touch(touch, rt) {
                                 *clicked = true;
@@ -3201,13 +3294,13 @@ impl Scene for SongScene {
                 UPLOAD_NOT_SAVED.store(false, Ordering::SeqCst);
                 self.info_edit = Some(ChartInfoEdit::new(info));
                 self.side_content = SideContent::Edit;
-                self.side_enter_time = tm.real_time() as _;
+                self.side_enter_time = rt;
                 return Ok(true);
             }
             if self.mod_btn.touch(touch) {
                 button_hit();
                 self.side_content = SideContent::Mods;
-                self.side_enter_time = tm.real_time() as _;
+                self.side_enter_time = rt;
                 return Ok(true);
             }
         }
@@ -3218,7 +3311,7 @@ impl Scene for SongScene {
         {
             button_hit();
             self.side_content = SideContent::Leaderboard;
-            self.side_enter_time = tm.real_time() as _;
+            self.side_enter_time = rt;
         }
         if self.info_btn.touch(touch) {
             button_hit();
@@ -3230,7 +3323,7 @@ impl Scene for SongScene {
                 UserManager::request(*id);
             }
             self.side_content = SideContent::Info;
-            self.side_enter_time = tm.real_time() as _;
+            self.side_enter_time = rt;
             return Ok(true);
         }
 
@@ -4453,6 +4546,493 @@ impl Scene for SongScene {
         } else {
             NextScene::None
         }
+    }
+}
+
+/// 融合选谱页（LibraryPage）右上工具栏按钮 → song.rs 详情页上的对应行为
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SongTool {
+    /// … 操作菜单
+    Menu,
+    /// ☆ 收藏切换
+    Fav,
+    /// ✎ 编辑谱面信息
+    Edit,
+    /// ⓘ 谱面信息
+    Info,
+    /// 🔧 Mods / HP 设置
+    Mods,
+}
+
+impl SongScene {
+    /// 供融合选谱页内嵌：构造后立刻丢掉 song.rs 自己的试听任务（试听由选谱页负责），并刷新一次菜单项
+    pub fn embed_init(&mut self) {
+        self.preview_task = None;
+        self.preview = None;
+        self.first_in = false;
+        self.update_menu();
+    }
+
+    fn embed_menu_visible(&self) -> bool {
+        self.menu.showing() || self.fav_menu.showing() || self.need_show_menu || self.need_show_fav_menu
+    }
+
+    /// 融合选谱页：在线谱面点「开始」后走 song.rs 详情页同款的下载流程。
+    /// 返回 Ok(true)：已经在下载中；Ok(false)：线上谱面的 Chart 实体还在后台拉取（load_task 未结束），下一帧再试。
+    /// 下载失败的错误会在 update 的 dl.check() 里自己弹窗提示，不走这里的 Err。
+    pub fn embed_try_start_download(&mut self) -> Result<bool> {
+        if self.downloading.is_some() {
+            return Ok(true);
+        }
+        if self.local_path.is_some() {
+            return Ok(false);
+        }
+        if self.chart_type == ChartType::XCSim || self.chart_type == ChartType::LocalServer {
+            self.start_download()?;
+            return Ok(true);
+        }
+        if self.entity.is_none() {
+            if self.load_task.is_some() {
+                return Ok(false);
+            }
+            anyhow::bail!("无法获取谱面信息，下载失败");
+        }
+        self.start_download()?;
+        Ok(true)
+    }
+
+    /// 融合选谱页：当前是否正在下载谱面
+    pub fn embed_downloading(&self) -> bool {
+        self.downloading.is_some()
+    }
+
+    /// 融合选谱页：下载结束后是否已经拿到本地谱面路径（失败 / 取消后仍是 None）
+    pub fn embed_local_path(&self) -> Option<&str> {
+        self.local_path.as_deref()
+    }
+
+    /// 浮层（侧栏 / 菜单 / 弹窗 / 下载 / 渲染设置 / 启动过场 / 各种进行中的任务）是否处于打开状态
+    pub fn overlay_active(&self) -> bool {
+        self.side_enter_time.is_finite()
+            || self.embed_menu_visible()
+            || self.render_settings.open
+            || self.tags.showing()
+            || self.rate_dialog.showing()
+            || self.downloading.is_some()
+            || !self.tr_start.is_nan()
+            || self.next_scene.is_some()
+            || self.scene_task.is_some()
+            || self.save_task.is_some()
+            || self.upload_task.is_some()
+            || self.upload_chart_task.is_some()
+            || self.review_task.is_some()
+            || self.export_task.is_some()
+            || self.edit_tags_task.is_some()
+            || self.rate_task.is_some()
+            || self.overwrite_task.is_some()
+            || self.update_cksum_task.is_some()
+            || self.toggle_fav_task.is_some()
+            || self.autocomplete_task.is_some()
+    }
+
+    /// 用选谱页那边的 (t, rt) 造一个同样时间基准的 TimeManager 给 song.rs 内部方法用
+    fn embed_tm(rt: f32) -> TimeManager {
+        TimeManager::manual(Box::new(move || rt as f64))
+    }
+
+    /// 在融合选谱页里点右上工具栏图标：相当于点了 song.rs 详情页上对应的按钮，原位打开面板 / 执行操作
+    pub fn embed_tool(&mut self, tool: SongTool, t: f32, rt: f32) -> Result<bool> {
+        let mut tm = Self::embed_tm(rt);
+        tm.seek_to(t as f64);
+        match tool {
+            SongTool::Menu => {
+                if self.menu_options.is_empty() {
+                    return Ok(false);
+                }
+                button_hit();
+                self.need_show_menu = true;
+                Ok(true)
+            }
+            SongTool::Fav => {
+                // 内置 / 旧式包内谱面没有收藏按钮（和 song.rs 一致）
+                if self.local_path.as_ref().is_some_and(|it| it.starts_with(':') || it.starts_with("builtin:")) {
+                    return Ok(false);
+                }
+                self.fav_long_touch.reset();
+                button_hit();
+                let data = get_data();
+                if let Some(uuid) = data.collection_uuids().iter().find(|uuid| data.collection_info(uuid).is_default) {
+                    let uuid = *uuid;
+                    self.toggle_in(uuid);
+                }
+                Ok(true)
+            }
+            SongTool::Edit => {
+                let Some(path) = self.local_path.clone() else { return Ok(false); };
+                button_hit();
+                let info_src = std::fs::read_to_string(format!("{}/{path}/info.yml", dir::charts()?))?;
+                let mut info: ChartInfo = serde_yaml::from_str(&info_src)?;
+                info.id = self.info.id;
+                UPLOAD_NOT_SAVED.store(false, Ordering::SeqCst);
+                self.info_edit = Some(ChartInfoEdit::new(info));
+                self.side_content = SideContent::Edit;
+                self.side_enter_time = rt;
+                Ok(true)
+            }
+            SongTool::Mods => {
+                if self.local_path.is_none() {
+                    return Ok(false);
+                }
+                button_hit();
+                self.side_content = SideContent::Mods;
+                self.side_enter_time = rt;
+                Ok(true)
+            }
+            SongTool::Info => {
+                button_hit();
+                if let Some(uploader) = &self.info.uploader {
+                    UserManager::request(uploader.id);
+                }
+                self.collaborators = parse_collaborators(&self.info.intro);
+                for id in self.collaborators.keys() {
+                    UserManager::request(*id);
+                }
+                self.side_content = SideContent::Info;
+                self.side_enter_time = rt;
+                Ok(true)
+            }
+        }
+    }
+
+    /// 融合页里的浮层触摸（侧栏 / 菜单 / 弹窗 / 设置 / 下载）：被浮层吃掉返回 true，否则 false 交还选谱页
+    pub fn embed_touch(&mut self, touch: &Touch, t: f32, rt: f32) -> Result<bool> {
+        let mut tm = Self::embed_tm(rt);
+        tm.seek_to(t as f64);
+        if (t as f64) < self.render_settings.suppress_until {
+            return Ok(true);
+        }
+        if self.render_settings.open {
+            return self.touch_render_settings(touch, rt as f64);
+        }
+        if self.scene_task.is_some()
+            || self.save_task.is_some()
+            || self.upload_task.is_some()
+            || self.review_task.is_some()
+            || self.edit_tags_task.is_some()
+            || self.rate_task.is_some()
+            || self.overwrite_task.is_some()
+            || self.update_cksum_task.is_some()
+            || self.toggle_fav_task.is_some()
+            || self.export_task.is_some()
+            || self.autocomplete_task.is_some()
+        {
+            return Ok(true);
+        }
+        if let Some(dl) = &mut self.downloading {
+            if dl.touch(touch, t) {
+                let atomicity = dl.atomicity.clone();
+                let _guard = atomicity.lock().unwrap();
+                self.downloading = None;
+            }
+            return Ok(true);
+        }
+        if self.tags.touch(touch, rt) {
+            return Ok(true);
+        }
+        if self.rate_dialog.touch(touch, rt) {
+            return Ok(true);
+        }
+        if self.menu.showing() {
+            self.menu.touch(touch, t);
+            return Ok(true);
+        }
+        if self.fav_menu.showing() {
+            self.fav_menu.touch(touch, t);
+            return Ok(true);
+        }
+        if self.side_enter_time.is_finite() {
+            if self.side_enter_time > 0. && rt > self.side_enter_time + edit_transit().unwrap_or_default() {
+                if touch.position.x < 1. - self.side_content.width() && touch.phase == TouchPhase::Started && self.save_task.is_none() {
+                    if matches!(self.side_content, SideContent::Mods) {
+                        if let Some(index) = get_data().find_chart_by_path(self.local_path.as_deref().unwrap()) {
+                            let chart = &mut get_data_mut().charts[index];
+                            if chart.mods != self.mods || chart.hp != self.hp {
+                                chart.mods = self.mods;
+                                chart.hp = self.hp;
+                                save_data()?;
+                            }
+                        }
+                    }
+                    if matches!(self.side_content, SideContent::Edit) && self.info_edit.as_ref().is_some_and(|it| it.updated) {
+                        confirm_dialog(tl!("warn"), tl!("cancel-not-saved"), self.confirm_cancel_edit.clone());
+                    } else {
+                        self.hide_side(rt);
+                    }
+                    return Ok(true);
+                }
+                match self.side_content {
+                    SideContent::Edit => {
+                        if self.edit_scroll.touch(touch, t) {
+                            return Ok(true);
+                        }
+                    }
+                    SideContent::Leaderboard => {
+                        if self.ldb_type_btn.touch(touch, rt) {
+                            self.ldb_std ^= true;
+                            self.ldb_scroll.y_scroller.offset = 0.;
+                            self.load_ldb();
+                            return Ok(true);
+                        }
+                        if self.ldb_srv_btn.touch(touch, rt) {
+                            self.ldb_local ^= true;
+                            self.ldb_scroll.y_scroller.offset = 0.;
+                            self.load_ldb();
+                            return Ok(true);
+                        }
+                        if self.ldb_scroll.touch(touch, t) {
+                            return Ok(true);
+                        }
+                        if let Some((_, ldb)) = &mut self.ldb {
+                            for item in ldb {
+                                if item.btn.touch(touch) {
+                                    button_hit();
+                                    self.sf.goto(
+                                        t,
+                                        ProfileScene::new(item.inner.player.id, self.icons.user.clone(), self.rank_icons.clone(), self.ldb_local),
+                                    );
+                                    return Ok(true);
+                                }
+                            }
+                        }
+                    }
+                    SideContent::Info => {
+                        if self.info_scroll.touch(touch, t) {
+                            return Ok(true);
+                        }
+                        // 上传者 / 网页 / 谱师按钮只有在侧栏里真的画出来（并 set 过可点区域）时才算
+                        if self.info.uploader.is_some() && self.uploader_btn.touch(touch) {
+                            button_hit();
+                            let id = self.info.uploader.as_ref().unwrap().id;
+                            self.sf.goto(
+                                t,
+                                ProfileScene::new(id, self.icons.user.clone(), self.rank_icons.clone(), self.chart_type == ChartType::LocalServer),
+                            );
+                            return Ok(true);
+                        }
+                        if self.info.id.is_some()
+                            && self.chart_type != ChartType::XCSim
+                            && self.chart_type != ChartType::LocalServer
+                            && self.open_web_btn.touch(touch, rt)
+                        {
+                            if let Some(id) = self.info.id {
+                                open_url(&format!("https://phira.moe/chart/{id}"))?;
+                            }
+                            return Ok(true);
+                        }
+                        if self.level_author.is_some() && self.level_author_btn.touch(touch, rt) {
+                            if let Some(author) = &self.level_author {
+                                open_url(&author.link)?;
+                                return Ok(true);
+                            }
+                        }
+                    }
+                    SideContent::Mods => {
+                        if self.mod_scroll.touch(touch, t) {
+                            return Ok(true);
+                        }
+                        for (btn, clicked) in &mut self.mod_btns {
+                            if btn.touch(touch, rt) {
+                                *clicked = true;
+                                return Ok(true);
+                            }
+                        }
+                        if self.hp_mod_btn.touch(touch, rt) {
+                            self.hp = match self.hp {
+                                HpMode::Off => HpMode::Hp1,
+                                HpMode::Hp1 => HpMode::Hp20,
+                                HpMode::Hp20 => HpMode::Hp50,
+                                HpMode::Hp50 => HpMode::Hp100,
+                                HpMode::Hp100 => HpMode::Hp200,
+                                HpMode::Hp200 => HpMode::Custom,
+                                HpMode::Custom => HpMode::Off,
+                            };
+                            return Ok(true);
+                        }
+                    }
+                }
+            }
+            // 侧栏开着但这一下没被上面的触摸层处理掉（比如编辑面板的取消/上传/保存按钮）：
+            // 必须返回 false 把触摸留给 render 阶段的 ui.button —— 不能吞掉，也不能交还选谱轮盘
+            // （选谱页那边看到 overlay_active 会直接拦下，不让它落到轮盘上）。
+            return Ok(false);
+        }
+        Ok(false)
+    }
+
+    /// 返回按钮（Esc / 左上返回块）在浮层打开时先关浮层：关掉了返回 true，没浮层可关返回 false
+    pub fn embed_back(&mut self, t: f32, rt: f32) -> bool {
+        if self.menu.showing() {
+            self.menu.dismiss(t);
+            return true;
+        }
+        if self.fav_menu.showing() {
+            self.fav_menu.dismiss(t);
+            return true;
+        }
+        if self.render_settings.open {
+            if !self.render_settings.rendering {
+                self.close_render_settings(rt as f64);
+            }
+            return true;
+        }
+        if self.side_enter_time.is_finite() && self.side_enter_time > 0. {
+            if matches!(self.side_content, SideContent::Edit) && self.info_edit.as_ref().is_some_and(|it| it.updated) {
+                confirm_dialog(tl!("warn"), tl!("cancel-not-saved"), self.confirm_cancel_edit.clone());
+            } else {
+                if matches!(self.side_content, SideContent::Mods) {
+                    let path = self.local_path.clone();
+                    if let Some(index) = path.as_deref().and_then(|p| get_data().find_chart_by_path(p)) {
+                        let chart = &mut get_data_mut().charts[index];
+                        if chart.mods != self.mods || chart.hp != self.hp {
+                            chart.mods = self.mods;
+                            chart.hp = self.hp;
+                            let _ = save_data();
+                        }
+                    }
+                }
+                self.hide_side(rt);
+            }
+            return true;
+        }
+        false
+    }
+
+    /// 嵌入模式下每帧驱动 song.rs 的状态机（菜单 / 侧栏编辑 / 保存 / 收藏 / 排行榜查询等）
+    pub fn embed_update(&mut self, t: f32, rt: f32) -> Result<Option<NextScene>> {
+        // 独立 song.rs 里 Main 每帧的顺序是「next_scene() → update() → 渲染」：
+        // 过场（tr_start）在 render 里播完会把 tr_start 置 NaN，下一帧就轮到 next_scene() 把挂起的场景交出去。
+        // 嵌入时这里是先 update 再 render，所以要先检查一遍：否则 render 刚把 tr_start 置 NaN，
+        // 下一帧 update 末尾又会把它重新置成 rt，过场不断重播，场景永远交不出来
+        // （菜单里的练习 / 调偏移 / 揭晓 / 解锁就全卡在过场里了）。
+        if self.tr_start.is_nan() {
+            if let Some(scene) = self.next_scene.take().or_else(|| self.sf.next_scene(t)) {
+                *self.background.lock().unwrap() = None;
+                if let Some(music) = &mut self.preview {
+                    let _ = music.pause();
+                }
+                return Ok(Some(scene));
+            }
+        }
+        // 侧栏没开着（关闭或关闭动画中）时清掉滚动容器上一帧渲染记下的矩阵：
+        // 否则鼠标停在以前侧栏的位置上滚轮会被它的 update 吃掉，选谱轮盘就滚不动了。
+        let side_open = self.side_enter_time.is_finite() && self.side_enter_time > 0.;
+        if !side_open {
+            self.edit_scroll.set_matrix(None);
+            self.ldb_scroll.set_matrix(None);
+            self.info_scroll.set_matrix(None);
+            self.mod_scroll.set_matrix(None);
+        }
+        let mut tm = Self::embed_tm(rt);
+        tm.seek_to(t as f64);
+        self.update(&mut tm)?;
+        Ok(None)
+    }
+
+    /// 嵌入模式下把 song.rs 的浮层画到选谱页上面：菜单弹窗 / 侧栏 / 加载提示 / 弹窗 / 启动转场 / 渲染设置
+    pub fn embed_render(&mut self, ui: &mut Ui, t: f32, rt: f32, menu_anchor: Rect) -> Result<()> {
+        if self.need_show_menu {
+            self.need_show_menu = false;
+            self.menu.set_bottom(true);
+            self.menu.set_selected(usize::MAX);
+            let d = 0.28;
+            let h = self.menu_options.len().min(5) as f32 * 0.1;
+            self.menu.show(ui, t, Rect::new(menu_anchor.x - d, menu_anchor.bottom() + 0.02, menu_anchor.w + d, h));
+        }
+        if self.need_show_fav_menu {
+            self.need_show_fav_menu = false;
+            self.fav_menu.set_bottom(true);
+            self.fav_menu.set_selected(usize::MAX);
+            let d = 0.28;
+            let h = self.fav_menu_options.len().min(5) as f32 * 0.1;
+            self.fav_menu.show(ui, t, Rect::new(menu_anchor.x - d, menu_anchor.bottom() + 0.02, menu_anchor.w + d, h));
+        }
+        if self.side_enter_time.is_finite() {
+            let p = edit_transit().map_or(1., |tt| ((rt - self.side_enter_time.abs()) / tt).min(1.));
+            let p = 1. - (1. - p).powi(3);
+            let p = if self.side_enter_time < 0. { 1. - p } else { p };
+            ui.fill_rect(ui.screen_rect(), semi_black(p * 0.6));
+            let w = self.side_content.width();
+            let lf = f32::tween(&1.04, &(1. - w), p);
+            ui.scope(|ui| {
+                ui.dx(lf);
+                ui.dy(-ui.top);
+                let r = Rect::new(-0.2, 0., 0.2 + w, ui.top * 2.);
+                ui.fill_rect(r, (Color::default(), (r.x, r.y), Color::new(0., 0., 0., p * 0.7), (r.right(), r.y)));
+                match self.side_content {
+                    SideContent::Edit => self.side_chart_info(ui, rt),
+                    SideContent::Leaderboard => {
+                        self.side_ldb(ui, rt);
+                        Ok(())
+                    }
+                    SideContent::Info => {
+                        self.side_info(ui, rt);
+                        Ok(())
+                    }
+                    SideContent::Mods => {
+                        self.side_mods(ui, rt);
+                        Ok(())
+                    }
+                }
+            })?;
+        }
+        if let Some(dl) = &mut self.downloading {
+            dl.render(ui, t);
+        }
+        self.menu.render(ui, t, 1.);
+        self.fav_menu.render(ui, t, 1.);
+        if self.save_task.is_some() {
+            ui.full_loading(tl!("edit-saving"), t);
+        }
+        if self.upload_task.is_some() {
+            ui.full_loading(tl!("uploading"), t);
+        }
+        if self.upload_chart_task.is_some() {
+            ui.full_loading(tl!("uploading"), t);
+        }
+        if self.review_task.is_some() {
+            ui.full_loading(tl!("review-doing"), t);
+        }
+        if self.export_task.is_some() {
+            ui.full_loading(tl!("exporting"), t);
+        }
+        if self.edit_tags_task.is_some()
+            || self.rate_task.is_some()
+            || self.overwrite_task.is_some()
+            || self.update_cksum_task.is_some()
+            || self.toggle_fav_task.is_some()
+            || self.autocomplete_task.is_some()
+        {
+            ui.full_loading_simple(t);
+        }
+        self.tags.render(ui, rt);
+        self.rate_dialog.render(ui, rt);
+        // 开始游玩时的过场：模糊曲绘背景从左侧滑入（同 song.rs）
+        if !self.tr_start.is_nan() {
+            let el = rt - self.tr_start;
+            if el >= 0.52 {
+                self.tr_start = f32::NAN;
+            }
+            let bg_p = (el / 0.50).clamp(0., 1.);
+            let bg_e = 1. - (1. - bg_p).powi(3);
+            let top = 1. / prpr::ext::screen_aspect();
+            let full = Rect::new(-1. - 2. * (1. - bg_e), -top, 2., top * 2.);
+            if let Some(tex) = self.background.lock().unwrap().as_ref() {
+                ui.fill_rect(full, (**tex, full, ScaleType::CropCenter, WHITE));
+            }
+        }
+        self.render_render_settings(ui);
+        self.sf.render(ui, t);
+        Ok(())
     }
 }
 

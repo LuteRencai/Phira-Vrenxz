@@ -200,6 +200,10 @@ impl Popup {
             self.scroll.update(t);
             self.scroll.set_matrix(old_matrix);
         } else {
+            // 弹窗关掉之后 render 不再跑，滚动容器里留着的是上一次展开时的逆矩阵：
+            // 不清掉的话鼠标停在旧弹窗位置滚轮会被它吃掉（选谱轮盘就滚不动了）。
+            // 关闭动画期间 render 还会每帧重设矩阵，所以每次 update 清一次不影响动画。
+            self.scroll.set_matrix(None);
             self.scroll.update(t);
         }
         self.fader.done(t);

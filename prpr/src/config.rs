@@ -532,7 +532,7 @@ impl Default for Config {
             indicator_delay_phigros: false,
             indicator_color_phira: false,
             indicator_curved: false,
-            upper_hide: true,
+            upper_hide: false,
             upper_hide_height: 0.15,
             full_screen_judge: false,
             judge_perfect_ms: default_judge_perfect_ms(),

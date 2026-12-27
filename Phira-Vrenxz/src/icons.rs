@@ -45,6 +45,8 @@ pub struct Icons {
     pub msg: SafeTexture,
     pub settings: SafeTexture,
     pub back: SafeTexture,
+    /// 选谱界面返回块里的「← 带横杆」箭头（icons/leave_back.png，41x41）
+    pub leave_back: SafeTexture,
     pub lang: SafeTexture,
     pub download: SafeTexture,
     pub user: SafeTexture,
@@ -78,6 +80,7 @@ pub struct Icons {
 
 impl Icons {
     pub async fn new() -> Result<Self> {
+        let leave_back = icon("icons/leave_back.png").await;
 
         let (rank_white, rank_green, rank_blue, rank_red, rank_golden, rank_rainbow) = join!(
             icon("rank/white.png"),
@@ -165,6 +168,7 @@ impl Icons {
             back: TEX_ICON_BACK
                 .with(|it| it.borrow().clone())
                 .unwrap_or_else(placeholder),
+            leave_back,
             lang,
             download,
             user,

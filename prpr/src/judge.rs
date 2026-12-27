@@ -1048,10 +1048,15 @@ impl Judge {
                     };
                     let x = &mut note.object.translation.0;
                     x.set_time(t);
-                    let dist = (x.now() - pos.x).abs() as f64 / note.judge_area as f64;
-                    // [全屏判定] 照 Phire：横向容差放宽到 3 倍但保留淘汰，
-                    // 手指在屏幕另一侧时不会乱抢这侧的 note，同侧则按距离挑最近的。
-                    if dist > x_diff_max {
+                    // [全屏判定] 不按横向坐标淘汰：note.x 是判定线局部坐标，线一旦平移/缩放/旋转，
+                    // 它和屏幕 NDC 对不上，按横向距离卡会被大面积误拒（表现为全屏判定按了没反应）。
+                    // 全屏模式下任意位置的触摸都能判任意 note，只按时间挑选最近的。
+                    let dist = if full_screen_judge {
+                        0.0
+                    } else {
+                        (x.now() - pos.x).abs() as f64 / note.judge_area as f64
+                    };
+                    if !full_screen_judge && dist > x_diff_max {
                         continue;
                     }
 
@@ -1105,7 +1110,9 @@ impl Judge {
                                 if !(-limit_good..=limit_bad).contains(&(t - note.time)) {
                                     continue;
                                 }
-                                if (x.now() - p.x).abs() as f64 / note.judge_area as f64 > x_diff_max {
+                                if !full_screen_judge
+                                    && (x.now() - p.x).abs() as f64 / note.judge_area as f64 > x_diff_max
+                                {
                                     continue;
                                 }
                                 note.protected = true;
@@ -1222,13 +1229,17 @@ impl Judge {
                         let x = x.now();
                         // [噪域] 失效手指在负责该 Hold → 立即断判 Miss（即使手指仍按压）；
                         // 正常手指在区 → 维持按压；均无 → 沿用原有无手指的容差断判逻辑。
+                        let in_range = |it: &Option<Point>| {
+                            it.is_some_and(|it| {
+                                full_screen_judge
+                                    || (it.x - x).abs() as f64 / note.judge_area as f64 <= x_diff_max
+                            })
+                        };
                         let held_by_normal = pos.iter().enumerate().any(|(i, it)| {
-                            !invalid_finger_ids.contains(&touches[i].id)
-                                && it.is_some_and(|it| (it.x - x).abs() as f64 / note.judge_area as f64 <= x_diff_max)
+                            !invalid_finger_ids.contains(&touches[i].id) && in_range(it)
                         });
                         let held_by_noise = pos.iter().enumerate().any(|(i, it)| {
-                            invalid_finger_ids.contains(&touches[i].id)
-                                && it.is_some_and(|it| (it.x - x).abs() as f64 / note.judge_area as f64 <= x_diff_max)
+                            invalid_finger_ids.contains(&touches[i].id) && in_range(it)
                         });
                         if self.key_down_count == 0 {
                             if held_by_normal {
@@ -1274,7 +1285,11 @@ impl Judge {
                         // [噪域] 失效手指不参与 Drag 驻留判定
                         !invalid_finger_ids.contains(&touches[i].id)
                             && it.is_some_and(|it| {
-                                let dx = (it.x - x).abs() as f64 / note.judge_area as f64;
+                                let dx = if full_screen_judge {
+                                    0.0
+                                } else {
+                                    (it.x - x).abs() as f64 / note.judge_area as f64
+                                };
                                 dx <= x_diff_max && dt <= (limit_bad - limit_perfect * (dx - 0.9).max(0.))
                             })
                     })

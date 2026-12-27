@@ -554,10 +554,10 @@
                   "easingLeft" : 0.0,
                   "easingRight" : 1.0,
                   "easingType" : 1,
-                  "end" : "欢迎来到PhirLie的新手教程",
+                  "end" : "欢迎来到Phira-Vrenxz的新手教程",
                   "endTime" : [ 1, 0, 1 ],
                   "linkgroup" : 0,
-                  "start" : "欢迎来到PhirLie的新手教程",
+                  "start" : "欢迎来到Phira-Vrenxz的新手教程",
                   "startTime" : [ 0, 0, 1 ]
                },
                {
@@ -722,10 +722,10 @@
                   "easingLeft" : 0.0,
                   "easingRight" : 1.0,
                   "easingType" : 1,
-                  "end" : "欢迎来到PhirLie",
+                  "end" : "欢迎来到Phira-Vrenxz",
                   "endTime" : [ 208, 3, 8 ],
                   "linkgroup" : 0,
-                  "start" : "欢迎来到PhirLie",
+                  "start" : "欢迎来到Phira-Vrenxz",
                   "startTime" : [ 208, 0, 1 ]
                }
             ]

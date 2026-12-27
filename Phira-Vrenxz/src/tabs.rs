@@ -72,8 +72,24 @@ impl<T> Tabs<T> {
         &self.items[self.selected].value
     }
 
+    pub fn selected_index(&self) -> usize {
+        self.selected
+    }
+
+    pub fn titles(&self) -> Vec<String> {
+        self.items.iter().map(|it| (it.title)().into_owned()).collect()
+    }
+
+    pub fn selected_title(&self) -> String {
+        (self.items[self.selected].title)().into_owned()
+    }
+
     pub fn selected_mut(&mut self) -> &mut T {
         &mut self.items[self.selected].value
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &T> {
+        self.items.iter().map(|item| &item.value)
     }
 
     pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut T> {

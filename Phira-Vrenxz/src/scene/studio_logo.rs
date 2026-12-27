@@ -398,12 +398,6 @@ impl Scene for StudioLogoScene {
     fn render(&mut self, tm: &mut TimeManager, ui: &mut Ui) -> Result<()> {
         let t = tm.now() as f32;
 
-        // ==== [临时调试] 纯 GL clear 红色验证底层管线 ====
-        unsafe {
-            let gl = get_internal_gl();
-            gl.quad_context.clear(Some((1.0, 0.0, 0.0, 1.0)), None, None);
-        }
-
         set_camera(&ui.bg_camera());
         let full = ui.screen_rect();
         ui.fill_rect(full, BLACK);

@@ -60,11 +60,11 @@ pub use event::EventScene;
 mod main;
 pub use main::{
     home_background_index, MainScene, BACKGROUND_UPDATED, BGM_VOLUME_UPDATED, BUILTIN_HOME_BACKGROUNDS,
-    HOME_VIDEO_UPDATED,
+    HOME_BGM_SUSPEND, HOME_VIDEO_UPDATED,
 };
 
 pub(crate) mod song;
-pub use song::{compress_folder, Downloading, SongScene, RECORD_ID, LAST_MP_FINISH};
+pub use song::{compress_folder, create_music, with_effects, Downloading, SongScene, SongTool, RECORD_ID, LAST_MP_FINISH};
 #[cfg(feature = "video")]
 mod unlock;
 #[cfg(feature = "video")]

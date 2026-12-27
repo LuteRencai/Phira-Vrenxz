@@ -522,7 +522,7 @@ impl Scene for CrashScene {
 
 
         let title = if self.custom_title.is_empty() {
-            "哇!你的PhiLie崩溃啦!看来error先生愤怒了呢"
+            "哇!你的Phira-Vrenxz崩溃啦!看来error先生愤怒了呢"
         } else {
             &self.custom_title
         };
@@ -757,7 +757,7 @@ impl Scene for CrashScene {
                             "=== Phira-Vrenxz Crash Report ===\nError Code: {}\nReason: {}\nTitle: {}",
                             self.code.code(),
                             self.code.reason(),
-                            if self.custom_title.is_empty() { "哇!你的PhiLie崩溃啦!看来error先生愤怒了呢" } else { &self.custom_title },
+                            if self.custom_title.is_empty() { "哇!你的Phira-Vrenxz崩溃啦!看来error先生愤怒了呢" } else { &self.custom_title },
                         );
                         unsafe { get_internal_gl() }.quad_context.clipboard_set(&report);
                         self.copy_toast_time = now;

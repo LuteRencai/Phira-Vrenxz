@@ -66,7 +66,7 @@ pub struct ChallengePage {
     entering: bool,
 }
 
-const HP_MAX_OPTIONS: [f32; 5] = [1., 20., 50., 100., 200.];
+pub(crate) const HP_MAX_OPTIONS: [f32; 5] = [1., 20., 50., 100., 200.];
 
 impl ChallengePage {
     pub fn new(icons: Arc<Icons>, charts: Vec<ChartItem>) -> Result<Self> {

@@ -7,6 +7,7 @@ members = [
 	"Phira-Vrenxz",
 	"Phira-Vrenxz-main",
 	"Phira-Vrenxz-monitor",
+	"Vxre-anticheat",
 ]
 resolver = "2"
 
@@ -73,6 +74,14 @@ sasa = { git = "https://github.com/Mivik/sasa", rev = "e76229b", default-feature
 [profile.release]
 opt-level = 2
 strip = true
+
+# 低内存机器上编译大 crate 时 LLVM 会 OOM（本机 16G，常被其他程序占满）。
+# 只对这两个体积最大的包提高 codegen-units，压峰值内存，不影响依赖缓存。
+[profile.release.package.prpr]
+codegen-units = 256
+
+[profile.release.package.Phira-Vrenxz]
+codegen-units = 256
 
 # debug 模式下依赖包使用 O2 优化，避免加载资源/解码图片时卡顿
 [profile.dev.package."*"]

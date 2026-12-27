@@ -7,6 +7,9 @@ use prpr::ext::poll_future;
 use std::pin::Pin;
 use std::future::Future;
 
+/// 选谱列表切歌音效（Choosechart.ogg），编进 exe，不依赖运行时 assets 目录里是否带了这个文件
+const CHOOSE_CHART_SOUND: &[u8] = include_bytes!("../../../assets/sfx/Choosechart.ogg");
+
 // 空的 FileSystem 实现，用于 Debug 场景
 struct DummyFileSystem;
 
@@ -103,6 +106,9 @@ use tempfile::tempfile;
 use uuid::Uuid;
 
 const LOW_PASS: f32 = 0.95;
+/// 黑屏过场（主页 ↔ 谱面库）：淡到全黑 / 从全黑淡出的时长（秒）
+const BLACK_TRANSIT_IN: f32 = 0.22;
+const BLACK_TRANSIT_OUT: f32 = 0.32;
 
 pub static BGM_VOLUME_UPDATED: AtomicBool = AtomicBool::new(false);
 
@@ -258,11 +264,16 @@ pub async fn load_home_background() -> Result<SafeTexture> {
 /// 主场景下一帧重新装载并换掉手里那份背景贴图，做到“选完立刻生效”。
 pub static BACKGROUND_UPDATED: AtomicBool = AtomicBool::new(false);
 pub static HOME_VIDEO_UPDATED: AtomicBool = AtomicBool::new(false);
+/// 谱面库正在播放试听音频：置位时主场景把主页 BGM 静音，避免两首歌叠在一起。
+pub static HOME_BGM_SUSPEND: AtomicBool = AtomicBool::new(false);
 
 pub struct MainScene {
     state: SharedState,
 
     bgm: Option<Music>,
+
+    /// 主页 BGM 当前是否被试听压成了静音（状态变化时才改一次音量）。
+    bgm_suspended: bool,
 
     /// 进入子场景（谱面 / 个人资料 / 多人等）时把主页音乐淡出，回到主场景要再淡入。
     bgm_resume_on_enter: bool,
@@ -317,6 +328,14 @@ pub struct MainScene {
 
     /// 入场时间（从开屏 Replace 进入时记录）；用于入场黑色渐隐过渡（开屏黑色淡入的接力）
     enter_at: f32,
+
+    /// 黑屏过场（主页 ↔ 谱面库）：Some((阶段开始时间, 阶段))，
+    /// 阶段 0 = 正在淡到全黑，1 = 已切页、正在从全黑淡出
+    black_transit: Option<(f32, u8)>,
+    /// 淡到全黑后要推入的页面（主页 → 谱面库）
+    black_pending_page: Option<Box<dyn Page>>,
+    /// 淡到全黑后要退出当前页面（谱面库 → 主页）
+    black_pending_pop: bool,
 
     batch_import_confirm: Arc<AtomicBool>,
     batch_import: Option<(String, ExportInfo)>,
@@ -447,6 +466,8 @@ impl MainScene {
             load_texture("icon_old(home)/back.png"),
             load_texture("icons/proceed.png")
         );
+        // 选谱列表切歌音效（Choosechart.ogg）
+        let chart_switch_data: Result<Vec<u8>, anyhow::Error> = Ok(CHOOSE_CHART_SOUND.to_vec());
 
         // 创建音效
         macro_rules! create_sfx {
@@ -463,6 +484,15 @@ impl MainScene {
         create_sfx!(UI_BACK_SOUND, back_data);
         create_sfx!(UI_SUSPEND_SOUND, suspend_data);
         create_sfx!(UI_MESSAGE_SOUND, message_data);
+        if let Ok(data) = chart_switch_data {
+            match AudioClip::new(data) {
+                Ok(clip) => match UI_AUDIO.with(|it| it.borrow_mut().create_sfx(clip, None)) {
+                    Ok(sound) => prpr::ui::UI_CHART_SWITCH_SOUND.with(|it| *it.borrow_mut() = Some(sound)),
+                    Err(err) => warn!("failed to create chart switch sound: {err:?}"),
+                },
+                Err(err) => warn!("failed to decode Choosechart.ogg: {err:?}"),
+            }
+        }
 
         let background: SafeTexture = background_tex?;
         let icon_back: SafeTexture = icon_back_tex?.into();
@@ -554,6 +584,7 @@ impl MainScene {
             state,
 
             bgm: None,
+            bgm_suspended: false,
             bgm_resume_on_enter: false,
             backdrop: crate::splash_ui::Backdrop::new(),
             backdrop_t: 0.,
@@ -602,6 +633,9 @@ impl MainScene {
             mp_moved: false,
             mp_save_pos_at: None,
             enter_at: f32::NAN,
+            black_transit: None,
+            black_pending_page: None,
+            black_pending_pop: false,
 
             batch_import_confirm: Arc::default(),
             batch_import: None,
@@ -614,6 +648,17 @@ impl MainScene {
     }
 
     fn pop(&mut self) {
+        // 谱面库 → 主页：黑屏过场，先淡到全黑，全黑时再真正退页
+        if self.black_transit.is_none()
+            && self.black_pending_page.is_none()
+            && !get_data().prefer_reduced_motion
+            && self.pages.len() >= 2
+            && self.pages.last().is_some_and(|p| p.black_transition())
+        {
+            self.black_transit = Some((self.state.t, 0));
+            self.black_pending_pop = true;
+            return;
+        }
         if !self.pages.last().unwrap().can_play_bgm() && self.pages[self.pages.len() - 2].can_play_bgm() {
             if let Some(bgm) = &mut self.bgm {
                 let _ = bgm.fade_in(0.5);
@@ -746,7 +791,7 @@ impl Scene for MainScene {
 
     fn touch(&mut self, tm: &mut TimeManager, touch: &Touch) -> Result<bool> {
         if crate::plugins::touch(touch) { return Ok(true); }
-        if self.state.fader.transiting() {
+        if self.state.fader.transiting() || self.black_transit.is_some() {
             return Ok(false);
         }
         if self.import_task.is_some() {
@@ -1214,17 +1259,41 @@ impl Scene for MainScene {
             };
             match next {
                 NextPage::Overlay(mut sub) => {
-                    if self.pages.len() == 1 {
-                        if let Some(bgm) = &mut self.bgm {
-                            bgm.set_low_pass(LOW_PASS)?;
+                    if sub.black_transition() && !get_data().prefer_reduced_motion {
+                        // 主页 → 谱面库：先淡到全黑，全黑时再推入页面并从全黑淡出
+                        self.black_pending_page = Some(sub);
+                        self.black_transit = Some((s.t, 0));
+                    } else {
+                        if self.pages.len() == 1 {
+                            if let Some(bgm) = &mut self.bgm {
+                                bgm.set_low_pass(LOW_PASS)?;
+                            }
                         }
+                        sub.enter(s)?;
+                        self.pages.push(sub);
+                        s.fader.sub(s.t);
                     }
-                    sub.enter(s)?;
-                    self.pages.push(sub);
-                    s.fader.sub(s.t);
                 }
                 NextPage::Pop => {
-                    self.pop();
+                    // 同 pop()，但这里 s 已经借用着 self.state，不能再调 &mut self 方法
+                    if self.black_transit.is_none()
+                        && self.black_pending_page.is_none()
+                        && !get_data().prefer_reduced_motion
+                        && self.pages.len() >= 2
+                        && self.pages.last().is_some_and(|p| p.black_transition())
+                    {
+                        self.black_transit = Some((s.t, 0));
+                        self.black_pending_pop = true;
+                    } else {
+                        if !self.pages.last().unwrap().can_play_bgm()
+                            && self.pages[self.pages.len() - 2].can_play_bgm()
+                        {
+                            if let Some(bgm) = &mut self.bgm {
+                                let _ = bgm.fade_in(0.5);
+                            }
+                        }
+                        s.fader.back(s.t);
+                    }
                 }
                 NextPage::None => {}
             }
@@ -1232,9 +1301,46 @@ impl Scene for MainScene {
             self.pages.pop().unwrap().exit()?;
             self.pages.last_mut().unwrap().enter(s)?;
         }
+        // 黑屏过场推进：阶段 0 淡到全黑后切页（压入或弹出），阶段 1 从全黑淡出
+        if let Some((start, phase)) = self.black_transit {
+            if phase == 0 {
+                if s.t - start >= BLACK_TRANSIT_IN || get_data().prefer_reduced_motion {
+                    if self.black_pending_pop {
+                        self.black_pending_pop = false;
+                        if !self.pages.last().unwrap().can_play_bgm()
+                            && self.pages.len() >= 2
+                            && self.pages[self.pages.len() - 2].can_play_bgm()
+                        {
+                            if let Some(bgm) = &mut self.bgm {
+                                let _ = bgm.fade_in(0.5);
+                            }
+                        }
+                        if self.pages.len() > 1 {
+                            self.pages.pop().unwrap().exit()?;
+                            self.pages.last_mut().unwrap().enter(s)?;
+                        }
+                    } else if let Some(mut page) = self.black_pending_page.take() {
+                        if self.pages.len() == 1 {
+                            if let Some(bgm) = &mut self.bgm {
+                                bgm.set_low_pass(LOW_PASS)?;
+                            }
+                        }
+                        page.enter(s)?;
+                        self.pages.push(page);
+                    }
+                    self.black_transit = Some((s.t, 1));
+                }
+            } else if s.t - start >= BLACK_TRANSIT_OUT || get_data().prefer_reduced_motion {
+                self.black_transit = None;
+            }
+        }
         if let Some(bgm) = &mut self.bgm {
-            if BGM_VOLUME_UPDATED.fetch_and(false, Ordering::Relaxed) {
-                bgm.set_amplifier(prpr::config::volume_amp(get_data().config.volume_bgm))?;
+            let volume_updated = BGM_VOLUME_UPDATED.fetch_and(false, Ordering::Relaxed);
+            let suspended = HOME_BGM_SUSPEND.load(Ordering::SeqCst);
+            if volume_updated || suspended != self.bgm_suspended {
+                self.bgm_suspended = suspended;
+                let amp = prpr::config::volume_amp(get_data().config.volume_bgm) * if suspended { 0. } else { 1. };
+                bgm.set_amplifier(amp)?;
             }
         }
         // 设置页换了主页背景：重新装载（异步），装好之后同时更新全局那份和自己的那份。
@@ -1730,6 +1836,18 @@ impl Scene for MainScene {
         }
 
 
+
+        // 主页 ↔ 谱面库黑屏过场：在页面内容之上盖一层纯黑（阶段 0 渐黑，阶段 1 渐显）
+        if let Some((start, phase)) = self.black_transit {
+            let a = if phase == 0 {
+                ((s.t - start) / BLACK_TRANSIT_IN).clamp(0., 1.)
+            } else {
+                (1. - (s.t - start) / BLACK_TRANSIT_OUT).clamp(0., 1.)
+            };
+            if a > 0. {
+                ui.fill_rect(ui.screen_rect(), Color::new(0., 0., 0., a));
+            }
+        }
 
         // TEMP-SHOT-HOOK: 本机核对用，交付前移除 —— PHIRA_SHOT=<路径> 时每 120 帧把帧缓冲写成 PNG
         {

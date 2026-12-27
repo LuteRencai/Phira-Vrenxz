@@ -25,9 +25,9 @@ use macroquad::prelude::*;
 use prpr::{
     ext::{open_url, poll_future, semi_black, semi_white, LocalTask, RectExt, SafeTexture, ScaleType, BLACK_TEXTURE},
     info::ChartInfo,
-    scene::{show_error, NextScene},
+    scene::{show_error, show_message, NextScene},
     task::Task,
-    ui::{clip_rounded_rect, DRectButton, Dialog, FontArc, Scroll, Ui},
+    ui::{button_hit, clip_rounded_rect, DRectButton, Dialog, FontArc, Scroll, Ui},
 };
 use reqwest::StatusCode;
 use serde::Deserialize;
@@ -43,6 +43,9 @@ const BOARD_TRANSIT_TIME: f32 = 1.2;
 
 /// 主页菜单统一斜切量（相对按钮高度）
 const MENU_SKEW: f32 = 0.26;
+
+/// 长按「设置」以外的全部主页按钮多久触发强制重置主页布局（秒）
+const LAYOUT_RESET_HOLD: f32 = 0.5;
 
 /// 斜切矩形（上边右移 sk），与设置页/结算页同一套语言
 fn fill_para(ui: &mut Ui, r: Rect, sk: f32, color: Color) {
@@ -103,7 +106,6 @@ pub struct HomePage {
     icons: Arc<Icons>,
 
     btn_play: DRectButton,
-    btn_challenge: DRectButton,
     btn_respack: DRectButton,
     btn_settings: DRectButton,
     btn_user: DRectButton,
@@ -114,6 +116,10 @@ pub struct HomePage {
     /// 查分入口（小游戏左边的细长条）
     btn_score: DRectButton,
     btn_chapter: DRectButton,
+    /// 「设置」以外的全部主页按钮同时按住 的计时起点（有一个没按住就清空）
+    layout_reset_since: Option<f32>,
+    /// 这次全按已经触发过重置：等手指松开前不重复触发，并且抬手不算点击
+    layout_reset_swallow: bool,
 
     next_page: Option<NextPage>,
     next_page_task: LocalTask<Result<NextPage>>,
@@ -207,7 +213,6 @@ impl HomePage {
             icons: Arc::clone(&icons),
 
             btn_play: DRectButton::new().with_delta(-0.01),
-            btn_challenge: DRectButton::new().with_delta(-0.01),
             btn_respack: DRectButton::new().with_delta(-0.004).with_elevation(0.).no_sound(),
             btn_settings: DRectButton::new().with_delta(-0.004).with_elevation(0.),
             btn_user: DRectButton::new().with_delta(-0.003).without_shrink(),
@@ -216,6 +221,8 @@ impl HomePage {
             btn_minigame: DRectButton::new().with_delta(-0.004).with_elevation(0.),
             btn_score: DRectButton::new().with_delta(-0.004).with_elevation(0.),
             btn_chapter: DRectButton::new().with_delta(-0.004).with_elevation(0.),
+            layout_reset_since: None,
+            layout_reset_swallow: false,
 
             next_page: None,
             next_page_task: None,
@@ -534,7 +541,6 @@ impl HomePage {
             });
         });
 
-        // ==== 课题模式（次按钮）====
         // ==== 第二行：查分 + 消息 / 成就 / 资源包 / 设置（同一行，右端对齐）====
         let btn = 0.088;
         let gap = 0.024;
@@ -611,11 +617,11 @@ impl HomePage {
                 });
 
                 // ==== 小游戏（第三行，细长条，右边缘压红线）====
+                // 课题模式入口已移到谱面库页内（顶部「课题模式」条），主页不再保留入口
                 let sub_h = 0.07;
                 let sub_w = 0.2;
                 let mini_y = row_y + btn + 0.015;
                 let r_mini = Rect::new(right_of(mini_y, sub_h) - sub_w, mini_y, sub_w, sub_h);
-                // HUD 自定义：小游戏入口长条
                 let r_mini = prpr::hud::slot_or(ui, "home", "minigame", prpr::hud::Cap(true, true, true), r_mini);
                 self.btn_minigame.build_para(ui, t, r_mini, r_mini.h * MENU_SKEW, |ui, _| {
                     let sk = r_mini.h * MENU_SKEW;
@@ -632,6 +638,57 @@ impl HomePage {
             });
         });
         });
+    }
+
+    /// 主页上除「设置」以外的全部按钮（老 UI 没有小游戏 / 查分 / 用户条，按当前 UI 过滤）。
+    fn layout_reset_buttons(&self) -> impl Iterator<Item = &DRectButton> + '_ {
+        let legacy = get_data().config.legacy_ui;
+        [
+            &self.btn_play,
+            &self.btn_respack,
+            &self.btn_message,
+            &self.btn_achievements,
+            &self.btn_minigame,
+            &self.btn_score,
+            &self.btn_user,
+        ]
+        .into_iter()
+        .take(if legacy { 4 } else { 7 })
+    }
+
+    /// 除「设置」外的全部主页按钮是否正被同时按住。
+    fn layout_reset_all_pressed(&self) -> bool {
+        self.layout_reset_buttons().all(|b| b.inner.touching())
+    }
+
+    /// 除「设置」外的主页按钮里是否还有正被按住的。
+    fn layout_reset_any_pressed(&self) -> bool {
+        self.layout_reset_buttons().any(|b| b.inner.touching())
+    }
+
+    /// 取消这些按钮已捕获的按压：长按触发重置后，抬手不能再当普通点击。
+    fn cancel_layout_reset_buttons(&mut self) {
+        for b in [
+            &mut self.btn_play,
+            &mut self.btn_respack,
+            &mut self.btn_message,
+            &mut self.btn_achievements,
+            &mut self.btn_minigame,
+            &mut self.btn_score,
+            &mut self.btn_user,
+        ] {
+            b.inner.cancel();
+        }
+    }
+
+    /// 强制把主页 HUD 布局恢复默认：清掉 hud.json 里的 home 页并立刻写盘。
+    fn reset_home_layout(&mut self) {
+        prpr::hud::reset(Some("home"));
+        if let Err(err) = prpr::hud::save() {
+            warn!(?err, "failed to save hud layout");
+        }
+        button_hit();
+        show_message("主页布局已重置").ok();
     }
 }
 
@@ -670,6 +727,12 @@ impl Page for HomePage {
             return Ok(true);
         }
         let t = s.t;
+        // 「全部按钮一起长按」已触发重置的这次手势：抬手一律吞掉并取消所有按压，
+        // 不能让它再被当成普通点击跳进对应页面。
+        if self.layout_reset_swallow && matches!(touch.phase, TouchPhase::Ended | TouchPhase::Cancelled) {
+            self.cancel_layout_reset_buttons();
+            return Ok(true);
+        }
         if self.login.touch(touch, s.t) {
             return Ok(true);
         }
@@ -763,6 +826,22 @@ impl Page for HomePage {
 
     fn update(&mut self, s: &mut SharedState) -> Result<()> {
         let t = s.t;
+        // 主页除「设置」外的全部按钮同时按住满 0.5 秒 → 强制重置主页布局（同一次全按只触发一次）
+        if self.layout_reset_swallow {
+            // 已触发：等所有手指松开（按钮都不再被按住）才解禁下一次
+            if !self.layout_reset_any_pressed() {
+                self.layout_reset_swallow = false;
+            }
+        } else if self.layout_reset_all_pressed() {
+            let since = *self.layout_reset_since.get_or_insert(t);
+            if t - since >= LAYOUT_RESET_HOLD {
+                self.layout_reset_since = None;
+                self.layout_reset_swallow = true;
+                self.reset_home_layout();
+            }
+        } else {
+            self.layout_reset_since = None;
+        }
         #[cfg(feature = "hykb")]
         if get_data().me.is_none() {
             self.login.force(t);

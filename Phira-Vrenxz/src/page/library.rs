@@ -1,9 +1,9 @@
 prpr_l10n::tl_file!("library");
 
-use super::{ChallengePage, FavoritesPage, NextPage, Page, SharedState};
+use super::{ChallengePage, FavoritesPage, HP_MAX_OPTIONS, NextPage, Page, SettingsPage, SharedState};
 use crate::{
-    charts_view::{ChartDisplayItem, ChartsView, NEED_UPDATE},
-    client::{recv_raw, Chart, ChartRef, ChartRefChartInfo, Client, Collection, CollectionUpdate, LocalCollection},
+    charts_view::{ChartDisplayItem, ChartsView, SelLayout, NEED_UPDATE},
+    client::{recv_raw, Chart, ChartRef, ChartRefChartInfo, Client, Collection, CollectionUpdate, LocalCollection, UserManager},
     dir, get_data, get_data_mut,
     data::BriefChartInfo,
     icons::Icons,
@@ -11,7 +11,7 @@ use crate::{
     popup::Popup,
     rate::RateDialog,
     save_data,
-    scene::{check_read_tos_and_policy, compress_folder, confirm_dialog, ChartOrder, Downloading, JUST_LOADED_TOS, SongScene},
+    scene::{check_read_tos_and_policy, compress_folder, confirm_dialog, ChartOrder, Downloading, JUST_LOADED_TOS, SongScene, SongTool},
     tabs::{Tabs, TitleFn},
     tags::TagsDialog,
 };
@@ -23,9 +23,10 @@ use jni::{jni_sig, jni_str, objects::JObject, refs::Global, vm::JavaVM, EnvUnown
 use macroquad::prelude::*;
 use prpr::{
     ext::{poll_future, semi_black, semi_white, JoinToString, LocalTask, RectExt, SafeTexture, ScaleType},
-    scene::{request_file, request_input, return_input, show_error, show_message, take_input, HpLoseCondition, NextScene},
+    info::ChartInfo,
+    scene::{request_file, request_input, return_input, show_error, show_message, take_input, HpLoseCondition, NextScene, SimpleRecord},
     task::Task,
-    ui::{button_hit, DRectButton, Dialog, RectButton, Ui},
+    ui::{button_hit, play_sound, DRectButton, Dialog, RectButton, Ui},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -54,8 +55,6 @@ thread_local! {
 }
 
 const PAGE_NUM: u64 = 28;
-/// 课题（谱面库课程）HP 档位：0 = 关（无血量），其余为最大 HP
-const COURSE_HP_OPTS: [f32; 6] = [0., 1., 20., 50., 100., 200.];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ChartListType {
@@ -67,6 +66,18 @@ enum ChartListType {
     Special,
     Unstable,
     Popular,
+}
+
+/// 排行榜（/record/list15）单条记录里用到的字段。
+#[derive(Deserialize)]
+struct LdbRankEntry {
+    rank: u32,
+    player: LdbRankPlayer,
+}
+
+#[derive(Deserialize)]
+struct LdbRankPlayer {
+    id: i32,
 }
 
 /// PV服 GET /chart/list 返回的单条记录。
@@ -137,6 +148,10 @@ pub struct LibraryPage {
     search_clr_btn: RectButton,
 
     order_btn: DRectButton,
+    /// 顶部工具栏「随机」（随机抽一首）
+    random_btn: DRectButton,
+    /// 顶部工具栏「设置」（打开设置浮层）
+    settings_btn: DRectButton,
     order_menu: Popup,
     order_menu_options: Vec<ChartOrder>,
     need_show_order_menu: bool,
@@ -200,9 +215,11 @@ pub struct LibraryPage {
     export_progress: Arc<AtomicU32>,
     export_total: usize,
 
-    // 课题选谱：在谱面库里多选 3 首，凑满后进课题页
-    course_btn: DRectButton,
-    course_start: DRectButton,
+    // 课题选谱：与谱面库一体（顶部「课题模式」条进入/退出，右侧课题面板里加入 3 首后开始）
+    course_tab_btn: DRectButton,
+    course_undo_btn: DRectButton,
+    course_add_btn: DRectButton,
+    course_play_btn: DRectButton,
     course_hp_btn: DRectButton,
     course_hp_val_btn: DRectButton,
     course_hp_cond_btn: DRectButton,
@@ -217,6 +234,58 @@ pub struct LibraryPage {
     batch_download_progress: Arc<AtomicU32>,
     batch_download_total: usize,
     batch_download_current_name: Arc<Mutex<String>>,
+
+    // ===== 整页新版界面（示例_phira）=====
+    /// 右上 song.rs 工具栏：…（操作菜单）
+    tool_menu_btn: DRectButton,
+    /// 右上 song.rs 工具栏：☆（收藏切换）
+    tool_fav_btn: DRectButton,
+    /// 右上 song.rs 工具栏：🔧（Mods 侧栏）
+    tool_mod_btn: DRectButton,
+    /// 右上 song.rs 工具栏：ⓘ（谱面信息侧栏）
+    info_btn: DRectButton,
+    /// 搜索框右侧的分类名（可点击展开分类菜单）
+    tab_title_btn: RectButton,
+    tab_menu: Popup,
+    need_show_tab_menu: bool,
+    edit_btn: DRectButton,
+    back_rect: Rect,
+    chrome_rects: Vec<Rect>,
+    /// 选中项的排行榜名次缓存：(谱面 id, 名次；None = 未上榜/拉取失败/加载中)
+    ldb_rank: Option<(i32, Option<u32>)>,
+    ldb_task: Option<Task<Result<Vec<LdbRankEntry>>>>,
+    ldb_task_id: Option<i32>,
+
+    // ===== 融合详情（内嵌 song.rs）：工具栏 / 开始 都在本页内原地完成，不再跳到单独的 SongScene =====
+    /// 当前选中谱面的内嵌详情状态（侧栏 / 菜单 / 编辑保存 / 收藏切换都复用 song.rs 的实现）
+    song_overlay: Option<SongScene>,
+    /// song_overlay 对应的谱面标识（选中项变了就丢掉重建）
+    song_overlay_key: Option<String>,
+    /// 右上「…」按钮最近一帧的矩形（菜单弹窗的锚点）
+    tool_menu_rect: Rect,
+    /// 开始游玩：谱面加载任务（先进官方加载页再加载：任务只把加载页构造出来，重活都在加载页里做）
+    play_task: LocalTask<Result<NextScene>>,
+    /// 本页要交给场景栈的下一个场景（开始游玩 / 浮层里跳转主页 / 等）
+    pending_scene: Option<NextScene>,
+    /// 最近一次从本页开打（或从浮层菜单启动）的谱面：结算结果回来时要写 Steam / 成就 / 偏移
+    last_played: Option<LastPlayed>,
+    /// 在线谱面点「开始」后的自动下载流程：0 = 无；1 = 等内嵌详情把线上谱面实体拉回来再发起下载；2 = 下载中（等结果）
+    pending_download: u8,
+    /// 正在自动下载的谱面标识（用户换歌 / 换 tab 就放弃这次下载）
+    pending_download_key: Option<String>,
+    /// 选谱页背景的穹顶特效（与主页同一套：半圆黑场 + TriGrid + 飘动粒子）
+    backdrop: crate::splash_ui::Backdrop,
+}
+
+/// 最近一次开打的谱面信息：融合页不再经过独立 song.rs，结算/调偏移 Pop 回来时靠它补回原本 song.rs on_result 的行为
+#[derive(Clone)]
+struct LastPlayed {
+    name: String,
+    level: String,
+    difficulty: f32,
+    /// 谱面在 charts/ 下的目录（`:` / `builtin:` 的包里谱面为 None）
+    local_path: Option<String>,
+    chart_type: ChartType,
 }
 
 impl LibraryPage {
@@ -264,6 +333,8 @@ impl LibraryPage {
             search_clr_btn: RectButton::new(),
 
             order_btn: DRectButton::new(),
+            random_btn: DRectButton::new(),
+            settings_btn: DRectButton::new(),
             order_menu: Popup::new().with_size(0.5),
             order_menu_options: Vec::new(),
             need_show_order_menu: false,
@@ -330,13 +401,15 @@ impl LibraryPage {
             export_progress: Arc::default(),
             export_total: 0,
 
-            course_btn: DRectButton::new(),
-            course_start: DRectButton::new(),
+            course_tab_btn: DRectButton::new(),
+            course_undo_btn: DRectButton::new(),
+            course_add_btn: DRectButton::new(),
+            course_play_btn: DRectButton::new(),
             course_hp_btn: DRectButton::new(),
             course_hp_val_btn: DRectButton::new(),
             course_hp_cond_btn: DRectButton::new(),
             course_hp_on: true,
-            course_hp_idx: 4,
+            course_hp_idx: 3,
             course_hp_lose: HpLoseCondition::BadOrMiss,
             course_selection: None,
             challenge_launcher: None,
@@ -346,16 +419,30 @@ impl LibraryPage {
             batch_download_progress: Arc::default(),
             batch_download_total: 0,
             batch_download_current_name: Arc::default(),
-        })
-    }
 
-    /// 以「课题选谱」状态打开谱面库（主页「课题模式」入口用）。
-    ///
-    /// 与 Pro 一致：课题不再有独立选谱页，而是在谱面库里多选 3 首后直接开始。
-    pub fn new_course(icons: Arc<Icons>, rank_icons: [SafeTexture; 8]) -> Result<Self> {
-        let mut page = Self::new(icons, rank_icons)?;
-        page.enter_course_state();
-        Ok(page)
+            tool_menu_btn: DRectButton::new(),
+            tool_fav_btn: DRectButton::new(),
+            tool_mod_btn: DRectButton::new(),
+            info_btn: DRectButton::new(),
+            tab_title_btn: RectButton::new(),
+            tab_menu: Popup::new(),
+            need_show_tab_menu: false,
+            edit_btn: DRectButton::new(),
+            back_rect: Rect::new(-1., -0.25, 0.2, 0.14),
+            chrome_rects: Vec::new(),
+            ldb_rank: None,
+            ldb_task: None,
+            ldb_task_id: None,
+            song_overlay: None,
+            song_overlay_key: None,
+            tool_menu_rect: Rect::new(0., 0., 0., 0.),
+            play_task: None,
+            pending_scene: None,
+            last_played: None,
+            pending_download: 0,
+            pending_download_key: None,
+            backdrop: crate::splash_ui::Backdrop::new(),
+        })
     }
 
     /// 以「躲避噪域」状态打开谱面库（小游戏入口用）：
@@ -368,27 +455,102 @@ impl LibraryPage {
         Ok(page)
     }
 
-    /// 进入课题多选态（不做页面跳转动画，构造时也可用）。
+    /// 进入课题态（与谱面库一体：不跳页，不切多选；列表仍是普通单选 + 试听）。
     fn enter_course_state(&mut self) {
+        self.finish_search();
         self.course_selection = Some(Vec::new());
         for list in self.tabs.iter_mut() {
-            list.view.multi_select = Some(Vec::new());
-            // 课题选曲不限数量（usize::MAX 等价于没有上限），仍保留"必须先下载"的检查
-            list.view.selection_limit = Some(usize::MAX);
+            list.view.multi_select = None;
+            list.view.selection_limit = None;
+            list.view.course_mode = true;
         }
         self.multi_operation_btn.invalidate();
         self.multi_select_btn.invalidate();
         self.multi_select_cancel_btn.invalidate();
+        self.course_undo_btn.invalidate();
+        self.course_add_btn.invalidate();
+        self.course_play_btn.invalidate();
+        self.course_hp_btn.invalidate();
+        self.course_hp_val_btn.invalidate();
+        self.course_hp_cond_btn.invalidate();
     }
 
-    /// 退出课题多选态，恢复普通多选 / 列表行为。
+    /// 退出课题态，恢复谱面库普通显示。
     fn exit_course(&mut self) {
         self.course_selection = None;
-        self.course_start.invalidate();
         for list in self.tabs.iter_mut() {
+            list.view.course_mode = false;
             list.view.multi_select = None;
             list.view.selection_limit = None;
         }
+        self.course_tab_btn.invalidate();
+        self.course_undo_btn.invalidate();
+        self.course_add_btn.invalidate();
+        self.course_play_btn.invalidate();
+        self.course_hp_btn.invalidate();
+        self.course_hp_val_btn.invalidate();
+        self.course_hp_cond_btn.invalidate();
+    }
+
+    /// 点 ✓：把当前选中的谱面加入课题（最多 3 首）。
+    fn add_course_chart(&mut self) {
+        let Some(sel) = self.course_selection.as_ref() else {
+            return;
+        };
+        if sel.len() >= 3 {
+            show_message(crate::tr!("课题模式最多选择三首曲目，请先用 UNDO 取消")).warn();
+            return;
+        }
+        let Some(chart) = self.tabs.selected().view.selected_chart() else {
+            return;
+        };
+        let r = chart.to_bare_ref();
+        let downloadable = chart.local_path.is_some()
+            || r.find_local_path().ok().flatten().is_some()
+            || r.path.starts_with("builtin:");
+        if !downloadable {
+            show_message(crate::tr!("请先下载此谱面，再加入课题")).warn();
+            return;
+        }
+        if sel.contains(&r) {
+            show_message(crate::tr!("这首曲目已经在课题里了")).warn();
+            return;
+        }
+        self.course_selection.as_mut().unwrap().push(r);
+        button_hit();
+        self.course_add_btn.invalidate();
+    }
+
+    /// 课题槽位里第 idx 首谱面的整数等级文本（找不到返回 None）。
+    fn course_slot_level(&self, idx: usize) -> Option<String> {
+        let r = self.course_selection.as_ref()?.get(idx)?;
+        for list in self.tabs.iter() {
+            if let Some(items) = &list.view.charts {
+                for it in items.iter().filter_map(|it| it.chart.as_ref()) {
+                    if &it.to_bare_ref() == r {
+                        return Some(crate::charts_view::format_chart_level(&it.info.level, it.info.difficulty));
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// 课题槽位里第 idx 首谱面的曲绘缩略图（找不到/还没加载好返回 None）。
+    fn course_slot_texture(&self, idx: usize) -> Option<SafeTexture> {
+        let r = self.course_selection.as_ref()?.get(idx)?;
+        for list in self.tabs.iter() {
+            if let Some(items) = &list.view.charts {
+                for it in items.iter().filter_map(|it| it.chart.as_ref()) {
+                    if &it.to_bare_ref() == r {
+                        it.illu.notify();
+                        let tex = it.illu.texture.1.clone();
+                        return Some(tex);
+                    }
+                }
+            }
+        }
+        None
     }
 
     /// 把课题多选结果解析成谱面条目（必须全部已在本地，否则给出提示并放弃）。
@@ -447,11 +609,7 @@ impl LibraryPage {
         let mut all = s.charts_local.clone();
         all.extend(s.charts_builtin.iter().cloned());
         let mut page = ChallengePage::new_with_selection(Arc::clone(&self.icons), all, charts)?;
-        page.set_hp(
-            self.course_hp_on,
-            self.course_hp_idx.saturating_sub(1),
-            self.course_hp_lose,
-        );
+        page.set_hp(self.course_hp_on, self.course_hp_idx, self.course_hp_lose);
         page.start_now();
         self.exit_course();
         self.challenge_launcher = Some(page);
@@ -460,6 +618,293 @@ impl LibraryPage {
 }
 
 impl LibraryPage {
+    /// 选中谱面的稳定标识（用来判断内嵌详情浮层是不是还对应当前选中项）
+    fn chart_key(chart: &ChartItem) -> String {
+        if let Some(path) = &chart.local_path {
+            format!("L:{path}")
+        } else if let Some(id) = chart.info.id {
+            format!("I:{id}")
+        } else {
+            format!("N:{}", chart.info.name)
+        }
+    }
+
+    /// 选中谱面在本地 charts/ 目录里的路径（本地谱面直接用，线上谱面看是否已下载到 download/）
+    fn resolve_local_path(chart: &ChartItem) -> Result<Option<String>> {
+        if let Some(path) = &chart.local_path {
+            return Ok(Some(path.clone()));
+        }
+        let Some(id) = chart.info.id else { return Ok(None) };
+        let path = match chart.chart_type {
+            ChartType::XCSim => format!("download/xcsim_{id}"),
+            ChartType::LocalServer => format!("download/loc_{id}"),
+            _ => format!("download/{id}"),
+        };
+        if Path::new(&format!("{}/{path}", dir::charts()?)).exists() {
+            Ok(Some(path))
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// 谱面级的 Mods / HP 设置（和 song.rs 详情页读写的是同一份数据）
+    fn chart_mods_hp(chart: &ChartItem) -> (prpr::config::Mods, prpr::config::HpMode) {
+        chart
+            .local_path
+            .as_deref()
+            .and_then(|path| get_data().charts.iter().find(|it| it.local_path == path).map(|it| (it.mods, it.hp)))
+            .unwrap_or_default()
+    }
+
+    /// 右上工具栏图标（… / ☆ / ✎ / ⓘ / 🔧）：在本页内原位完成 song.rs 详情页的对应行为
+    fn open_song_tool(&mut self, tool: SongTool, s: &mut SharedState) -> Result<()> {
+        let t = s.t;
+        let rt = s.rt;
+        // 多选（课题选谱 / 多选操作）时工具栏不参与，免得在选卡片时误开详情浮层
+        if self.tabs.selected().view.multi_select.is_some() {
+            return Ok(());
+        }
+        let Some(chart) = self.tabs.selected().view.selected_chart().cloned() else { return Ok(()); };
+        let key = Self::chart_key(&chart);
+        if self.song_overlay_key.as_deref() != Some(key.as_str()) {
+            self.song_overlay = None;
+            self.song_overlay_key = None;
+        }
+        let raw_local = Self::resolve_local_path(&chart)?;
+        // 内置 / 旧式包内谱面（`:` / `builtin:` 前缀）：song.rs 里它们没有 ☆ 收藏和 ✎ 编辑
+        let bundled = raw_local.as_deref().is_some_and(|p| p.starts_with(':') || p.starts_with("builtin:"));
+        if tool == SongTool::Fav && bundled {
+            return Ok(());
+        }
+        // ✎ / 🔧 需要磁盘上的谱面目录；线上谱面还没下载就先提示（song.rs 里这两个按钮也是禁用态）
+        if matches!(tool, SongTool::Edit | SongTool::Mods) {
+            if raw_local.is_none() || bundled {
+                show_message("请先下载此谱面").warn();
+                return Ok(());
+            }
+        }
+        let local_path = raw_local.filter(|p| !p.starts_with(':') && !p.starts_with("builtin:"));
+        if self.song_overlay.is_none() {
+            let (mods, hp) = Self::chart_mods_hp(&chart);
+            let mut scene = SongScene::new(chart.clone(), local_path.clone(), self.icons.clone(), self.rank_icons.clone(), mods, hp);
+            scene.embed_init();
+            self.song_overlay = Some(scene);
+            self.song_overlay_key = Some(key.clone());
+        }
+        // 浮层里打开的谱面记一份：菜单里的练习 / 调偏移 / 揭晓 / 解锁也是从这个浮层启动的，
+        // 它们打完 Pop 回来时 on_result 要靠这份信息补 Steam/成就/offset 的写入
+        self.last_played = Some(LastPlayed {
+            name: chart.info.name.clone(),
+            level: chart.info.level.clone(),
+            difficulty: chart.info.difficulty,
+            local_path: local_path.clone(),
+            chart_type: chart.chart_type,
+        });
+        if let Some(scene) = &mut self.song_overlay {
+            scene.embed_tool(tool, t, rt)?;
+        }
+        Ok(())
+    }
+
+    /// 「开始」：直接以当前选中谱面进入游戏（不再拐进单独的 song.rs 详情页）
+    /// `with_sound`：是否播开始按钮的 play 音效（点按钮那次播；自动下载完接着开打时不再重复播）
+    fn start_game(&mut self, s: &mut SharedState, with_sound: bool) -> Result<()> {
+        if self.play_task.is_some() || self.pending_scene.is_some() || self.pending_download > 0 {
+            return Ok(());
+        }
+        let t = s.t;
+        let Some(chart) = self.tabs.selected().view.selected_chart().cloned() else { return Ok(()); };
+        // 开始按钮音效：和 song.rs 详情页的播放键一样播 play 音效（不是普通点击声）
+        if with_sound {
+            play_sound();
+        }
+        let Some(path) = Self::resolve_local_path(&chart)? else {
+            // 线上谱面还没下载：走 song.rs 详情页「开始」同款的下载流程，下完自动开打
+            let key = Self::chart_key(&chart);
+            if self.song_overlay_key.as_deref() != Some(key.as_str()) {
+                self.song_overlay = None;
+                self.song_overlay_key = None;
+            }
+            if self.song_overlay.is_none() {
+                let (mods, hp) = Self::chart_mods_hp(&chart);
+                let mut scene = SongScene::new(chart.clone(), None, self.icons.clone(), self.rank_icons.clone(), mods, hp);
+                scene.embed_init();
+                self.song_overlay = Some(scene);
+                self.song_overlay_key = Some(key.clone());
+            }
+            self.pending_download = 1;
+            self.pending_download_key = Some(key);
+            // 停掉试听：下载遮罩期间轮盘冻结，别让试听音乐一直在底下响
+            for list in self.tabs.iter_mut() {
+                list.view.stop_preview();
+            }
+            self.finish_search();
+            return Ok(());
+        };
+        let (mods, hp) = Self::chart_mods_hp(&chart);
+        let is_xcsim = chart.chart_type == ChartType::XCSim;
+        let id = chart.info.id;
+        let (is_unlock, record) = {
+            let data = get_data();
+            let local = chart.local_path.as_deref().and_then(|p| data.charts.iter().find(|it| it.local_path == p));
+            let is_unlock = local.is_some_and(|it| it.info.has_unlock && !it.played_unlock);
+            let record = local
+                .and_then(|it| it.record.clone())
+                .or_else(|| data.local_records.get(path.as_str()).cloned().flatten());
+            (is_unlock, record)
+        };
+        // 记下本局谱面信息（结算 Pop 回来时 on_result 用来写 Steam / 成就）
+        self.last_played = Some(LastPlayed {
+            name: chart.info.name.clone(),
+            level: chart.info.level.clone(),
+            difficulty: chart.info.difficulty,
+            local_path: Some(path.clone()).filter(|p| !p.starts_with(':') && !p.starts_with("builtin:")),
+            chart_type: chart.chart_type,
+        });
+        // 关掉详情浮层和试听，然后直接开打
+        for list in self.tabs.iter_mut() {
+            list.view.stop_preview();
+        }
+        self.song_overlay = None;
+        self.song_overlay_key = None;
+        self.finish_search();
+        // 先进官方加载页再加载：加载页首帧用选谱页已经解好的模糊曲绘 + 曲绘占位，
+        // 曲绘解码 / 谱面加载都在加载页里异步做（不再在选谱页上等加载 + 自己播滑入过场）
+        let preload = self.tabs.selected().view.preload_art();
+        self.play_task = SongScene::launch_loading_first(
+            id,
+            &path,
+            mods,
+            hp,
+            record,
+            is_unlock,
+            is_xcsim,
+            preload,
+        )?;
+        Ok(())
+    }
+
+    /// 把「调整延迟」测出来的偏移写回谱面（对应独立 song.rs on_result 里 Option<f32> 分支）
+    fn apply_offset_result(&mut self, offset: Option<f32>) -> Result<()> {
+        let Some(offset) = offset else { return Ok(()); };
+        let Some(meta) = self.last_played.take() else { return Ok(()); };
+        let Some(path) = meta.local_path else { return Ok(()); };
+        let dir = format!("{}/{}", dir::charts()?, path.replace(':', "_"));
+        if !Path::new(&dir).exists() {
+            std::fs::create_dir_all(&dir)?;
+        }
+        let dir = prpr::dir::Dir::new(dir)?;
+        if meta.chart_type == ChartType::Integrated {
+            dir.create("offset")?.write_all(&offset.to_be_bytes())?;
+        } else {
+            let mut info: ChartInfo = serde_yaml::from_reader(&dir.open("info.yml")?)?;
+            info.offset = offset;
+            dir.create("info.yml")?.write_all(serde_yaml::to_string(&info)?.as_bytes())?;
+            let thumb = super::thumbnail_path(&path)?;
+            if thumb.exists() {
+                std::fs::remove_file(thumb)?;
+            }
+        }
+        show_message("延迟偏移已保存").ok();
+        crate::charts_view::NEED_UPDATE.store(true, Ordering::Relaxed);
+        Ok(())
+    }
+
+    /// 当前选中谱面的本地最佳成绩：(分数, ACC, 是否 FC)
+    fn selected_record(&self) -> Option<(i32, f32, bool)> {
+        let chart = self.tabs.selected().view.selected_chart()?;
+        let data = get_data();
+        if let Some(path) = &chart.local_path {
+            if let Some(local) = data.charts.iter().find(|c| &c.local_path == path) {
+                if let Some(rec) = &local.record {
+                    return Some((rec.score, rec.accuracy, rec.full_combo));
+                }
+            }
+            if let Some(rec) = data.local_records.get(path.as_str()).and_then(|it| it.as_ref()) {
+                return Some((rec.score, rec.accuracy, rec.full_combo));
+            }
+        }
+        if let Some(id) = chart.info.id {
+            if let Some(local) = data.charts.iter().find(|c| c.info.id == Some(id)) {
+                if let Some(rec) = &local.record {
+                    return Some((rec.score, rec.accuracy, rec.full_combo));
+                }
+            }
+        }
+        None
+    }
+
+    /// 当前选中项是线上谱面时，拉一次自己的排行榜名次（只拉一次，缓存进 ldb_rank）
+    fn request_ldb_rank(&mut self) {
+        if self.ldb_task.is_some() {
+            return;
+        }
+        if matches!(self.tabs.selected().ty, ChartListType::XCSim | ChartListType::LocalServer) {
+            return;
+        }
+        let Some(id) = self.tabs.selected().view.selected_chart().and_then(|it| it.info.id) else {
+            return;
+        };
+        if self.ldb_rank.as_ref().is_some_and(|(cid, _)| *cid == id) {
+            return;
+        }
+        {
+            let data = get_data();
+            if data.config.offline_mode || data.me.is_none() {
+                return;
+            }
+        }
+        self.ldb_rank = Some((id, None));
+        self.ldb_task_id = Some(id);
+        self.ldb_task = Some(Task::new(async move {
+            let req = Client::get(format!("/record/list15/{id}"));
+            Ok(recv_raw(req.query(&[("std", false)])).await?.json().await?)
+        }));
+    }
+
+    /// Windows：搜索框走系统原生输入点（和设置页 / 登录页同一套），
+    /// 这样中文输入法、光标、选区、Ctrl+A/C/V 都由系统处理，不会有「打不了字」。
+    #[cfg(target_os = "windows")]
+    fn poll_search_native(&mut self) -> bool {
+        if !self.search_active {
+            return false;
+        }
+        crate::native_edit::begin_frame();
+        crate::native_edit::edit("library_search", &mut self.search_str, true, false, false);
+        let enter = crate::native_edit::enter_pressed();
+        let esc = crate::native_edit::escape_pressed();
+        crate::native_edit::end_frame();
+        if crate::native_edit::is_focused("library_search") {
+            self.search_selected = false;
+            while get_char_pressed().is_some() {}
+        } else {
+            // 兜底：系统输入点这一帧没拿到键盘焦点（被别的窗口/控件抢走等）时，
+            // 退回游戏自己的字符输入，保证点开搜索框后打字一定有字出来
+            let mut batch = Vec::new();
+            while let Some(c) = get_char_pressed() {
+                batch.push(c);
+            }
+            for c in batch {
+                match c {
+                    '\u{8}' => {
+                        self.search_str.pop();
+                    }
+                    c if !c.is_control() => self.search_str.push(c),
+                    _ => {}
+                }
+            }
+        }
+        if esc {
+            self.finish_search();
+            return false;
+        }
+        if enter {
+            self.finish_search();
+            return true;
+        }
+        false
+    }
+
     /// 进入内联搜索（不再弹 request_input 弹窗），弹出软键盘。
     fn begin_search(&mut self) {
         while get_char_pressed().is_some() {}
@@ -489,18 +934,21 @@ impl LibraryPage {
         unsafe { get_internal_gl() }.quad_context.show_keyboard(show);
     }
 
+    #[cfg_attr(target_os = "windows", allow(dead_code))]
     fn clip_set(&self, text: &str) {
         if !text.is_empty() {
             unsafe { get_internal_gl() }.quad_context.clipboard_set(text);
         }
     }
 
+    #[cfg_attr(target_os = "windows", allow(dead_code))]
     fn clip_get(&self) -> Option<String> {
         unsafe { get_internal_gl() }.quad_context.clipboard_get()
     }
 
     /// 内联搜索：整批字符（中文输入法一次上屏多个字）先反转再插入以纠正顺序，
     /// 回车结束并返回 true。
+    #[cfg_attr(target_os = "windows", allow(dead_code))]
     fn poll_search_inline(&mut self) -> bool {
         if !self.search_active {
             return false;
@@ -1273,16 +1721,38 @@ mod ohos_export {
     }
 }
 
+impl Drop for LibraryPage {
+    fn drop(&mut self) {
+        // 页面销毁时把试听停掉，并恢复主页 BGM
+        for list in self.tabs.iter_mut() {
+            list.view.stop_preview();
+        }
+        crate::scene::HOME_BGM_SUSPEND.store(false, Ordering::SeqCst);
+    }
+}
+
 impl Page for LibraryPage {
     fn label(&self) -> Cow<'static, str> {
-        if self.course_selection.is_some() {
-            crate::tr!("课题模式").into()
-        } else {
-            tl!("label")
-        }
+        // 新版整页界面自带返回块和列表名，不再显示框架默认的「< 谱面库」标题
+        "".into()
     }
 
-    fn on_back_pressed(&mut self, _s: &mut SharedState) -> bool {
+    /// 主页 ↔ 谱面库：黑屏过场（淡到全黑再切页、从全黑淡出）
+    fn black_transition(&self) -> bool {
+        true
+    }
+
+    fn back_button_rect(&self, _ui: &Ui) -> Option<Rect> {
+        Some(self.back_rect)
+    }
+
+    fn on_back_pressed(&mut self, s: &mut SharedState) -> bool {
+        if let Some(song) = &mut self.song_overlay {
+            // 浮层（菜单 / 侧栏 / 渲染设置）开着时，返回键先关浮层而不是直接把整个谱面库退掉
+            if song.embed_back(s.t, s.rt) {
+                return true;
+            }
+        }
         if self.course_selection.is_some() {
             self.exit_course();
             true
@@ -1292,6 +1762,17 @@ impl Page for LibraryPage {
     }
 
     fn enter(&mut self, s: &mut SharedState) -> Result<()> {
+        // 只要在谱面库里（包括从游玩 / 子页面返回后重新 enter），主页 BGM 一律静音，
+        // 避免返回瞬间 BGM 淡入半秒又被试听掐断；离开页面（Drop）时再恢复。
+        crate::scene::HOME_BGM_SUSPEND.store(true, Ordering::SeqCst);
+        // 从游玩页 / 子页面回来：内嵌详情浮层和上一轮的离场状态都清掉
+        self.song_overlay = None;
+        self.song_overlay_key = None;
+        self.pending_scene = None;
+        self.play_task = None;
+        self.last_played = None;
+        self.pending_download = 0;
+        self.pending_download_key = None;
         if FAV_UPDATED.swap(false, Ordering::SeqCst) {
             self.sync_local(s);
         }
@@ -1299,52 +1780,49 @@ impl Page for LibraryPage {
     }
 
     fn on_result(&mut self, res: Box<dyn Any>, s: &mut SharedState) -> Result<()> {
-        let _res = match res.downcast::<bool>() {
+        let res = match res.downcast::<bool>() {
             Err(res) => res,
             Ok(delete) => {
                 self.tabs.selected_mut().view.on_result(s.t, *delete);
                 return Ok(());
             }
         };
+        // 正常游玩结束 / 结算页点重试回来：成绩本身已由 global_launch 的 save_fn 写进 data，
+        // 这里补上原本独立 song.rs on_result 里的 Steam 统计、成就和列表刷新
+        let res = match res.downcast::<SimpleRecord>() {
+            Ok(rec) => {
+                if let Some(meta) = self.last_played.take() {
+                    let score = rec.score.max(0) as u64;
+                    crate::steam::on_song_result(score as u32, rec.accuracy, rec.full_combo, &meta.name);
+                    crate::achievement::record_play(score, &meta.level, meta.difficulty, rec.accuracy, rec.full_combo, None);
+                    let _ = &meta.chart_type;
+                }
+                s.reload_local_charts();
+                self.sync_local(s);
+                return Ok(());
+            }
+            Err(res) => res,
+        };
+        // 加载页失败（谱面加载出错等）
+        match res.downcast::<anyhow::Error>() {
+            Ok(error) => {
+                show_error(error.context("加载谱面失败"));
+                return Ok(());
+            }
+            Err(res) => {
+                // 调整延迟（TweakOffset）回来：把新偏移写回谱面的 info.yml / offset 文件
+                if let Ok(offset) = res.downcast::<Option<f32>>() {
+                    if let Err(err) = self.apply_offset_result(*offset) {
+                        show_error(err.context("保存延迟偏移失败"));
+                    }
+                }
+            }
+        }
         Ok(())
     }
 
     fn touch(&mut self, touch: &Touch, s: &mut SharedState) -> Result<bool> {
         let t = s.t;
-        if self.course_btn.touch(touch, t) {
-            if self.course_selection.is_some() {
-                self.exit_course();
-            } else {
-                self.course_selection = Some(Vec::new());
-                self.tabs.goto(s.rt, 0);
-                for list in self.tabs.iter_mut() {
-                    list.view.multi_select = Some(Vec::new());
-                    // 课题选曲不限数量（usize::MAX 等价于没有上限），仍保留"必须先下载"的检查
-                    list.view.selection_limit = Some(usize::MAX);
-                }
-                self.multi_operation_btn.invalidate();
-                self.multi_select_btn.invalidate();
-                self.multi_select_cancel_btn.invalidate();
-            }
-            return Ok(true);
-        }
-        if self.course_selection.is_some() && self.course_start.touch(touch, t) {
-            self.start_course(s)?;
-            return Ok(true);
-        }
-        if self.course_hp_val_btn.touch(touch, t) {
-            // 6 档：关 / 1 / 20 / 50 / 100 / 200 —— 0 就是「无血量」
-            self.course_hp_idx = (self.course_hp_idx + 1) % COURSE_HP_OPTS.len();
-            self.course_hp_on = self.course_hp_idx > 0;
-            return Ok(true);
-        }
-        if self.course_hp_cond_btn.touch(touch, t) && self.course_hp_on {
-            self.course_hp_lose = match self.course_hp_lose {
-                HpLoseCondition::BadOrMiss => HpLoseCondition::NonPerfect,
-                HpLoseCondition::NonPerfect => HpLoseCondition::BadOrMiss,
-            };
-            return Ok(true);
-        }
         if self.sync_fav_task.is_some()
             || self.export_task.is_some()
             || self.multi_create_fav_task.is_some()
@@ -1353,6 +1831,20 @@ impl Page for LibraryPage {
             || self.refresh_local_fav_task.is_some()
         {
             return Ok(true);
+        }
+        if self.play_task.is_some() || self.pending_scene.is_some() {
+            return Ok(true);
+        }
+        // 内嵌详情浮层（song.rs 的侧栏 / 菜单 / 弹窗 / 渲染设置）：打开时优先接收触摸
+        if let Some(song) = &mut self.song_overlay {
+            if song.embed_touch(touch, t, s.rt)? {
+                return Ok(true);
+            }
+            if song.overlay_active() {
+                // 浮层开着但这一下没被触摸层处理掉（例如侧栏编辑面板里的 ui.button，要等 render 阶段判定点击）：
+                // 既不吞掉（吞了按钮就点不到），也不能继续往下交给选谱轮盘。
+                return Ok(false);
+            }
         }
         let choose_cover = CHOOSE_COVER.load(Ordering::Relaxed);
         if !choose_cover {
@@ -1407,6 +1899,10 @@ impl Page for LibraryPage {
                 self.multi_select_menu.touch(touch, t);
                 return Ok(true);
             }
+            if self.tab_menu.showing() {
+                self.tab_menu.touch(touch, t);
+                return Ok(true);
+            }
             if self.tags.touch(touch, t) {
                 return Ok(true);
             }
@@ -1414,23 +1910,107 @@ impl Page for LibraryPage {
                 return Ok(true);
             }
         }
-        let charts_view = &mut self.tabs.selected_mut().view;
-        if charts_view.transiting() {
+        // Windows：搜索激活时，点到搜索框外面就结束输入（原生输入点要把焦点还给游戏窗口）
+        #[cfg(target_os = "windows")]
+        if self.search_active && touch.phase == TouchPhase::Started {
+            let inside = self.search_rect.contains(touch.position)
+                || self.tab_title_btn.contains(touch.position)
+                || self.search_clr_btn.contains(touch.position);
+            if !inside {
+                self.finish_search();
+            }
+        }
+        // ===== 顶层控件（画在曲绘之上，先于列表接收触摸）=====
+        // 搜索框右侧的分类名：点击展开分类菜单
+        if self.tab_title_btn.touch(touch) {
+            button_hit();
+            self.search_btn.invalidate();
+            self.finish_search();
+            self.need_show_tab_menu = true;
             return Ok(true);
         }
-        let consumed = charts_view.touch(touch, t, s.rt)?;
-        // 课题模式：把卡片点击（选中/取消）同步到课题计数
+        // ===== 课题模式（与谱面库一体）顶部「课题模式」条 + 右侧课题面板按钮 =====
+        if self.course_tab_btn.touch(touch, t) {
+            self.finish_search();
+            if self.course_selection.is_some() {
+                self.exit_course();
+            } else {
+                self.enter_course_state();
+            }
+            button_hit();
+            return Ok(true);
+        }
         if self.course_selection.is_some() {
-            self.course_selection = charts_view.multi_select.clone();
+            if self.course_undo_btn.touch(touch, t) {
+                let popped = self.course_selection.as_mut().and_then(|v| v.pop());
+                if popped.is_some() {
+                    button_hit();
+                }
+                self.course_undo_btn.invalidate();
+                return Ok(true);
+            }
+            if self.course_add_btn.touch(touch, t) {
+                self.add_course_chart();
+                return Ok(true);
+            }
+            if self.course_play_btn.touch(touch, t) {
+                self.start_course(s)?;
+                return Ok(true);
+            }
+            // 课题 HP 调整：开关 / 血量上限档位 / 扣血条件
+            if self.course_hp_btn.touch(touch, t) {
+                self.course_hp_on = !self.course_hp_on;
+                button_hit();
+                self.course_hp_btn.invalidate();
+                return Ok(true);
+            }
+            if self.course_hp_on && self.course_hp_val_btn.touch(touch, t) {
+                self.course_hp_idx = (self.course_hp_idx + 1) % HP_MAX_OPTIONS.len();
+                button_hit();
+                return Ok(true);
+            }
+            if self.course_hp_on && self.course_hp_cond_btn.touch(touch, t) {
+                self.course_hp_lose = match self.course_hp_lose {
+                    HpLoseCondition::BadOrMiss => HpLoseCondition::NonPerfect,
+                    HpLoseCondition::NonPerfect => HpLoseCondition::BadOrMiss,
+                };
+                button_hit();
+                return Ok(true);
+            }
         }
-        if consumed {
+        // 顶部工具栏「随机」：随机抽一首并滚过去
+        if self.tabs.selected().view.multi_select.is_none() && self.random_btn.touch(touch, t) {
+            self.finish_search();
+            self.tabs.selected_mut().view.select_random();
             return Ok(true);
         }
-        if choose_cover {
+        // 顶部工具栏「设置」：打开设置浮层（与主页「设置」一致）
+        if self.settings_btn.touch(touch, t) {
+            self.finish_search();
+            self.next_page = Some(NextPage::Overlay(Box::new(SettingsPage::new(
+                self.icons.icon.clone(),
+                self.icons.lang.clone(),
+            ))));
             return Ok(true);
         }
-        if self.tabs.touch(touch, s.rt) {
-            return Ok(true);
+        if self.tabs.selected().view.multi_select.is_none() {
+            // ===== 右上工具栏：… / ☆ / ✎ / ⓘ / 🔧 在原位完成 song.rs 详情页的对应行为（菜单 / 收藏 / 编辑 / 信息 / Mods）=====
+            let mut tool = None;
+            if self.tool_menu_btn.touch(touch, t) {
+                tool = Some(SongTool::Menu);
+            } else if self.tool_fav_btn.touch(touch, t) {
+                tool = Some(SongTool::Fav);
+            } else if self.edit_btn.touch(touch, t) {
+                tool = Some(SongTool::Edit);
+            } else if self.info_btn.touch(touch, t) {
+                tool = Some(SongTool::Info);
+            } else if self.tool_mod_btn.touch(touch, t) {
+                tool = Some(SongTool::Mods);
+            }
+            if let Some(tool) = tool {
+                self.open_song_tool(tool, s)?;
+                return Ok(true);
+            }
         }
         if !matches!(self.tabs.selected().ty, ChartListType::Local | ChartListType::Builtin) {
             // 加载中禁止切换分页
@@ -1452,7 +2032,6 @@ impl Page for LibraryPage {
                 }
             }
         }
-
         if self.tabs.selected().ty == ChartListType::XCSim && !crate::xcsim::is_logged_in() {
             if self.xcsim_login_btn.touch(touch, t) {
                 self.finish_search();
@@ -1597,6 +2176,22 @@ impl Page for LibraryPage {
             self.need_show_order_meta_menu = true;
             return Ok(true);
         }
+
+        // ===== 曲绘区域（全屏环形列表）=====
+        if touch.phase == TouchPhase::Started && self.chrome_rects.iter().any(|r| r.contains(touch.position)) {
+            return Ok(false);
+        }
+        let charts_view = &mut self.tabs.selected_mut().view;
+        if charts_view.transiting() {
+            return Ok(true);
+        }
+        let consumed = charts_view.touch(touch, t, s.rt)?;
+        if consumed {
+            return Ok(true);
+        }
+        if choose_cover {
+            return Ok(true);
+        }
         Ok(false)
     }
 
@@ -1604,6 +2199,12 @@ impl Page for LibraryPage {
         let t = s.t;
         if let Some(page) = &mut self.challenge_launcher {
             page.update(s)?;
+        }
+        // 离开谱面库（打开收藏页 / 开始课题）时把试听停掉，回来后会按选中项重新播放
+        if self.next_page.is_some() || self.challenge_launcher.is_some() {
+            for list in self.tabs.iter_mut() {
+                list.view.stop_preview();
+            }
         }
 
         if let Some(task) = &mut self.builtin_task {
@@ -1655,12 +2256,41 @@ impl Page for LibraryPage {
         self.tags.update(t);
         self.rating.update(t);
 
+        // 选中项的排行榜名次（详情页同款 ldb 徽标）
+        if let Some(task) = &mut self.ldb_task {
+            if let Some(res) = task.take() {
+                let rank = res.ok().and_then(|items| {
+                    let me = get_data().me.as_ref().map(|it| it.id);
+                    me.and_then(|id| items.iter().find(|it| it.player.id == id).map(|it| it.rank))
+                });
+                if let Some(id) = self.ldb_task_id.take() {
+                    self.ldb_rank = Some((id, rank));
+                }
+                self.ldb_task = None;
+            }
+        }
+        self.request_ldb_rank();
+
+        // 顶部「…」列表切换菜单
+        self.tab_menu.update(t);
+        if self.tab_menu.changed() {
+            let idx = self.tab_menu.selected();
+            if idx < 8 {
+                self.tabs.goto(s.rt, idx);
+            }
+        }
+
         let is_local = self.tabs.selected().ty == ChartListType::Local || self.tabs.selected().ty == ChartListType::Builtin;
         let is_xcsim = self.tabs.selected().ty == ChartListType::XCSim;
         let is_loc_srv = self.tabs.selected().ty == ChartListType::LocalServer;
         if self.tabs.changed() {
+            // 切 tab：把所有 tab 的试听都停掉（每个 tab 各自持有 preview 的 Music，非选中 tab 的
+            // view.update 不再跑，不手动停就会和新 tab 的试听叠在一起响）
+            for list in self.tabs.iter_mut() {
+                list.view.stop_preview();
+                list.view.multi_select = None;
+            }
             self.tabs.selected_mut().view.reset_scroll();
-            self.tabs.iter_mut().for_each(|it| it.view.multi_select = None);
             self.online_task = None;
             self.xcsim_task = None;
             self.loc_srv_task = None;
@@ -1677,13 +2307,9 @@ impl Page for LibraryPage {
                 self.load_online();
             }
         }
-        // 课题模式：切 tab / 刷新列表后，把课题选择重新灌回每个列表的多选状态
-        if let Some(selection) = &self.course_selection {
-            for list in self.tabs.iter_mut() {
-                list.view.multi_select = Some(selection.clone());
-                // 课题选曲不限数量（usize::MAX 等价于没有上限），仍保留"必须先下载"的检查
-                list.view.selection_limit = Some(usize::MAX);
-            }
+        // 浮层里点了 ☆ / 收藏同步任务完成：当场刷新列表（以前只认 enter()，停在库里点收藏看不出变化）
+        if FAV_UPDATED.swap(false, Ordering::SeqCst) && is_local {
+            self.sync_local(s);
         }
         // 谱面合集页已移除：点击章节直接进入 Remember 章节（由主页章节按钮处理）
         if cfg!(closed) && self.tabs.selected_mut().view.clicked_special {
@@ -1778,8 +2404,121 @@ impl Page for LibraryPage {
             chart.illu.notify();
             chart.illu.settle(t);
         }
+        // ===== 内嵌详情（song.rs 状态机）+ 开始游玩的任务轮询 =====
+        let rt = s.rt;
+        // 选中项换了 → 内嵌浮层不再对应当前谱面，直接丢掉（下次点工具再按新选中项重建）
+        let cur_key = self.tabs.selected().view.selected_chart().map(Self::chart_key);
+        if let Some(k) = &self.song_overlay_key {
+            if cur_key.as_deref() != Some(k.as_str()) {
+                self.song_overlay = None;
+                self.song_overlay_key = None;
+            }
+        }
+        let mut overlay_scene = None;
+        if let Some(song) = &mut self.song_overlay {
+            overlay_scene = song.embed_update(t, rt)?;
+        }
+        if let Some(scene) = overlay_scene {
+            self.song_overlay = None;
+            self.song_overlay_key = None;
+            for list in self.tabs.iter_mut() {
+                list.view.stop_preview();
+            }
+            match scene {
+                NextScene::None | NextScene::Pop => {}
+                NextScene::PopWithResult(res) => {
+                    // song.rs 里删除谱面会 PopWithResult(true)：融合页里直接按当前选中项删掉
+                    if res.downcast::<bool>().is_ok_and(|d| *d) {
+                        self.tabs.selected_mut().view.delete_current()?;
+                    }
+                }
+                other => {
+                    self.pending_scene = Some(match other {
+                        NextScene::Replace(sc) => NextScene::Overlay(sc),
+                        x => x,
+                    });
+                }
+            }
+        }
+        // 在线谱面点「开始」后的自动下载：发起下载 → 等下载结束 → 下好了刷新本地列表并直接开打
+        if self.pending_download > 0 {
+            let key_ok = self.pending_download_key.is_some()
+                && self.pending_download_key == self.song_overlay_key
+                && self.pending_download_key == cur_key;
+            if !key_ok || self.song_overlay.is_none() {
+                // 用户换了选中谱面 / 换了 tab / 浮层已经没了：放弃这次自动下载（下载遮罩随浮层一起丢）
+                self.pending_download = 0;
+                self.pending_download_key = None;
+                self.song_overlay = None;
+                self.song_overlay_key = None;
+            } else if self.pending_download == 1 {
+                // 等内嵌详情把线上谱面的 Chart 实体拉回来（embed_update 里已经轮询 load_task），再发起下载
+                let res = match &mut self.song_overlay {
+                    Some(song) => song.embed_try_start_download(),
+                    None => Ok(false),
+                };
+                match res {
+                    Ok(true) => self.pending_download = 2,
+                    Ok(false) => {}
+                    Err(err) => {
+                        self.pending_download = 0;
+                        self.pending_download_key = None;
+                        self.song_overlay = None;
+                        self.song_overlay_key = None;
+                        show_error(err.context("下载谱面失败"));
+                    }
+                }
+            } else {
+                // 下载中：等 dl.check() 出结果（成功时 embed_update 里已把 local_path 置上、写记录、弹 dl-success）
+                let (downloading, local_ready) = match &self.song_overlay {
+                    Some(song) => (song.embed_downloading(), song.embed_local_path().is_some()),
+                    None => (false, false),
+                };
+                if !downloading {
+                    self.pending_download = 0;
+                    self.pending_download_key = None;
+                    // 下载结束就丢掉这个临时浮层：成功时它 load_tuple 建的预览音乐也跟着一起停掉
+                    self.song_overlay = None;
+                    self.song_overlay_key = None;
+                    for list in self.tabs.iter_mut() {
+                        list.view.stop_preview();
+                    }
+                    if local_ready {
+                        s.reload_local_charts();
+                        self.sync_local(s);
+                        self.start_game(s, false)?;
+                    }
+                }
+            }
+        }
+        if let Some(task) = &mut self.play_task {
+            if let Some(res) = poll_future(task.as_mut()) {
+                self.play_task = None;
+                match res {
+                    Ok(scene) => {
+                        // 加载页构造好就立刻交给场景栈（加载本身在加载页里做，不再在选谱页上等）
+                        self.pending_scene = Some(match scene {
+                            NextScene::Replace(sc) => NextScene::Overlay(sc),
+                            x => x,
+                        });
+                    }
+                    Err(err) => {
+                        show_error(err);
+                    }
+                }
+            }
+        }
+
+        // 浮层状态要在 embed_update 之后再取：这一帧里菜单刚关掉 / 刚点开侧栏，冻结与否要跟着最新状态走
+        let overlay_active = self.song_overlay.as_ref().is_some_and(|it| it.overlay_active());
+        // 已经按下「开始」、正在加载 / 过场 / 等场景栈接管：轮盘也冻结，
+        // 否则选谱页的试听音频会在加载期间又自己响起来（和游戏音乐叠在一起）
+        let starting = self.play_task.is_some() || self.pending_scene.is_some() || self.pending_download > 0;
         self.tabs.selected_mut().view.can_refresh = !is_local || self.current_fav_index.is_some();
-        if self.tabs.selected_mut().view.update(t)? {
+        if overlay_active || starting {
+            // 详情浮层（侧栏 / 菜单 / 弹窗）打开或正在进游戏时冻结曲绘轮盘：不让滚轮 / 拖动换歌
+            let _ = prpr::judge::take_wheel();
+        } else if self.tabs.selected_mut().view.update(t)? {
             if is_local {
                 if let Some(index) = self.current_fav_index {
                     let data = get_data();
@@ -1830,7 +2569,23 @@ impl Page for LibraryPage {
             s.reload_local_charts();
             self.sync_local(s);
         }
-        if self.poll_search_inline() {
+        // 融合页里点了「开始（播放键）」：直接开打
+        if self.tabs.selected().view.play_requested {
+            self.tabs.selected_mut().view.play_requested = false;
+            self.start_game(s, true)?;
+        }
+        #[cfg(target_os = "windows")]
+        let search_before = self.search_str.clone();
+        #[cfg(target_os = "windows")]
+        let search_done = self.poll_search_native();
+        #[cfg(not(target_os = "windows"))]
+        let search_done = self.poll_search_inline();
+        // 本地列表边打字边过滤（不用等回车）；在线列表仍按回车刷新，避免请求刷屏
+        #[cfg(target_os = "windows")]
+        if is_local && self.search_str != search_before {
+            self.sync_local(s);
+        }
+        if search_done {
             // 回车结束内联搜索后，和原来 request_input 确认后一样刷新列表
             if is_local {
                 self.sync_local(s);
@@ -2329,297 +3084,829 @@ impl Page for LibraryPage {
         self.check_fav_page(s);
 
         let t = s.t;
-        let rt = s.rt;
-        let mut r = ui.content_rect();
+        let full = ui.screen_rect();
+        let lay = SelLayout::new(full);
         let chosen = self.tabs.selected().ty;
-        if chosen != ChartListType::Local {
-            r.h -= 0.08;
-        }
-        // HUD 自定义：谱面列表整体大框。只支持整体移动 / 缩放，
-        // 里面的小格由容器尺寸自动排布（不单独拖动某一格）。
-        const SLOT_LIST: prpr::hud::SlotDef = prpr::hud::SlotDef::centered("list", [0., 0., 1.67, 1.2], prpr::hud::Cap(true, true, true));
-        if prpr::hud::has("library", "list") {
-            r = prpr::hud::slot(ui, "library", SLOT_LIST);
-            if chosen != ChartListType::Local {
-                r.h -= 0.08;
-            }
-        } else {
-            prpr::hud::register("library", SLOT_LIST, r);
+        let icons = self.icons.clone();
+        let user = get_data().me.as_ref().map(|me| (me.name.clone(), me.rks));
+        let order_label: String = self.current_order.label().into_owned();
+        let mut tab_menu_anchor = Rect::new(0., 0., 0., 0.);
+
+        // 触摸占位：这些区域不交给选谱列表（与下面绘制同一套参考图坐标）
+        self.back_rect = lay.rect_lt(0., 6., 215., 161.);
+        self.chrome_rects = vec![
+            lay.rect_lt(0., 0., 220., 168.),
+            lay.rect_lt(463., 11., 1280., 143.),
+            lay.rect_lt(1267., 12., 1671., 70.),
+            lay.rect_lt(445., 148., 1001., 216.),
+            lay.rect_lt(1991., 18., 2560., 154.),
+            lay.rect_lt(1639., 184., 2560., 278.),
+            lay.rect_lt(1090., 976., 2132., 1112.),
+            lay.rect_lt(1249., 73., 1653., 131.),
+        ];
+        if self.course_selection.is_some() {
+            // 课题面板区域不让选谱列表接管触摸（列表只在左半边可点/拖动）
+            self.chrome_rects.extend([
+                lay.rect_lt(1131., 330., 2305., 955.),  // 曲绘区域（课题面板叠在上面，不让列表接管触摸）
+                lay.rect_lt(1147., 738., 1333., 898.),  // UNDO
+                lay.rect_lt(1287., 724., 2206., 910.),  // 黑板
+                lay.rect_lt(2243., 1156., 2560., 1356.), // 播放卡
+                lay.rect_lt(1090., 1136., 2100., 1226.), // 课题 HP 设置条
+            ]);
         }
 
         s.render_fader(ui, |ui| {
-            let main_r = r.feather(-0.01);
-            ui.fill_path(&main_r.rounded(0.01), semi_black(0.15));
-            self.tabs.render(ui, rt, r, |ui, list| {
-                list.view.render(ui, r.feather(-0.015), t);
-                Ok(())
-            })
-        })?;
-
-        // 课题模式入口：左下角「课题模式 / 退出」，选中态再叠一个「开始游玩」和已选计数
-        // 与 Pro 一致：走 HUD 槽位（可整体拖动，不参与缩放）
-        let sr = self.search_rect;
-        let course_rect = Rect::new(sr.x - 0.72, sr.y, 0.15, sr.h);
-
-        s.render_fader(ui, |ui| {
-            let mut paint_btn = |ui: &mut Ui, r: Rect| {
-                ui.fill_path(&r.rounded(0.012), semi_black(0.30));
-            };
-            paint_btn(ui, course_rect);
-            self.course_btn.render_text(
-                ui,
-                course_rect,
-                t,
-                if self.course_selection.is_some() { crate::tr!("退出") } else { crate::tr!("课题") },
-                0.32,
-                false,
-            );
-            if self.course_selection.is_some() {
-                paint_btn(
-                    ui,
-                    Rect::new(course_rect.x + course_rect.w + 0.008, course_rect.y, 0.16, course_rect.h),
-                );
-                self.course_start.render_text(
-                    ui,
-                    Rect::new(course_rect.x + course_rect.w + 0.008, course_rect.y, 0.16, course_rect.h),
-                    t,
-                    crate::tr!("开始"),
-                    0.28,
-                    false,
-                );
-                paint_btn(
-                    ui,
-                    Rect::new(course_rect.x + course_rect.w + 0.176, course_rect.y, 0.17, course_rect.h),
-                );
-                self.course_hp_val_btn.render_text(
-                    ui,
-                    Rect::new(course_rect.x + course_rect.w + 0.176, course_rect.y, 0.17, course_rect.h),
-                    t,
-                    &if self.course_hp_on {
-                        format!("HP{}", COURSE_HP_OPTS[self.course_hp_idx] as i32)
-                    } else {
-                        crate::tr!("HP关").to_string()
-                    },
-                    0.24,
-                    false,
-                );
-                paint_btn(
-                    ui,
-                    Rect::new(course_rect.x + course_rect.w + 0.354, course_rect.y, 0.20, course_rect.h),
-                );
-                self.course_hp_cond_btn.render_text(
-                    ui,
-                    Rect::new(course_rect.x + course_rect.w + 0.354, course_rect.y, 0.20, course_rect.h),
-                    t,
-                    match self.course_hp_lose { HpLoseCondition::BadOrMiss => "Bad/Miss", HpLoseCondition::NonPerfect => "NonPerfect" },
-                    0.20,
-                    false,
-                );
+            // ===== 1) 白色背景 + 斜向列表前景 =====
+            {
+                let view = &mut self.tabs.selected_mut().view;
+                view.render_fullscreen_bg(ui, full, t);
+                // 背景上叠主页同款穹顶特效（TriGrid + 辉光，铺满整屏、不带飘动粒子），画在列表/面板下面
+                self.backdrop.draw_dome_full(ui, t, 1.0);
+                view.render(ui, full, t);
             }
-            if self.course_selection.is_some() {
-                ui.text(format!("{} {}", crate::tr!("已选"), self.course_selection.as_ref().unwrap().len()))
-                    .pos(course_rect.center().x, course_rect.y - 0.02)
-                    .anchor(0.5, 1.)
-                    .size(0.26)
-                    .draw();
-            }
-        });
 
-        if chosen != ChartListType::Popular {
-            s.render_fader(ui, |ui| {
-                // HUD 自定义：右上按钮排（整体移动 / 缩放；排内按钮仍等距自动排列）。
-                const SLOT_TOPBAR: prpr::hud::SlotDef = prpr::hud::SlotDef::centered("topbar", [0., 0., 0.09, 0.09], prpr::hud::Cap(true, true, true));
-                let bar = if prpr::hud::has("library", "topbar") {
-                    prpr::hud::slot(ui, "library", SLOT_TOPBAR)
-                } else {
-                    let r0 = Rect::new(r.right() - 0.09, -ui.top + 0.04, 0.09, r.y + ui.top - 0.06);
-                    prpr::hud::register("library", SLOT_TOPBAR, r0);
-                    r0
-                };
-                let multi_select = self.tabs.selected().view.multi_select.is_some();
-                let mut r = Rect::new(bar.right(), bar.y, bar.h, bar.h);
-                r.x -= r.w;
+            crate::charts_view::with_songselect_ui(|tex| {
+                // ===== 2) 左上返回块 =====
+                let back_r = lay.rect_lt(0., 6., 215., 161.);
+                crate::charts_view::draw_songselect_back(ui, back_r);
 
-                // 课题多选态下不显示普通多选操作按钮
-                let course_active = self.course_selection.is_some();
-                if let Some(selected) = self.tabs.selected_mut().view.multi_select.as_mut().filter(|_| !course_active) {
-                    self.multi_operation_btn.render_shadow(ui, r, t, |ui, path| {
-                        ui.fill_path(&path, semi_black(0.3));
-                        let cr = r.feather(-0.01);
-                        ui.fill_rect(cr, (*self.icons.r#mod, cr, ScaleType::Fit, WHITE));
-                    });
-                    if self.need_show_multi_operation_menu {
-                        self.need_show_multi_operation_menu = false;
-                        self.multi_operation_menu
-                            .set_auto_adjust(Some(ui.screen_rect().nonuniform_feather(-0.03, -0.05)));
-                        self.multi_operation_menu.set_bottom(true);
-                        self.multi_operation_menu.set_selected(usize::MAX);
-                        self.multi_operation_menu.set_auto_dismiss(false);
-                        self.multi_operation_menu.show(ui, t, Rect::new(r.x, r.bottom() + 0.02, 0.35, 0.4));
-                    }
+                // ===== 3) 顶部工具栏：排序方式 / 导入 / 随机 / 设置 =====
+                let tb = lay.rect_lt(463., 11., 1280., 143.);
+                crate::charts_view::draw_toolbar_bg(ui, tb);
+                let sr = lay.rect_lt(936., 45., 1109., 108.);
+                crate::charts_view::draw_songselect_slashes(ui, sr);
 
-                    let text = tl!("multi-select-status", "count" => selected.len());
-                    let tw = ui.text(&text).size(0.5).measure().w;
-                    let w = tw + 0.1;
-                    let sr = Rect::new(r.x - w - 0.02, r.y, w, r.h);
-                    self.multi_select_btn.render_shadow(ui, sr, t, |ui, path| {
-                        ui.fill_path(&path, semi_black(0.3));
-                        let ir = Rect::new(sr.x + 0.04, sr.center().y, 0., 0.).feather(0.025);
-                        ui.fill_rect(ir, (*self.icons.select, ir, ScaleType::Fit, WHITE));
-                        ui.text(text)
-                            .pos((ir.right() + sr.right() - 0.01) / 2., sr.center().y)
-                            .size(0.5)
-                            .anchor(0.5, 0.5)
-                            .no_baseline()
-                            .color(WHITE)
-                            .draw();
-                    });
-                    if self.need_show_multi_select_menu {
-                        self.need_show_multi_select_menu = false;
-                        self.multi_select_menu
-                            .set_auto_adjust(Some(ui.screen_rect().nonuniform_feather(-0.03, -0.05)));
-                        self.multi_select_menu.set_bottom(true);
-                        self.multi_select_menu.set_selected(usize::MAX);
-                        self.multi_select_menu.show(ui, t, Rect::new(r.x, r.bottom() + 0.02, 0.3, 0.2));
-                    }
-                    r.x = sr.x - r.w - 0.02;
-
-                    self.multi_select_cancel_btn.render_shadow(ui, r, t, |ui, path| {
-                        ui.fill_path(&path, semi_black(0.3));
-                        let cr = r.feather(-0.01);
-                        ui.fill_rect(cr, (*self.icons.close, cr, ScaleType::Fit, WHITE));
-                    });
-                    r.x -= r.w + 0.02;
-                }
-
-                if chosen == ChartListType::Local && !multi_select {
-                    self.import_btn.render_shadow(ui, r, t, |ui, path| {
-                        ui.fill_path(&path, semi_black(0.3));
-                        let cr = r.feather(-0.01);
-                        ui.fill_rect(cr, (*self.icons.plus, cr, ScaleType::Fit, WHITE));
-                    });
-                    r.x -= r.w + 0.02;
-                }
-
-                if chosen == ChartListType::Builtin {
-                    self.modify_btn.render_shadow(ui, r, t, |ui, path| {
-                        ui.fill_path(&path, semi_black(0.3));
-                        let cr = r.feather(-0.01);
-                        ui.fill_rect(cr, (*self.icons.r#mod, cr, ScaleType::Fit, WHITE));
-                    });
-                    r.x -= r.w + 0.02;
-                } else if chosen != ChartListType::Local && chosen != ChartListType::LocalServer {
-                    self.filter_btn.render_shadow(ui, r, t, |ui, path| {
-                        ui.fill_path(&path, semi_black(0.3));
-                        let cr = r.feather(-0.01);
-                        ui.fill_rect(cr, (*self.icons.filter, cr, ScaleType::Fit, WHITE));
-                    });
-                    r.x -= r.w + 0.02;
-                } else if !multi_select {
-                    let active = self.current_fav_index.is_some();
-                    self.fav_btn.render_shadow(ui, r, t, |ui, path| {
-                        ui.fill_path(&path, if active { semi_black(0.5) } else { semi_black(0.3) });
-                        let cr = r.feather(-0.01);
-                        if active {
-                            ui.fill_rect(cr, (*self.icons.star, cr, ScaleType::Fit, Color::from_rgba(255, 193, 7, 255)));
-                        } else {
-                            ui.fill_rect(cr, (*self.icons.star_outline, cr, ScaleType::Fit, WHITE));
-                        }
-                    });
-                    r.x -= r.w + 0.02;
-                }
-
-                self.order_btn.render_shadow(ui, r, t, |ui, path| {
-                    ui.fill_path(&path, semi_black(0.3));
-                    let cr = r.feather(-0.01);
-                    ui.fill_rect(cr, (*self.icons.order, cr, ScaleType::Fit, WHITE));
+                // 排序（当前排序方式）
+                let order_area = lay.rect_lt(505., 32., 640., 122.);
+                self.order_btn.build(ui, t, order_area, |ui, _| {
+                    let ir = lay.rect_lt(520., 82., 557., 109.);
+                    ui.fill_rect(ir, (*tex.icon_sort, ir, ScaleType::Fit, WHITE));
+                    ui.text(crate::tr!("排序方式"))
+                        .pos(lay.lx(520.), lay.ty(49.5))
+                        .anchor(0., 0.5)
+                        .no_baseline()
+                        .size(lay.em(23.))
+                        .color(semi_white(0.72))
+                        .draw();
+                    ui.text(&order_label)
+                        .pos(lay.lx(569.), lay.ty(95.))
+                        .anchor(0., 0.5)
+                        .no_baseline()
+                        .max_width(68. * lay.csx)
+                        .size(lay.em(30.))
+                        .color(WHITE)
+                        .draw();
                 });
                 if self.need_show_order_meta_menu {
                     self.need_show_order_meta_menu = false;
                     self.order_meta_menu
                         .set_auto_adjust(Some(ui.screen_rect().nonuniform_feather(-0.03, -0.05)));
-                    if self.tabs.selected().ty == ChartListType::Local {
+                    if chosen == ChartListType::Local {
                         self.order_menu_options = vec![ChartOrder::Default, ChartOrder::Name, ChartOrder::Difficulty];
                     } else {
-                        self.order_menu_options = vec![ChartOrder::Default, ChartOrder::Rating, ChartOrder::Name, ChartOrder::Difficulty];
+                        self.order_menu_options =
+                            vec![ChartOrder::Default, ChartOrder::Rating, ChartOrder::Name, ChartOrder::Difficulty];
                     }
-                    self.order_meta_menu.set_bottom(true);
+                    self.order_meta_menu.set_bottom(false);
                     self.order_meta_menu.set_auto_dismiss(false);
                     self.update_order_meta_menu_options();
                     self.order_meta_menu.set_selected(usize::MAX);
-                    self.order_meta_menu.show(ui, t, Rect::new(r.x, r.bottom() + 0.02, 0.35, 0.2));
+                    self.order_meta_menu
+                        .show(ui, t, Rect::new(order_area.x, order_area.bottom() + 0.008, 0.26, 0.22));
                 }
 
-                let empty = self.search_str.is_empty();
-                r.w = 0.53;
-                r.x -= r.w + 0.02;
-                if empty {
-                    r.x += r.h;
-                    r.w -= r.h;
-                }
-                let rt = r.right();
-                self.search_rect = r;
-                self.search_btn.render_shadow(ui, r, t, |ui, path| {
-                    ui.fill_path(&path, semi_black(0.3));
-                });
-                let mut r = r.feather(-0.01);
-                r.w = r.h;
-                if !empty {
-                    ui.fill_rect(r, (*self.icons.close, r, ScaleType::Fit, WHITE));
-                    self.search_clr_btn.set(ui, r);
-                    r.x += r.w;
-                }
-                ui.fill_rect(r, (*self.icons.search, r, ScaleType::Fit, WHITE));
-                if self.search_active && self.search_selected && !self.search_str.is_empty() {
-                    let max_w = (rt - r.right() - 0.02).max(0.);
-                    let tw = ui.text(&self.search_str).size(0.6).measure().w.min(max_w);
-                    ui.fill_rect(
-                        Rect::new(r.right() + 0.005, r.center().y - 0.045, tw + 0.01, 0.09),
-                        Color::new(0.3, 0.55, 1., 0.35),
-                    );
-                }
-                let display = if self.search_active {
-                    format!("{}|", self.search_str)
+                // 导入（仅本地列表；多选时隐藏）
+                if chosen == ChartListType::Local && self.tabs.selected().view.multi_select.is_none() {
+                    let imp_area = lay.rect_lt(828., 32., 905., 122.);
+                    self.import_btn.build(ui, t, imp_area, |ui, _| {
+                        let ir = lay.rect_lt(843., 45., 886., 79.);
+                        ui.fill_rect(ir, (*tex.icon_import, ir, ScaleType::Fit, WHITE));
+                        ui.text(crate::tr!("导入"))
+                            .pos(lay.lx(844.), lay.ty(98.))
+                            .anchor(0., 0.5)
+                            .no_baseline()
+                            .size(lay.em(22.))
+                            .color(WHITE)
+                            .draw();
+                    });
                 } else {
-                    self.search_str.clone()
-                };
-                ui.text(&display)
-                    .pos(r.right() + 0.01, r.center().y)
-                    .anchor(0., 0.5)
-                    .no_baseline()
-                    .size(0.6)
-                    .color(semi_white(0.9))
-                    .max_width(rt - r.right() - 0.02)
-                    .draw();
+                    self.import_btn.invalidate();
+                }
 
-                if chosen == ChartListType::XCSim && !crate::xcsim::is_logged_in() {
-                    r.w = 0.16;
-                    r.x -= r.w + 0.02;
-                    self.xcsim_login_btn.render_text(ui, r, t, tl!("xcsim-login"), 0.5, true);
+                // 随机（随机抽一首）
+                if self.tabs.selected().view.multi_select.is_none() {
+                    let rnd_area = lay.rect_lt(978., 32., 1072., 124.);
+                    self.random_btn.build(ui, t, rnd_area, |ui, _| {
+                        let ir = lay.rect_lt(994., 45., 1048., 81.);
+                        ui.fill_rect(ir, (*tex.icon_random, ir, ScaleType::Fit, WHITE));
+                        ui.text(crate::tr!("随机"))
+                            .pos(lay.lx(998.), lay.ty(100.5))
+                            .anchor(0., 0.5)
+                            .no_baseline()
+                            .size(lay.em(23.))
+                            .color(WHITE)
+                            .draw();
+                    });
+                } else {
+                    self.random_btn.invalidate();
+                }
+
+                // 设置
+                {
+                    let set_area = lay.rect_lt(1144., 32., 1236., 124.);
+                    self.settings_btn.build(ui, t, set_area, |ui, _| {
+                        let ir = lay.rect_lt(1159., 44., 1200., 82.);
+                        ui.fill_rect(ir, (*tex.icon_settings, ir, ScaleType::Fit, WHITE));
+                        ui.text(crate::tr!("设置"))
+                            .pos(lay.lx(1159.), lay.ty(102.))
+                            .anchor(0., 0.5)
+                            .no_baseline()
+                            .size(lay.em(22.))
+                            .color(WHITE)
+                            .draw();
+                    });
+                }
+
+                // ===== 4) 「本地 / 分类」切换条 =====
+                {
+                    let lb = lay.rect_lt(1267., 12., 1671., 70.);
+                    self.tab_title_btn.set(ui, lb);
+                    tab_menu_anchor = Rect::new(lb.x, lb.bottom() + 0.012, 0.24, 0.30);
+                    crate::charts_view::draw_local_bg(ui, lb);
+                    let fr = lay.rect_lt(1346., 32., 1375., 51.);
+                    ui.fill_rect(fr, (*tex.icon_filter, fr, ScaleType::Fit, WHITE));
+                    let tab_title = self.tabs.selected_title();
+                    ui.text(&tab_title)
+                        .pos(lay.lx(1528.5), lay.ty(43.))
+                        .anchor(0.5, 0.5)
+                        .no_baseline()
+                        .max_width(250. * lay.csx)
+                        .size(lay.em(29.))
+                        .color(WHITE)
+                        .draw();
+                }
+
+                // ===== 4.2) 「课题模式」切换条（与谱面库一体：点一下进/退课题面板）=====
+                {
+                    let cb = lay.rect_lt(1249., 73., 1653., 131.);
+                    self.course_tab_btn.build(ui, t, cb, |ui, _| {
+                        crate::charts_view::draw_local_bg(ui, cb);
+                        ui.text(crate::tr!("课题模式"))
+                            .pos(lay.lx(1452.5), lay.ty(102.5))
+                            .anchor(0.5, 0.5)
+                            .no_baseline()
+                            .max_width(300. * lay.csx)
+                            .size(lay.em(29.))
+                            .color(WHITE)
+                            .draw();
+                    });
+                }
+
+                // ===== 4.5) 在线谱面筛选（Phira 榜单：标签 / 定数区间 / 只看我的 / 未审核 / 稳定请求）=====
+                if matches!(
+                    chosen,
+                    ChartListType::Ranked | ChartListType::Special | ChartListType::Unstable
+                ) {
+                    let fb = lay.rect_lt(1700., 12., 1960., 70.);
+                    self.filter_btn.build(ui, t, fb, |ui, _| {
+                        crate::charts_view::draw_local_bg(ui, fb);
+                        let fr = lay.rect_lt(1732., 32., 1761., 51.);
+                        ui.fill_rect(fr, (*tex.icon_filter, fr, ScaleType::Fit, WHITE));
+                        ui.text(crate::tr!("筛选"))
+                            .pos(lay.lx(1858.), lay.ty(43.))
+                            .anchor(0.5, 0.5)
+                            .no_baseline()
+                            .size(lay.em(29.))
+                            .color(WHITE)
+                            .draw();
+                    });
+                } else {
+                    self.filter_btn.invalidate();
+                }
+
+                // ===== 5) 搜索框（含文字 / 选区 / 原生光标 / 关闭 / XCSim 登录）=====
+                {
+                    let sbox = lay.rect_lt(445., 148., 1001., 216.);
+                    self.search_rect = sbox;
+                    self.search_btn.build(ui, t, sbox, |ui, _| {
+                        crate::charts_view::draw_searchbox(ui, sbox);
+                    });
+
+                    let has_text = !self.search_str.is_empty();
+                    let sz = lay.em(30.);
+                    // 字形高度（ui 单位）：glyph_px / (W/2) = 0.08*(size-0.04)
+                    let th = 0.08 * (sz - 0.04);
+                    let text_x = lay.lx(511.);
+                    let text_y = lay.ty(183.);
+                    let max_w = (lay.lx(918.) - text_x).max(0.02);
+                    if has_text {
+                        let hit = lay.rect_lt(928., 152., 994., 212.);
+                        let cr = lay.rect_lt(936., 160., 986., 204.);
+                        ui.fill_rect(cr, (*icons.close, cr, ScaleType::Fit, WHITE));
+                        self.search_clr_btn.set(ui, hit);
+                    } else {
+                        self.search_clr_btn.invalidate();
+                    }
+                    if self.search_active && self.search_selected && has_text {
+                        let tw = ui.text(&self.search_str).size(sz).measure().w.min(max_w);
+                        ui.fill_rect(
+                            Rect::new(text_x, text_y - th * 0.62, tw, th * 1.24),
+                            Color::new(0.3, 0.55, 1., 0.35),
+                        );
+                    }
+                    let native_caret = cfg!(target_os = "windows") && self.search_active;
+                    // 激活时不再显示占位字（光标由下面画出，点一下立刻有反馈）
+                    let (display, color) = if self.search_active && !native_caret {
+                        (format!("{}|", self.search_str), semi_white(0.95))
+                    } else if has_text {
+                        (self.search_str.clone(), semi_white(0.95))
+                    } else if self.search_active {
+                        (String::new(), semi_white(0.95))
+                    } else {
+                        ("搜索.....".to_string(), semi_white(0.45))
+                    };
+                    if !display.is_empty() {
+                        ui.text(&display)
+                            .pos(text_x, text_y)
+                            .anchor(0., 0.5)
+                            .no_baseline()
+                            .size(sz)
+                            .color(color)
+                            .max_width(max_w)
+                            .draw();
+                    }
+                    // Windows：光标 / 选区来自系统输入点，按当前字号画回搜索框里
+                    #[cfg(target_os = "windows")]
+                    if self.search_active {
+                        let sel = crate::native_edit::selection("library_search");
+                        let chars: Vec<char> = self.search_str.chars().collect();
+                        let nchars = chars.len();
+                        let w_of = |ui: &mut Ui, upto: usize| -> f32 {
+                            let s: String = chars.iter().take(upto.min(nchars)).collect();
+                            if s.is_empty() {
+                                0.
+                            } else {
+                                ui.text(s).size(sz).measure().w.min(max_w)
+                            }
+                        };
+                        match sel {
+                            Some((a, b)) if a < b && nchars > 0 => {
+                                let a = a.min(nchars);
+                                let b = b.min(nchars);
+                                let x0 = w_of(ui, a);
+                                let x1 = w_of(ui, b);
+                                if x1 > x0 {
+                                    ui.fill_rect(
+                                        Rect::new(text_x + x0, text_y - th * 0.62, x1 - x0, th * 1.24),
+                                        Color::new(0.36, 0.60, 1.0, 0.45),
+                                    );
+                                }
+                            }
+                            _ => {
+                                if (t * 2.).fract() <= 0.7 {
+                                    let caret = sel.map_or(nchars, |(a, _)| a.min(nchars));
+                                    let x = w_of(ui, caret);
+                                    ui.fill_rect(
+                                        Rect::new(text_x + x + 0.002, text_y - th * 0.62, 0.0026, th * 1.24),
+                                        WHITE,
+                                    );
+                                }
+                            }
+                        }
+                    }
+
+                    if chosen == ChartListType::XCSim && !crate::xcsim::is_logged_in() {
+                        self.xcsim_login_btn.render_text(
+                            ui,
+                            lay.rect_lt(445., 222., 620., 268.),
+                            t,
+                            tl!("xcsim-login"),
+                            0.3,
+                            false,
+                        );
+                    } else {
+                        self.xcsim_login_btn.invalidate();
+                    }
+                }
+
+                // ===== 6) 右上用户信息（黑牌 + 斜切头像 + 名字 + RKS 白标）=====
+                {
+                    let up = lay.rect_lt(1991., 28., 2560., 146.);
+                    crate::charts_view::draw_user_plate(ui, up);
+                    // 头像位：设计稿 PSD 图层 14 的白色斜切平行四边形
+                    // （顶边 2226..2446 @ y=18 / 底边 2190..2410 @ y=154，压在黑牌上面）
+                    let aq = [(2225.5, 18.), (2445.5, 18.), (2189.5, 154.), (2409.5, 154.)];
+                    let aq_s: Vec<(f32, f32)> = aq.iter().map(|&(x, y)| (lay.lx(x), lay.ty(y))).collect();
+                    let aq_path = crate::charts_view::poly_path_screen(&aq_s);
+                    ui.fill_path(&aq_path, WHITE);
+                    // 玩家头像：PV 服账号优先用服务器存的自定义头像，官方账号走官方接口；
+                    // 还没拿到 / 没设过头像时先留白块（与设计稿一致）。
+                    let avatar: Option<SafeTexture> = match get_data().me.as_ref() {
+                        Some(me) => {
+                            if get_data().local_account {
+                                match me.pv_avatar.as_deref().and_then(UserManager::pv_avatar) {
+                                    Some(Ok(tex)) => Some(tex),
+                                    _ => None,
+                                }
+                            } else {
+                                match UserManager::opt_avatar(me.id, &icons.user) {
+                                    Ok(v) => v,
+                                    Err(_) => None,
+                                }
+                            }
+                        }
+                        None => None,
+                    };
+                    if let Some(av) = avatar {
+                        // 按头像位局部宽高比（顶边长 220 : 高 136）居中裁源图，再整张斜切铺进四边形，不拉伸变形
+                        let tex_ratio = av.width() / av.height().max(1.);
+                        let target = 220. / 136.;
+                        let (ux, uy, uw, uh) = if tex_ratio > target {
+                            let nw = target / tex_ratio;
+                            ((1. - nw) / 2., 0., nw, 1.)
+                        } else {
+                            let nh = tex_ratio / target;
+                            (0., (1. - nh) / 2., 1., nh)
+                        };
+                        let quad = [
+                            Vec2::new(aq_s[0].0, aq_s[0].1),
+                            Vec2::new(aq_s[1].0, aq_s[1].1),
+                            Vec2::new(aq_s[2].0, aq_s[2].1),
+                            Vec2::new(aq_s[3].0, aq_s[3].1),
+                        ];
+                        ui.fill_tex_quad(*av, quad, [(ux, uy), (ux + uw, uy), (ux, uy + uh), (ux + uw, uy + uh)], WHITE);
+                    }
+                    match &user {
+                        Some((name, rks)) => {
+                            // 名字：左黑牌（x 1992..2221 / y 33..143）正中
+                            ui.text(name.as_str())
+                                .pos(lay.lx(2106.), lay.ty(87.))
+                                .anchor(0.5, 0.5)
+                                .no_baseline()
+                                .max_width(200. * lay.csx)
+                                .size(lay.em(30.))
+                                .color(WHITE)
+                                .draw();
+                            let rt = lay.rect_lt(2414., 96., 2548., 137.);
+                            crate::charts_view::draw_rks_tag(ui, rt);
+                            ui.text(format!("{rks:.2}"))
+                                .pos(lay.lx(2434.), lay.ty(118.))
+                                .anchor(0., 0.5)
+                                .no_baseline()
+                                .max_width(104. * lay.csx)
+                                .size(lay.em(20.))
+                                .color(Color::new(0., 0., 0., 1.))
+                                .draw();
+                        }
+                        None => {
+                            ui.text(crate::tr!("未登录"))
+                                .pos(lay.lx(2106.), lay.ty(87.))
+                                .anchor(0.5, 0.5)
+                                .no_baseline()
+                                .size(lay.em(30.))
+                                .color(semi_white(0.8))
+                                .draw();
+                        }
+                    }
+                }
+
+                // ===== 7) 修改栏：排行榜名次 + 5 个 song.rs 工具图标 =====
+                {
+                    let mb = lay.rect_lt(1639., 184., 2560., 278.);
+                    crate::charts_view::draw_modbar_bg(ui, mb);
+                    let st = lay.rect_lt(1687., 213., 1746., 255.);
+                    ui.fill_rect(st, (*tex.icon_stats, st, ScaleType::Fit, WHITE));
+                    if self.tabs.selected().view.multi_select.is_none() {
+                        let cur_id = self.tabs.selected().view.selected_chart().and_then(|it| it.info.id);
+                        if let Some((cid, Some(rank))) = self.ldb_rank {
+                            if Some(cid) == cur_id {
+                                ui.text(format!("{rank}#"))
+                                    .pos(lay.lx(1782.), lay.ty(235.))
+                                    .anchor(0., 0.5)
+                                    .no_baseline()
+                                    .size(lay.em(46.))
+                                    .color(WHITE)
+                                    .draw();
+                            }
+                        }
+                        // 菜单（…）
+                        let menu_r = lay.rect_lt(2135., 198., 2206., 262.);
+                        self.tool_menu_rect = menu_r;
+                        self.tool_menu_btn.build(ui, t, menu_r, |ui, _| {
+                            let r = lay.rect_lt(2147., 213., 2194., 246.);
+                            ui.fill_rect(r, (*tex.icon_bars, r, ScaleType::Fit, WHITE));
+                        });
+                        // 信息（ⓘ）
+                        self.info_btn.build(ui, t, lay.rect_lt(2224., 196., 2292., 264.), |ui, _| {
+                            let r = lay.rect_lt(2234., 207., 2282., 255.);
+                            ui.fill_rect(r, (*tex.icon_info, r, ScaleType::Fit, WHITE));
+                        });
+                        // 编辑（✎）
+                        self.edit_btn.build(ui, t, lay.rect_lt(2303., 198., 2369., 264.), |ui, _| {
+                            let r = lay.rect_lt(2313., 209., 2359., 254.);
+                            ui.fill_rect(r, (*tex.icon_edit, r, ScaleType::Fit, WHITE));
+                        });
+                        // ☆ 收藏：已收藏金色 / 未收藏白色；内置/旧式包内谱面不支持收藏 → 不画也不能点
+                        let fav_state: Option<bool> = match self.tabs.selected().view.selected_chart() {
+                            Some(chart)
+                                if !chart.local_path.as_deref().is_some_and(|p| p.starts_with(':') || p.starts_with("builtin:")) =>
+                            {
+                                let bare = ChartRef::new_bare(chart.info.id, chart.local_path.as_deref());
+                                Some(get_data().collections().any(|col| col.charts.iter().any(|it| it == &bare)))
+                            }
+                            _ => None,
+                        };
+                        let multi_sel = self.tabs.selected().view.multi_select.is_some();
+                        let star_color = if fav_state == Some(true) {
+                            Color::from_rgba(255, 193, 7, 255)
+                        } else {
+                            WHITE
+                        };
+                        if fav_state.is_some() && !multi_sel {
+                            self.tool_fav_btn.build(ui, t, lay.rect_lt(2383., 196., 2453., 262.), |ui, _| {
+                                let r = lay.rect_lt(2393., 206., 2443., 253.);
+                                ui.fill_rect(r, (*tex.icon_star, r, ScaleType::Fit, star_color));
+                            });
+                        } else {
+                            self.tool_fav_btn.invalidate();
+                        }
+                        // Mods（🔧）
+                        self.tool_mod_btn.build(ui, t, lay.rect_lt(2463., 194., 2535., 266.), |ui, _| {
+                            let r = lay.rect_lt(2473., 204., 2524., 256.);
+                            ui.fill_rect(r, (*tex.icon_wrench, r, ScaleType::Fit, WHITE));
+                        });
+                    } else {
+                        self.tool_menu_btn.invalidate();
+                        self.info_btn.invalidate();
+                        self.edit_btn.invalidate();
+                        self.tool_fav_btn.invalidate();
+                        self.tool_mod_btn.invalidate();
+                    }
+                    // 旧底栏已不在新设计里：每帧清掉残留的命中区（筛选按钮已挪到顶部「本地 / 分类」右侧）
+                    self.modify_btn.invalidate();
+                    self.fav_btn.invalidate();
+                }
+
+                // ===== 8) 难度条：普通态右侧接分数 / ACC / 评级；课题态右侧接 ✓ 确认格 =====
+                let course_active = self.course_selection.is_some();
+                {
+                    let sb = lay.rect_lt(1090., 1006., 2132., 1106.);
+                    crate::charts_view::draw_strip_bg(ui, sb);
+                    let sw = lay.rect_lt(1090., 1006., 1596., 1106.);
+                    crate::charts_view::draw_strip_white(ui, sw);
+
+                    let sel_chart = self.tabs.selected().view.selected_chart();
+                    let cur_label_raw = sel_chart
+                        .map(|c| crate::charts_view::difficulty_label(&c.info.level).trim().to_string())
+                        .unwrap_or_default();
+                    let cur_label = cur_label_raw.to_ascii_uppercase();
+                    let slots: [(&str, f32); 4] = [("EZ", 1164.), ("HD", 1285.), ("IN", 1403.), ("AT", 1526.)];
+                    let cur_slot = slots.iter().position(|&(l, _)| cur_label == l);
+                    // 不是 EZ/HD/IN/AT 的自定义等级：没有对应的固定槽，默认顶替 AT 槽
+                    // 显示谱面真实的等级名（彩虹色），其它槽照旧 "--"
+                    let custom_slot = if cur_slot.is_none() && !cur_label_raw.is_empty() {
+                        Some(3usize)
+                    } else {
+                        None
+                    };
+                    let show_slot = cur_slot.or(custom_slot);
+                    // 难度色块（设计稿里 IN 这块红色块）：EZ 绿 #11b230 / HD 蓝 #0075b8 /
+                    // IN 红 #cf1310 / AT 深灰 #383838；非标准等级默认顶替 AT 槽，用 AT 的深灰
+                    if let Some(si) = show_slot {
+                        // 设计稿红色块（IN 槽）实测基准框为 (1338,1001)-(1470,1112)，其它槽按该槽相对 IN 的中心差平移
+                        let dx = slots[si].1 - 1403.;
+                        let rr = lay.rect_lt(1338. + dx, 1001., 1470. + dx, 1112.);
+                        let block_color = if custom_slot == Some(si) {
+                            crate::charts_view::standard_level_color("AT").unwrap_or(WHITE)
+                        } else {
+                            crate::charts_view::standard_level_color(slots[si].0).unwrap_or(WHITE)
+                        };
+                        crate::charts_view::draw_strip_block(ui, rr, block_color);
+                    }
+                    let dark = Color::new(0.05, 0.05, 0.06, 1.);
+                    for (i, &(label, cx)) in slots.iter().enumerate() {
+                        let on = show_slot == Some(i);
+                        let is_custom = custom_slot == Some(i);
+                        // 自定义等级：这一槽的标签换成谱面自己的等级名
+                        let text_label: &str = if is_custom { cur_label_raw.as_str() } else { label };
+                        let num = if on {
+                            sel_chart
+                                .map(|c| crate::charts_view::format_chart_level(&c.info.level, c.info.difficulty))
+                                .unwrap_or_default()
+                        } else {
+                            "--".to_string()
+                        };
+                        let num_color = if on { WHITE } else { dark };
+                        let lab_color = if on { WHITE } else { dark };
+                        if !num.is_empty() {
+                            // 等级数字自动缩字号塞进槽宽，长等级（如 15.5）不溢出
+                            let sz = crate::charts_view::fit_text_size(ui, &num, lay.em(40.), 104. * lay.csx);
+                            ui.text(&num)
+                                .pos(lay.lx(cx), lay.ty(1048.))
+                                .anchor(0.5, 0.5)
+                                .no_baseline()
+                                .size(sz)
+                                .color(num_color)
+                                .draw();
+                        }
+                        if is_custom {
+                            // 非标准等级名：自动缩字号 + 彩虹色
+                            crate::charts_view::draw_rainbow_text(
+                                ui,
+                                text_label,
+                                lay.lx(cx),
+                                lay.ty(1076.),
+                                (0.5, 0.5),
+                                lay.em(25.),
+                                112. * lay.csx,
+                                false,
+                            );
+                        } else {
+                            let sz = crate::charts_view::fit_text_size(ui, text_label, lay.em(25.), 112. * lay.csx);
+                            ui.text(text_label)
+                                .pos(lay.lx(cx), lay.ty(1076.))
+                                .anchor(0.5, 0.5)
+                                .no_baseline()
+                                .size(sz)
+                                .color(lab_color)
+                                .draw();
+                        }
+                    }
+                    if course_active {
+                        // 课题态：难度条最右端画白色 ✓ 确认格（把当前选中谱面加入课题）
+                        crate::charts_view::draw_course_check(ui, &lay);
+                    } else {
+                    // 分数 / ACC / 评级：没有成绩时显示 0000000 / 0.00% / NEW（与参考图一致）
+                    let record = self.selected_record();
+                    let (score, accuracy, fc) = record.unwrap_or((0, 0.0, false));
+                    ui.text(format!("{score:07}"))
+                        .pos(lay.lx(1636.), lay.ty(1057.))
+                        .anchor(0., 0.5)
+                        .no_baseline()
+                        .max_width(350. * lay.csx)
+                        .size(lay.em(57.))
+                        .color(WHITE)
+                        .draw();
+                    ui.text(format!("{:.2}%", accuracy * 100.))
+                        .pos(lay.lx(1913.), lay.ty(1070.))
+                        .anchor(0., 0.5)
+                        .no_baseline()
+                        .max_width(140. * lay.csx)
+                        .size(lay.em(22.))
+                        .color(WHITE)
+                        .draw();
+                    let ir = lay.rect_lt(2006., 976., 2129., 1097.);
+                    if record.is_some() {
+                        let idx = prpr::judge::icon_index(score.max(0) as u32, fc);
+                        if idx == 7 {
+                            ui.fill_rect(ir, (*tex.icon_phi_big, ir, ScaleType::Fit, WHITE));
+                        } else {
+                            ui.fill_rect(ir, (*self.rank_icons[idx], ir, ScaleType::Fit, WHITE));
+                        }
+                    } else {
+                        // 未游玩：评级位显示半透明白色 NEW
+                        let sz = crate::charts_view::fit_text_size(ui, "NEW", lay.em(46.), 108. * lay.csx);
+                        ui.text("NEW")
+                            .pos(ir.center().x, ir.center().y)
+                            .anchor(0.5, 0.5)
+                            .no_baseline()
+                            .size(sz)
+                            .color(Color::new(1., 1., 1., 150. / 255.))
+                            .draw();
+                    }
+                    }
+                }
+
+                // ===== 9) 多选工具条（放在修改栏下方，避让新工具栏）=====
+                let multi_select = self.tabs.selected().view.multi_select.is_some();
+                {
+                    let bw = 96. * lay.csy;
+                    let mut r = Rect::new(lay.rx(2560.) - bw - 0.02, lay.ty(300.), bw, bw);
+                    if let Some(selected) = self.tabs.selected_mut().view.multi_select.as_mut().filter(|_| !course_active) {
+                        self.multi_operation_btn.build(ui, t, r, |ui, path| {
+                            ui.fill_path(&path, semi_black(0.45));
+                            let cr = r.feather(-0.01);
+                            ui.fill_rect(cr, (*icons.r#mod, cr, ScaleType::Fit, WHITE));
+                        });
+                        if self.need_show_multi_operation_menu {
+                            self.need_show_multi_operation_menu = false;
+                            self.multi_operation_menu
+                                .set_auto_adjust(Some(ui.screen_rect().nonuniform_feather(-0.03, -0.05)));
+                            self.multi_operation_menu.set_bottom(true);
+                            self.multi_operation_menu.set_selected(usize::MAX);
+                            self.multi_operation_menu.set_auto_dismiss(false);
+                            self.multi_operation_menu.show(ui, t, Rect::new(r.x - 0.25, r.bottom() + 0.02, 0.35, 0.4));
+                        }
+
+                        let text = tl!("multi-select-status", "count" => selected.len());
+                        let tw = ui.text(&text).size(0.5).measure().w;
+                        let w = tw + 0.1;
+                        let sr = Rect::new(r.x - w - 0.02, r.y, w, r.h);
+                        self.multi_select_btn.build(ui, t, sr, |ui, path| {
+                            ui.fill_path(&path, semi_black(0.45));
+                            let ir = Rect::new(sr.x + 0.04, sr.center().y, 0., 0.).feather(0.025);
+                            ui.fill_rect(ir, (*icons.select, ir, ScaleType::Fit, WHITE));
+                            ui.text(text)
+                                .pos((ir.right() + sr.right() - 0.01) / 2., sr.center().y)
+                                .size(0.5)
+                                .anchor(0.5, 0.5)
+                                .no_baseline()
+                                .color(WHITE)
+                                .draw();
+                        });
+                        if self.need_show_multi_select_menu {
+                            self.need_show_multi_select_menu = false;
+                            self.multi_select_menu
+                                .set_auto_adjust(Some(ui.screen_rect().nonuniform_feather(-0.03, -0.05)));
+                            self.multi_select_menu.set_bottom(true);
+                            self.multi_select_menu.set_selected(usize::MAX);
+                            self.multi_select_menu.show(ui, t, Rect::new(sr.x - 0.3, sr.bottom() + 0.02, 0.3, 0.2));
+                        }
+                        r.x = sr.x - r.w - 0.02;
+
+                        self.multi_select_cancel_btn.build(ui, t, r, |ui, path| {
+                            ui.fill_path(&path, semi_black(0.45));
+                            let cr = r.feather(-0.01);
+                            ui.fill_rect(cr, (*icons.close, cr, ScaleType::Fit, WHITE));
+                        });
+                    } else {
+                        self.multi_operation_btn.invalidate();
+                        self.multi_select_btn.invalidate();
+                        self.multi_select_cancel_btn.invalidate();
+                    }
+                }
+                let _ = multi_select;
+
+                // ===== 10) 课题面板（叠加在曲绘上方，按设计稿 课题模式样图.png / 工程.psd 1:1）=====
+                if course_active {
+                    // 右半大板就是选中曲绘本身（ChartsView 已按原版无压缩曲绘画好），这里不再盖白板。
+                    // UNDO 灰块 + 白色回车箭头 + "UNDO"
+                    self.course_undo_btn.build(ui, t, lay.rect_lt(1147., 738., 1333., 898.), |ui, _| {
+                        crate::charts_view::draw_course_undo(ui, &lay);
+                        ui.text("UNDO")
+                            .pos(lay.lx(1233.5), lay.ty(851.))
+                            .anchor(0.5, 0.5)
+                            .no_baseline()
+                            .max_width(108. * lay.csx)
+                            .size(lay.em(24.))
+                            .color(WHITE)
+                            .draw();
+                    });
+                    // 黑方格本体（空槽露黑）；已选曲目的曲绘按槽位铺进黑方格，最后再叠灰色等级药丸
+                    crate::charts_view::draw_course_board(ui, &lay);
+                    for i in 0..3 {
+                        if let Some(tex) = self.course_slot_texture(i) {
+                            crate::charts_view::draw_course_slot_cover(ui, &lay, i, &tex);
+                        }
+                    }
+                    crate::charts_view::draw_course_pills(ui, &lay);
+                    // 药丸里显示已选槽位谱面的整数等级；空槽显示 "--"
+                    for (i, &(cx, cy)) in crate::charts_view::COURSE_PILL_CENTERS.iter().enumerate() {
+                        let level = self.course_slot_level(i);
+                        let (text, color) = match &level {
+                            Some(it) => (it.as_str(), WHITE),
+                            None => ("--", semi_white(0.55)),
+                        };
+                        let sz = crate::charts_view::fit_text_size(ui, text, lay.em(34.), 66. * lay.csx);
+                        ui.text(text)
+                            .pos(lay.lx(cx), lay.ty(cy))
+                            .anchor(0.5, 0.5)
+                            .no_baseline()
+                            .size(sz)
+                            .color(color)
+                            .draw();
+                    }
+                    // ✓ 确认格（图形已在难度条里画好，这里只铺点击热区）
+                    self.course_add_btn.build(ui, t, lay.rect_lt(1867., 1002., 2122., 1108.), |_, _| {});
+                    // 右下播放键：直接复用谱面库原版播放键（ChartsView 已画好），这里只铺点击热区（点击开始课题）
+                    self.course_play_btn.build(ui, t, lay.rect_lt(2243., 1156., 2560., 1356.), |_, _| {});
+                    // 课题 HP 设置条（难度条下方、播放卡左侧）：HP 开关 / 血量上限档位 / 扣血条件
+                    // 样式沿用「本地 / 分类」同款黑色斜条（draw_local_bg），白字
+                    let hp_r = lay.rect_lt(1100., 1144., 1362., 1216.);
+                    let val_r = lay.rect_lt(1372., 1144., 1706., 1216.);
+                    let cond_r = lay.rect_lt(1716., 1144., 2090., 1216.);
+                    let hp_on = self.course_hp_on;
+                    self.course_hp_btn.build(ui, t, hp_r, |ui, _| {
+                        crate::charts_view::draw_local_bg(ui, hp_r);
+                        let txt = if hp_on { crate::tr!("HP 血量: 开") } else { crate::tr!("HP 血量: 关") };
+                        let sz = crate::charts_view::fit_text_size(ui, txt, lay.em(28.), 236. * lay.csx);
+                        ui.text(txt)
+                            .pos(hp_r.center().x, hp_r.center().y)
+                            .anchor(0.5, 0.5)
+                            .no_baseline()
+                            .size(sz)
+                            .color(WHITE)
+                            .draw();
+                    });
+                    let val_txt = {
+                        let hp_val = HP_MAX_OPTIONS[self.course_hp_idx.min(HP_MAX_OPTIONS.len() - 1)];
+                        let num = if hp_val.fract() == 0. { format!("{}", hp_val as i32) } else { format!("{hp_val}") };
+                        format!("{} {}", crate::tr!("血量上限"), num)
+                    };
+                    let cond_txt = match self.course_hp_lose {
+                        HpLoseCondition::BadOrMiss => crate::tr!("Bad/Miss 扣血"),
+                        HpLoseCondition::NonPerfect => crate::tr!("非Perfect 扣血"),
+                    };
+                    if hp_on {
+                        self.course_hp_val_btn.build(ui, t, val_r, |ui, _| {
+                            crate::charts_view::draw_local_bg(ui, val_r);
+                            let sz = crate::charts_view::fit_text_size(ui, &val_txt, lay.em(28.), 300. * lay.csx);
+                            ui.text(&val_txt)
+                                .pos(val_r.center().x, val_r.center().y)
+                                .anchor(0.5, 0.5)
+                                .no_baseline()
+                                .size(sz)
+                                .color(WHITE)
+                                .draw();
+                        });
+                        self.course_hp_cond_btn.build(ui, t, cond_r, |ui, _| {
+                            crate::charts_view::draw_local_bg(ui, cond_r);
+                            let sz = crate::charts_view::fit_text_size(ui, cond_txt, lay.em(28.), 340. * lay.csx);
+                            ui.text(cond_txt)
+                                .pos(cond_r.center().x, cond_r.center().y)
+                                .anchor(0.5, 0.5)
+                                .no_baseline()
+                                .size(sz)
+                                .color(WHITE)
+                                .draw();
+                        });
+                    } else {
+                        self.course_hp_val_btn.invalidate();
+                        self.course_hp_cond_btn.invalidate();
+                        crate::charts_view::draw_local_bg(ui, val_r);
+                        crate::charts_view::draw_local_bg(ui, cond_r);
+                        let sz = crate::charts_view::fit_text_size(ui, &val_txt, lay.em(28.), 300. * lay.csx);
+                        ui.text(&val_txt)
+                            .pos(val_r.center().x, val_r.center().y)
+                            .anchor(0.5, 0.5)
+                            .no_baseline()
+                            .size(sz)
+                            .color(semi_white(0.4))
+                            .draw();
+                        let sz = crate::charts_view::fit_text_size(ui, cond_txt, lay.em(28.), 340. * lay.csx);
+                        ui.text(cond_txt)
+                            .pos(cond_r.center().x, cond_r.center().y)
+                            .anchor(0.5, 0.5)
+                            .no_baseline()
+                            .size(sz)
+                            .color(semi_white(0.4))
+                            .draw();
+                    }
+                } else {
+                    self.course_undo_btn.invalidate();
+                    self.course_add_btn.invalidate();
+                    self.course_play_btn.invalidate();
+                    self.course_hp_btn.invalidate();
+                    self.course_hp_val_btn.invalidate();
+                    self.course_hp_cond_btn.invalidate();
+                }
+
+                // ===== 11) 分页（在线 / XC-SIM / PV服 列表；放在下方白色空白区）=====
+                if chosen != ChartListType::Local && chosen != ChartListType::Builtin {
+                    let total_page = self.total_page();
+                    let sz = lay.em(38.);
+                    let th = 0.08 * (sz - 0.04);
+                    let cx = lay.lx(1600.);
+                    let cy = lay.ty(1290.);
+                    let pr = ui
+                        .text(tl!("page", "current" => self.current_page + 1, "total" => total_page))
+                        .pos(cx, cy)
+                        .anchor(0.5, 0.5)
+                        .no_baseline()
+                        .size(sz)
+                        .color(Color::new(0.06, 0.06, 0.08, 1.))
+                        .draw();
+                    let gap = 0.025;
+                    let prev_page = tl!("prev-page");
+                    let next_page = tl!("next-page");
+                    let psz = 0.30;
+                    let prev_w = ui.text(prev_page.as_ref()).no_baseline().size(psz).measure().w;
+                    let next_w = ui.text(next_page.as_ref()).no_baseline().size(psz).measure().w;
+                    let bh = th * 2.2;
+                    let pad = 0.035;
+                    let pr_rect = Rect::new(pr.x - gap - prev_w - pad * 2., cy - bh * 0.5, prev_w + pad * 2., bh);
+                    self.prev_page_btn.render_text(ui, pr_rect, t, prev_page.as_ref(), psz, false);
+                    let nr_rect = Rect::new(pr.right() + gap, cy - bh * 0.5, next_w + pad * 2., bh);
+                    self.next_page_btn.render_text(ui, nr_rect, t, next_page.as_ref(), psz, false);
+                } else {
+                    self.prev_page_btn.invalidate();
+                    self.next_page_btn.invalidate();
+                }
+
+                // ===== 12) 列表切换菜单 =====
+                if self.need_show_tab_menu {
+                    self.need_show_tab_menu = false;
+                    self.tab_menu
+                        .set_auto_adjust(Some(ui.screen_rect().nonuniform_feather(-0.03, -0.05)));
+                    self.tab_menu.set_selected(self.tabs.selected_index());
+                    self.tab_menu.set_options(self.tabs.titles());
+                    self.tab_menu.set_bottom(false);
+                    self.tab_menu.show(ui, t, tab_menu_anchor);
                 }
             });
-        }
-        if chosen != ChartListType::Local && chosen != ChartListType::Builtin {
-            let total_page = self.total_page();
-            s.render_fader(ui, |ui| {
-                let cx = r.center().x;
-                let r = ui
-                    .text(tl!("page", "current" => self.current_page + 1, "total" => total_page))
-                    .pos(cx, r.bottom() + 0.034)
-                    .anchor(0.5, 0.)
-                    .no_baseline()
-                    .size(0.5)
-                    .draw();
-                let dist = 0.3;
-                let ft = 0.024;
-                let prev_page = tl!("prev-page");
-                let r = ui.text(prev_page.deref()).pos(cx - dist, r.y).anchor(0.5, 0.).size(0.5).measure();
-                self.prev_page_btn.render_text(ui, r.feather(ft), t, prev_page, 0.5, false);
-                let next_page = tl!("next-page");
-                let r = ui.text(next_page.deref()).pos(cx + dist, r.y).anchor(0.5, 0.).size(0.5).measure();
-                self.next_page_btn.render_text(ui, r.feather(ft), t, next_page, 0.5, false);
-            });
-        }
+        });
+
+        // ===== 弹出菜单 & 内置谱修改弹窗（原样保留）=====
         self.order_menu.render(ui, t, 1.);
         self.order_meta_menu.render(ui, t, 1.);
         if self.need_show_order_menu {
@@ -2652,6 +3939,7 @@ impl Page for LibraryPage {
             self.manage_fav_menu.show(ui, t, r);
         }
         self.manage_fav_menu.render(ui, t, 1.);
+        self.tab_menu.render(ui, t, 1.);
         self.tags.render(ui, t);
         self.rating.render(ui, t);
 
@@ -2671,7 +3959,7 @@ impl Page for LibraryPage {
 
             // 关闭按钮
             let close_r = Rect::new(dr.right() - 0.08, dr.y + 0.02, 0.06, 0.06);
-            self.modify_close_btn.render_shadow(ui, close_r, t, |ui, _| {
+            self.modify_close_btn.build(ui, t, close_r, |ui, _| {
                 ui.fill_path(&close_r.rounded(0.015), semi_black(0.4));
                 ui.text("✕")
                     .pos(close_r.center().x, close_r.center().y)
@@ -2691,7 +3979,7 @@ impl Page for LibraryPage {
                 .size(0.4)
                 .draw();
             let input_r = Rect::new(dr.right() - 0.3, y - 0.01, 0.24, 0.07);
-            self.modify_aspect_btn.render_shadow(ui, input_r, t, |ui, _| {
+            self.modify_aspect_btn.build(ui, t, input_r, |ui, _| {
                 ui.fill_path(&input_r.rounded(0.01), semi_black(0.5));
                 ui.text(&self.modify_aspect)
                     .pos(input_r.center().x, input_r.center().y)
@@ -2720,6 +4008,10 @@ impl Page for LibraryPage {
     fn render_top(&mut self, ui: &mut Ui, s: &mut SharedState) -> Result<()> {
         let t = s.t;
         self.tabs.selected_mut().view.render_top(ui, t);
+        // 内嵌详情浮层（song.rs 的菜单 / 侧栏 / 弹窗 / 渲染设置）：画在本页所有 UI 之上
+        if let Some(song) = &mut self.song_overlay {
+            song.embed_render(ui, t, s.rt, self.tool_menu_rect)?;
+        }
         if self.sync_fav_task.is_some() {
             ui.full_loading_simple(t);
         }
@@ -2749,6 +4041,9 @@ impl Page for LibraryPage {
     }
 
     fn next_scene(&mut self, s: &mut SharedState) -> NextScene {
+        if let Some(scene) = self.pending_scene.take() {
+            return scene;
+        }
         if let Some(page) = &mut self.challenge_launcher {
             // 第一局必须是 Overlay：让谱面库留在场景栈底，结算 Pop 才能回来。
             return match page.next_scene(s) {

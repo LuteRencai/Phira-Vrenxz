@@ -443,7 +443,13 @@ pub(crate) fn draw_layer_at(res: &mut Resource, aspect: f32, zones: &[Zone], tim
         if !disabled {
             frame.touch.update_fingers(touches, time);
         }
-        let hover = !disabled && frame.touch.visible();
+        // [移动端噪域白屏] iOS/Android 的 GLES 驱动对 hover 专用材质（运行时
+        // _TouchPosCount>0 + 动态下标 uniform 数组循环 + mediump 数学）会把整屏
+        // 冲成白色（iPad 录屏实证：谱面 50.0–50.65s 噪域激活期间手指按住屏幕时
+        // 全屏发白；桌面强制同状态则不白）。hover 只是噪域上的手指光斑装饰，
+        // 移动端直接走与桌面一致的常规材质（材质 1，_TouchPosCount 常量 0），
+        // 噪域本体/遮罩/合成完全不受影响。
+        let hover = !disabled && frame.touch.visible() && !cfg!(any(target_os = "ios", target_os = "android"));
         if !hover {
             // render_displaced 重建时已经统计过「有无内容」，不必每帧再整张扫两遍。
             if !frame.masks.has_content {

@@ -1,6 +1,6 @@
 tip-count = 149
 
-crash-title = 哇!你的PhiLie崩溃啦!看来error先生愤怒了呢
+crash-title = 哇!你的Phira-Vrenxz崩溃啦!看来error先生愤怒了呢
 crash-error-code = 错误代码:{ $code }
 crash-suggest-restart = 建议：重启游戏
 crash-complain = 投诉

@@ -243,6 +243,8 @@ impl Backdrop {
                     ("uAspect".to_owned(), UniformType::Float1),
                     // 0 = 正常青蓝辉光，1 = 封禁状态下的红色辉光
                     ("uBan".to_owned(), UniformType::Float1),
+                    // 0 = 主页模式（右侧半圆黑场 + 右侧 TriGrid）；1 = 铺满全屏模式（选谱页背景，无黑场）
+                    ("uFull".to_owned(), UniformType::Float1),
                 ],
                 textures: vec!["uTex".to_owned()],
                 ..Default::default()
@@ -296,6 +298,30 @@ impl Backdrop {
         self.draw_dome(ui, time, alpha);
     }
 
+    /// 选谱页背景用：把穹顶（TriGrid + 辉光）铺满整屏（不裁成右侧半圆），也不画飘动粒子
+    pub fn draw_dome_full(&self, ui: &mut Ui, time: f32, alpha: f32) {
+        if alpha <= 0.001 {
+            return;
+        }
+        let top = ui.top;
+        let full = Rect::new(-1., -top, 2., 2. * top);
+        self.ensure();
+        if let Some(m) = &*self.material.borrow() {
+            if let Some(tg) = tri_grid() {
+                m.set_texture("uTex", *tg);
+            }
+            m.set_uniform("t", time.rem_euclid(TRI_PERIOD));
+            m.set_uniform("uAlpha", alpha);
+            m.set_uniform("uAspect", full.w / full.h);
+            m.set_uniform("uBan", if crate::ban::is_banned() { 1.0f32 } else { 0.0f32 });
+            m.set_uniform("uFull", 1.0f32);
+            let r = ui.rect_to_global(full);
+            gl_use_material(*m);
+            draw_rectangle(r.x, r.y, r.w, r.h, WHITE);
+            gl_use_default_material();
+        }
+    }
+
     /// 只绘制穹顶/右侧黑场/TriGrid/粒子，用于视频背景之上。
     pub fn draw_dome(&self, ui: &mut Ui, time: f32, alpha: f32) {
         let top = ui.top;
@@ -309,6 +335,7 @@ impl Backdrop {
             m.set_uniform("t", time.rem_euclid(TRI_PERIOD));
             m.set_uniform("uAlpha", alpha);
             m.set_uniform("uAspect", full.w / full.h);
+            m.set_uniform("uFull", 0.0f32);
             // 设备被封禁时，穹顶辉光整体转红
             m.set_uniform("uBan", if crate::ban::is_banned() { 1.0f32 } else { 0.0f32 });
             let r = ui.rect_to_global(full);
@@ -474,6 +501,7 @@ uniform float t;
 uniform float uAlpha;
 uniform float uAspect;
 uniform float uBan;
+uniform float uFull;
 
 void main() {
     // ---- TriGrid：斜切 + 平铺 + 时间脉冲 ----
@@ -501,6 +529,15 @@ void main() {
         vec3(1.0, 1.0, 1.0) * 0.4 * tc.r * gridTint +
         glowA * 0.1 * tc.b * (p * 2.0) * glowBoost +
         glowB * (0.71 * tc.g * (p * 5.0) * glowBoost);
+    // 铺满全屏模式（选谱页背景）：不裁右半侧、不画半圆黑场，整屏叠 TriGrid + 辉光
+    if (uFull > 0.5) {
+        float lum = tri.r + tri.g + tri.b;
+        vec3 rgb = tri * 1.15;
+        float a = clamp(lum * 0.55, 0.0, 1.0) * uAlpha;
+        gl_FragColor = vec4(rgb, a);
+        return;
+    }
+
     // 右侧更强、左侧几乎看不见
     tri *= mix(0.18, 1.0, smoothstep(0.15, 0.62, uv.x));
 

@@ -287,6 +287,15 @@ fn slot_hwnd(id: &'static str) -> Option<Handle> {
     let g = INPUTS.lock().ok()?;
     g.as_ref().and_then(|it| it.slots.get(id)).map(|it| it.h)
 }
+
+/// 该字段的系统输入点当前是否真的握着键盘焦点。
+/// 拿不到焦点时调用方应退回游戏自己的字符输入，而不是把按键全丢掉。
+pub fn is_focused(id: &'static str) -> bool {
+    match slot_hwnd(id) {
+        Some(h) => unsafe { GetFocus() == h },
+        None => false,
+    }
+}
 static FRAME_HAS_INPUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// 对话框（"dialog"/"dialog_multi"）当前是否占着键盘。开着的时候，页面自己在渲染里
 /// 调 begin_frame/end_frame 也不能把焦点抢回去。
