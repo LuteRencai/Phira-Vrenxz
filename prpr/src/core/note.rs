@@ -5,10 +5,44 @@ pub use crate::{
     parse::RPE_HEIGHT,
 };
 use macroquad::prelude::*;
+use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 
 const HOLD_PARTICLE_INTERVAL: f64 = 0.15;
 pub(crate) const FADEOUT_TIME: f64 = 0.16;
 const BAD_TIME: f64 = 0.5;
+
+/// 插件 API v5 `hold.render` 支持的长条渲染布局。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum HoldRenderLayout {
+    Default,
+    /// Percy：把长条尾端（连同条身终点）沿下落方向提前 `tail_offset` 个完整音符宽度显示。
+    Percy,
+}
+
+static HOLD_RENDER_LAYOUT: AtomicU8 = AtomicU8::new(0);
+static HOLD_RENDER_TAIL_OFFSET_BITS: AtomicU32 = AtomicU32::new(0);
+
+pub fn set_hold_render_config(layout: HoldRenderLayout, tail_offset: f32) {
+    let offset = if tail_offset.is_finite() { tail_offset.max(0.0) } else { 0.0 };
+    HOLD_RENDER_LAYOUT.store(
+        match layout {
+            HoldRenderLayout::Default => 0,
+            HoldRenderLayout::Percy => 1,
+        },
+        Ordering::Relaxed,
+    );
+    HOLD_RENDER_TAIL_OFFSET_BITS.store(offset.to_bits(), Ordering::Relaxed);
+}
+
+#[inline]
+fn hold_render_config() -> (HoldRenderLayout, f32) {
+    let layout = if HOLD_RENDER_LAYOUT.load(Ordering::Relaxed) == 1 {
+        HoldRenderLayout::Percy
+    } else {
+        HoldRenderLayout::Default
+    };
+    (layout, f32::from_bits(HOLD_RENDER_TAIL_OFFSET_BITS.load(Ordering::Relaxed)))
+}
 
 #[derive(Clone, Debug)]
 pub enum NoteKind {
@@ -308,7 +342,12 @@ impl Note {
 
                     let h = if self.time <= res.time { line_height } else { height };
                     let bottom = (h - line_height) as f32;
-                    let top = (end_height - line_height) as f32;
+                    let mut top = (end_height - line_height) as f32;
+                    let (hold_layout, tail_offset) = hold_render_config();
+                    if hold_layout == HoldRenderLayout::Percy {
+                        // tail_offset 以完整音符宽度（2 * scale）为 1 个单位
+                        top = (top - tail_offset * scale * 2.).max(bottom);
+                    }
                     let tex = &style.hold;
                     let ratio = style.hold_ratio();
 
@@ -837,7 +876,12 @@ pub(crate) fn note_render(note: &Note, g: &mut Geo, cfg: &mut NoteRenderCfg) {
 
                 let h = if note.time <= frame.time { line_height } else { height };
                 let bottom = (h - line_height) as f32;
-                let top = (end_height - line_height) as f32;
+                let mut top = (end_height - line_height) as f32;
+                let (hold_layout, tail_offset) = hold_render_config();
+                if hold_layout == HoldRenderLayout::Percy {
+                    // tail_offset 以完整音符宽度（2 * scale）为 1 个单位
+                    top = (top - tail_offset * scale * 2.).max(bottom);
+                }
                 let ratio = style.hold_ratio();
 
                 draw_tex_g(

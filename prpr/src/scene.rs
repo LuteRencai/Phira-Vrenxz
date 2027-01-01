@@ -1529,6 +1529,12 @@ pub trait Scene {
     }
     fn update(&mut self, tm: &mut TimeManager) -> Result<()>;
     fn render(&mut self, tm: &mut TimeManager, ui: &mut Ui) -> Result<()>;
+    /// 作为 Overlay 压在上一场景上时的「斜切擦除」入场：
+    /// 返回 `Some((进度 0..1, 斜边斜率 dx/dy, 整屏贴图))`，Main 会先画下面那个场景，
+    /// 再把这张贴图按斜切擦除的范围盖上去（自己画进离屏 RenderTarget 时用）。
+    fn wipe_overlay(&self) -> Option<(f32, f32, Texture2D)> {
+        None
+    }
     fn next_scene(&mut self, _tm: &mut TimeManager) -> NextScene {
         NextScene::None
     }
@@ -1726,7 +1732,9 @@ impl Main {
             DIALOG.with(|it| -> Result<()> {
                 let mut index = 1;
                 touches.retain_mut(|touch| {
-                    let t = self.last_update_time + (index + 1) as f64 * delta;
+                    // 触点时间必须落在上一帧到当前帧之间；以前用 (index + 1) 会算出
+                    // 比 now 还大的未来时间，按钮/回放条按时间判断时容易错位或延迟。
+                    let t = self.last_update_time + index as f64 * delta;
                     index += 1;
                     let mut guard = it.borrow_mut();
                     if let Some(dialog) = guard.as_mut() {
@@ -1826,7 +1834,24 @@ impl Main {
         }
         let mut ui = Ui::new(painter, self.viewport);
         ui.set_touches(self.touches.take().unwrap_or_default());
-        ui.scope(|ui| self.scenes.last_mut().unwrap().render(&mut self.tm, ui))?;
+        // 新场景以「斜切擦除」压在上一场景上：先画下面那层，再把新场景合成上去。
+        let n = self.scenes.len();
+        let pre_wipe = if n >= 2 { self.scenes[n - 1].wipe_overlay() } else { None };
+        if pre_wipe.is_some() {
+            let (below, top) = self.scenes.split_at_mut(n - 1);
+            ui.scope(|ui| below[n - 2].render(&mut self.tm, ui))?;
+            ui.scope(|ui| top[0].render(&mut self.tm, ui))?;
+            // 只看渲染后的最新进度（本帧可能刚好走到 1，已直接画到屏幕）
+            if let Some((p, slant, tex)) = self.scenes.last().map(|it| it.wipe_overlay()).unwrap_or(None) {
+                // set_default_camera 会把上面排队的离屏绘制冲进 RenderTarget
+                set_default_camera();
+                draw_wipe_overlay(tex, p, slant);
+                // set_camera 会在切相机前把合成网格刷到屏幕，同时把相机恢复成 ui.camera()
+                set_camera(&ui.camera());
+            }
+        } else {
+            ui.scope(|ui| self.scenes.last_mut().unwrap().render(&mut self.tm, ui))?;
+        }
         draw_fps_overlay(&mut ui);
         GLOBAL_OVERLAY.with(|f| { if let Some(f) = *f.borrow() { f(&mut ui); } });
         if let Some(pos) = crate::gamepad::cursor_pos() {
@@ -1997,6 +2022,67 @@ pub fn draw_transition_loading(ui: &mut Ui, art: Option<&SafeTexture>, time: f32
             .color(Color::new(0., 0., 0., text_a))
             .draw();
     });
+}
+
+/// 把离屏渲染好的新场景贴图，按官方那种「左→右斜切擦除」的形状盖到屏幕上。
+/// `p` 是 0..1 的进度；`slant` 是斜边的 dx/dy（斜边 "/"，上端比下端更靠右，单位屏幕像素）。
+/// 调用前必须用默认相机（屏幕像素坐标，y 向下），调用后贴图仍在 quad_gl 队列里等下一次切相机再刷。
+fn draw_wipe_overlay(tex: Texture2D, p: f32, slant: f32) {
+    let w = screen_width();
+    let h = screen_height();
+    if w <= 0. || h <= 0. || slant <= 0. {
+        return;
+    }
+    // 斜边在屏幕底部的 x：p=0 时整条边都在屏幕左边，p=1 时整条边都在屏幕右边
+    let xb = -slant * h + p.clamp(0., 1.) * (w + slant * h);
+    let xt = xb + slant * h;
+    if xt <= 0. {
+        return;
+    }
+    let mut verts: Vec<macroquad::models::Vertex> = Vec::with_capacity(4);
+    let mut idx: Vec<u16> = Vec::with_capacity(6);
+    let mut add = |x: f32, y: f32| -> u16 {
+        let x = x.clamp(0., w);
+        let y = y.clamp(0., h);
+        // RenderTarget 纹理在 GL 里是上下颠倒的，屏幕顶（y=0）对应 v=1
+        verts.push(macroquad::models::Vertex {
+            position: vec3(x, y, 0.),
+            uv: vec2(x / w, 1. - y / h),
+            color: WHITE,
+        });
+        (verts.len() - 1) as u16
+    };
+    if xb >= w {
+        // 已经铺满整屏
+        let a = add(0., 0.);
+        let b = add(w, 0.);
+        let c = add(w, h);
+        let d = add(0., h);
+        idx.extend_from_slice(&[a, b, c, a, c, d]);
+    } else if xb <= 0. {
+        // 斜边只在上半部分入屏：可见区域是个三角形
+        let x_top = xt.min(w);
+        let y_cross = (h + xb / slant).clamp(0., h);
+        if x_top <= 0. || y_cross <= 0. {
+            return;
+        }
+        let a = add(0., 0.);
+        let b = add(x_top, 0.);
+        let c = add(0., y_cross);
+        idx.extend_from_slice(&[a, b, c]);
+    } else {
+        // 常规：左边一整条 + 右上被斜边切掉一块的四边形
+        let x_top = xt.min(w);
+        let a = add(0., 0.);
+        let b = add(x_top, 0.);
+        let c = add(xb, h);
+        let d = add(0., h);
+        idx.extend_from_slice(&[a, b, c, a, c, d]);
+    }
+    let gl = unsafe { get_internal_gl() }.quad_gl;
+    gl.texture(Some(tex));
+    gl.draw_mode(DrawMode::Triangles);
+    gl.geometry(&verts, &idx);
 }
 
 pub(crate) fn draw_background(tex: Texture2D) {

@@ -1120,10 +1120,12 @@ impl<'a> Ui<'a> {
         let igl = unsafe { get_internal_gl() };
         let gl = igl.quad_gl;
         let rect = self.rect_to_global(rect);
-        let vp = get_viewport();
+        // 用 Ui 自己的坐标视口（离屏渲染时是渲染目标尺寸），不要用隐藏窗口的 get_viewport，
+        // 否则 1920x1080 离屏画面会被 640x360 的窗口尺寸剪成只露上三分之一。
+        let vp = self.viewport;
         let pt = (
             vp.0 as f32 + (rect.x + 1.) / 2. * vp.2 as f32,
-            (screen_height() - (vp.1 + vp.3) as f32) + (rect.y * vp.2 as f32 / vp.3 as f32 + 1.) / 2. * vp.3 as f32,
+            vp.1 as f32 + (rect.y * vp.2 as f32 / vp.3 as f32 + 1.) / 2. * vp.3 as f32,
         );
 
         let old = self.scissor;

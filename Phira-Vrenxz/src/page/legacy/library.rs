@@ -536,6 +536,7 @@ impl LibraryPage {
                                 }
                             })),
                             loaded: Arc::default(),
+                            blur_task: None,
                             load_time: f32::NAN,
                         }
                     } else {

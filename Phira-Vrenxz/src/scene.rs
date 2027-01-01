@@ -57,18 +57,18 @@ pub fn take_debug_ending() -> bool {
 pub(crate) mod event;
 pub use event::EventScene;
 
-mod main;
+pub(crate) mod main;
 pub use main::{
     home_background_index, MainScene, BACKGROUND_UPDATED, BGM_VOLUME_UPDATED, BUILTIN_HOME_BACKGROUNDS,
     HOME_BGM_SUSPEND, HOME_VIDEO_UPDATED,
 };
 
 pub(crate) mod song;
-pub use song::{compress_folder, create_music, with_effects, Downloading, SongScene, SongTool, RECORD_ID, LAST_MP_FINISH};
+pub use song::{compress_folder, create_music, with_effects, Downloading, OfficialVideos, SongScene, SongTool, RECORD_ID, LAST_MP_FINISH};
 #[cfg(feature = "video")]
 mod unlock;
 #[cfg(feature = "video")]
-pub use unlock::UnlockScene;
+pub use unlock::{DsUnlockScene, UnlockScene};
 
 mod profile;
 pub use profile::ProfileScene;
@@ -260,6 +260,45 @@ pub(crate) fn builtin_level_zip_present() -> bool {
     builtin_level_zip_in(&assets_root()).is_some()
 }
 
+/// 已经解密的 Level.zip 内存缓存（不落盘，避免在磁盘上留下明文副本）。
+/// 记录 path/大小/修改时间，资源更新后自动失效重新解密。
+static DECRYPTED_LEVEL_ZIP: Lazy<Mutex<Option<(PathBuf, u64, Option<std::time::SystemTime>, Arc<Vec<u8>>)>>> =
+    Lazy::new(|| Mutex::new(None));
+
+fn load_decrypted_level_zip(path: &Path) -> Result<Arc<Vec<u8>>> {
+    let meta = std::fs::metadata(path).with_context(|| format!("read metadata {}", path.display()))?;
+    let len = meta.len();
+    let mtime = meta.modified().ok();
+    let mut guard = DECRYPTED_LEVEL_ZIP.lock().unwrap();
+    if let Some((p, l, t, data)) = guard.as_ref() {
+        if p == path && *l == len && *t == mtime {
+            return Ok(data.clone());
+        }
+    }
+    let data = std::fs::read(path).with_context(|| format!("read encrypted level pack {}", path.display()))?;
+    let plain = prpr::pack::decrypt_pack(&data)
+        .with_context(|| format!("decrypt builtin level pack {}", path.display()))?;
+    let shared = Arc::new(plain);
+    *guard = Some((path.to_path_buf(), len, mtime, shared.clone()));
+    Ok(shared)
+}
+
+/// 打开某个内置谱面包路径：PVX1 密文在内存中解密（全局缓存一份明文），
+/// 明文 zip（旧版本兼容）照旧直接打开。
+pub(crate) fn open_builtin_level_zip_path(path: &Path) -> Result<fs::ZipFileSystem> {
+    use std::io::Read;
+    let mut magic = [0u8; 4];
+    let mut file = File::open(path).with_context(|| format!("无法打开内置谱面包 {}", path.display()))?;
+    let n = file.read(&mut magic).unwrap_or(0);
+    drop(file);
+    if n == 4 && prpr::pack::is_encrypted_pack(&magic) {
+        let shared = load_decrypted_level_zip(path)?;
+        return fs::ZipFileSystem::from_shared(shared)
+            .with_context(|| format!("无法解析内置谱面包 {}", path.display()));
+    }
+    fs::ZipFileSystem::open(path).with_context(|| format!("无法打开内置谱面包 {}", path.display()))
+}
+
 /// 打开内置谱面包的 zip 文件系统（惰性读文件，只载入中央目录）。
 pub(crate) fn open_builtin_level_zip() -> Result<fs::ZipFileSystem> {
     let assets_dir = assets_root();
@@ -273,7 +312,7 @@ pub(crate) fn open_builtin_level_zip() -> Result<fs::ZipFileSystem> {
                 .join(" / ")
         )
     })?;
-    fs::ZipFileSystem::open(&path).with_context(|| format!("无法打开内置谱面包 {}", path.display()))
+    open_builtin_level_zip_path(&path)
 }
 
 pub fn confirm_dialog(title: impl Into<String>, content: impl Into<String>, res: Arc<AtomicBool>) {

@@ -27,6 +27,20 @@ pub fn shader_source(name: &str) -> Option<&'static str> {
             include_str!("shaders/official/official_dimension_slash.glsl")
         }
         "official_vignette_plus" => include_str!("shaders/official/official_vignette_plus.glsl"),
+        "official_esc" => include_str!("shaders/official/official_esc.glsl"),
+        "official_light_band" => include_str!("shaders/official/official_light_band.glsl"),
+        "official_simple_vignette" => {
+            include_str!("shaders/official/official_simple_vignette.glsl")
+        }
+        "official_bloom_lum" => include_str!("shaders/official/official_bloom_lum.glsl"),
+        "official_bloom_down" => include_str!("shaders/official/official_bloom_down.glsl"),
+        "official_bloom_up" => include_str!("shaders/official/official_bloom_up.glsl"),
+        "official_bloom_composite" => {
+            include_str!("shaders/official/official_bloom_composite.glsl")
+        }
+        "official_vignette_noise" => {
+            include_str!("shaders/official/official_vignette_noise.glsl")
+        }
         _ => return None,
     })
 }

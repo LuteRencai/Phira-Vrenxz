@@ -234,6 +234,40 @@ pub struct Data {
     /// 主页角色（None = 不显示角色，默认无角色）
     #[serde(default)]
     pub character: Option<crate::character::Character>,
+
+    /// 章节页「创建章节」：用户自建章节（章节名 + 成员谱面的本地路径 `data.charts[].local_path`）
+    #[serde(default)]
+    pub user_chapters: Vec<UserChapter>,
+}
+
+/// 章节页自建章节（「创建章节」卡创建，持久化在 data 里）
+#[derive(Clone, Serialize, Deserialize, Debug)]
+pub struct UserChapter {
+    pub name: String,
+    /// 成员谱面的 `local_path`（download/{id}、自定义导入目录等）；创建后不可增删/修改（只读锁定）
+    pub charts: Vec<String>,
+    /// 章节简介（高级设置；为空则不显示）
+    #[serde(default)]
+    pub desc: String,
+    /// 章节封面（高级设置）：`None` = 从成员谱面里随机抽一张；`Some(local_path)` = 固定用该成员谱面的曲绘
+    #[serde(default)]
+    pub cover: Option<String>,
+    /// 章节级游玩限制（高级设置）：章节内开局时强制套用的 HP 血量模式；
+    /// 只在本章节视图开局时生效，不改写谱面自己的 `LocalChart::hp` 数据
+    #[serde(default)]
+    pub hp: HpMode,
+}
+
+impl UserChapter {
+    pub fn new(name: String, charts: Vec<String>) -> Self {
+        Self {
+            name,
+            charts,
+            desc: String::new(),
+            cover: None,
+            hp: HpMode::Off,
+        }
+    }
 }
 
 impl Default for Data {
@@ -279,6 +313,7 @@ impl Default for Data {
             xcsim_download_url: None,
             disabled_plugins: Vec::new(),
             character: None,
+            user_chapters: Vec::new(),
         }
     }
 }

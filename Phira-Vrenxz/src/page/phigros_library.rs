@@ -17,9 +17,10 @@ use std::{borrow::Cow, collections::HashMap, path::PathBuf};
 
 
 fn load_ui_icon(name: &str) -> Option<SafeTexture> {
-    // 原 WebView 课题界面已移除，图标改放 assets/ui_icons（不再引用 assets/challenge_web）
-    let path = std::path::Path::new("assets/ui_icons").join(name);
-    let bytes = std::fs::read(path).ok()?;
+    // 这些 ui_icons 已移入 Resources/ 并加密内嵌，优先用内嵌密文资源包，旧目录存在时兜底读盘。
+    let bytes = prpr::pack::resource(&format!("ui_icons/{name}"))
+        .map(|it| it.to_vec())
+        .or_else(|| std::fs::read(std::path::Path::new("assets/ui_icons").join(name)).ok())?;
     let img = image::load_from_memory(&bytes).ok()?.to_rgba8();
     let (w, h) = img.dimensions();
     Some(Texture2D::from_rgba8(w as u16, h as u16, &img).into())

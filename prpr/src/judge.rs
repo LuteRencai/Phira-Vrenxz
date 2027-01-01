@@ -121,21 +121,29 @@ impl FlickTracker {
     }
 
     pub fn push(&mut self, time: f32, position: Point) {
+        let dt = time - self.last_time;
+        // 同一毫秒内的多个采样点 / 重复时间戳不能拿来做速度判定：dt <= 0 会算出
+        // inf/NaN，Flick 就会时灵时不灵。等下一个有效时间戳再算。
+        if !(dt > 1e-4) {
+            return;
+        }
         let delta = position - self.last_point;
         self.last_point = position;
-        if let Some(last_delta) = &self.last_delta {
-            let dt = time - self.last_time;
-            let speed = delta.dot(last_delta) / dt;
+        self.last_time = time;
+        let dist = delta.magnitude();
+        if dist <= 1e-5 {
+            return;
+        }
+        if let Some(last_delta) = self.last_delta {
+            let speed = delta.dot(&last_delta) / dt;
             if speed < self.threshold {
                 self.stopped = true;
             }
             if self.stopped && !self.flicked {
-                self.flicked = delta.magnitude() / dt >= self.threshold * 2.;
+                self.flicked = dist / dt >= self.threshold * 2.;
             }
-
         }
         self.last_delta = Some(delta.normalize());
-        self.last_time = time;
     }
 }
 
@@ -877,8 +885,12 @@ impl Judge {
             fn to_local(Vec2 { x, y }: Vec2) -> Point {
                 Point::new(x / screen_width() * 2. - 1., y / screen_height() * 2. - 1.)
             }
-            let delta = (t / spd - self.last_time) / (events.len() + 1) as f64;
-            let mut t = self.last_time;
+            // 触摸事件必须按各自的真实事件时间戳处理。以前把一帧里所有事件均分到
+            // 上一帧和这一帧之间：高采样率 / 多指时所有点挤进十几毫秒里，Flick 速度
+            // 算不准；同一帧里 Started→Moved→Ended 的轻点还会被宏quad 持久触摸表里
+            // 的最终位置/抬起时间覆盖，判定直接晚半帧到一帧。
+            let mut started_this_frame = HashSet::new();
+            let frame_real = t / spd;
             for Touch {
                 id,
                 phase,
@@ -886,29 +898,79 @@ impl Judge {
                 time,
             } in events.into_iter()
             {
-                t += delta;
-                let t = t as f32;
+                // 事件时间戳（系统 uptime）换算到 gameplay 的 real time。
+                // clamp 一次防止个别平台时钟基准不一致时算出离谱的判定时间。
+                let event_real = if time.is_finite() && time > 0. {
+                    let age = (uptime - time).clamp(0., 0.25);
+                    frame_real - age
+                } else {
+                    frame_real
+                };
+                let event_t = event_real as f32;
                 let p = to_local(p);
                 match phase {
                     TouchPhase::Started => {
-                        self.trackers.insert(id, FlickTracker::new(res.dpi, t, p));
-                        touches
-                            .entry(id)
-                            .or_insert_with(|| Touch {
+                        self.trackers.insert(id, FlickTracker::new(res.dpi, event_t, p));
+                        started_this_frame.insert(id);
+                        // 直接覆盖：点击必须用「按下」那一刻的位置和时间，
+                        // 不能被同帧稍后的 Moved/Ended 覆盖成抬起时刻。
+                        touches.insert(
+                            id,
+                            Touch {
                                 id,
                                 phase: TouchPhase::Started,
                                 position: vec2(p.x, p.y),
-                                time,
-                            })
-                            .phase = TouchPhase::Started;
+                                time: if time.is_finite() { time } else { f64::NEG_INFINITY },
+                            },
+                        );
                     }
                     TouchPhase::Moved | TouchPhase::Stationary => {
                         if let Some(tracker) = self.trackers.get_mut(&id) {
-                            tracker.push(t, p);
+                            tracker.push(event_t, p);
+                        }
+                        if let Some(touch) = touches.get_mut(&id) {
+                            // 本帧刚按下的手指保留按下位置/时间作为点击判定；
+                            // 之前就按住的手指更新到最新位置和事件时间。
+                            if touch.phase != TouchPhase::Started {
+                                touch.position = vec2(p.x, p.y);
+                                if time.is_finite() {
+                                    touch.time = time;
+                                }
+                            }
+                        } else {
+                            touches.insert(
+                                id,
+                                Touch {
+                                    id,
+                                    phase,
+                                    position: vec2(p.x, p.y),
+                                    time: if time.is_finite() { time } else { f64::NEG_INFINITY },
+                                },
+                            );
                         }
                     }
                     TouchPhase::Ended | TouchPhase::Cancelled => {
                         self.trackers.remove(&id);
+                        // 同一帧内的快速轻点：保留 Started 状态让这次点击能被判到。
+                        if !started_this_frame.contains(&id) {
+                            if let Some(touch) = touches.get_mut(&id) {
+                                touch.phase = phase;
+                                touch.position = vec2(p.x, p.y);
+                                if time.is_finite() {
+                                    touch.time = time;
+                                }
+                            } else {
+                                touches.insert(
+                                    id,
+                                    Touch {
+                                        id,
+                                        phase,
+                                        position: vec2(p.x, p.y),
+                                        time: if time.is_finite() { time } else { f64::NEG_INFINITY },
+                                    },
+                                );
+                            }
+                        }
                     }
                 }
             }
@@ -919,7 +981,8 @@ impl Judge {
                 it.time = if it.time.is_infinite() {
                     f64::NEG_INFINITY
                 } else {
-                    t - (uptime - it.time) * spd
+                    let age = (uptime - it.time).clamp(0., 0.25);
+                    t - age * spd
                 };
                 it
             })
@@ -1131,7 +1194,6 @@ impl Judge {
                     if dt <= limit_good || matches!(note.kind, NoteKind::Hold { .. }) {
                         match note.kind {
                             NoteKind::Click => {
-                                eprintln!("[DBG] CLICK_TAP t={:.3} line={} id={} note_t={:.3}", t, line_id, id, note.time);
                                 note.judge = JudgeStatus::Judged;
                                 judgements.push((if dt <= limit_perfect { Judgement::Perfect } else { Judgement::Good }, line_id, id, Some(t)));
                             }
@@ -1512,7 +1574,7 @@ impl Handler {
                 id: button_to_id(MouseButton::Left),
                 phase: TouchPhase::Moved,
                 position: mouse_position().into(),
-                time: f64::NEG_INFINITY,
+                time: get_uptime(),
             });
         }
     }
@@ -1550,7 +1612,7 @@ impl EventHandler for Handler {
             id: button_to_id(button),
             phase: TouchPhase::Started,
             position: vec2(x, y),
-            time: f64::NEG_INFINITY,
+            time: get_uptime(),
         });
     }
 
@@ -1559,7 +1621,7 @@ impl EventHandler for Handler {
             id: button_to_id(button),
             phase: TouchPhase::Ended,
             position: vec2(x, y),
-            time: f64::NEG_INFINITY,
+            time: get_uptime(),
         });
     }
 

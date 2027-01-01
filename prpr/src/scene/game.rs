@@ -509,6 +509,16 @@ pub struct GameScene {
     chart_format: ChartFormat,
     info_offset: f32,
     effects: Vec<Effect>,
+    /// 官方第九章异象：hideHud 的谱面游玩时隐藏 HUD
+    official_hide_hud: bool,
+    /// 官方第九章异象：独立场景对象（Message 的 kaleido/粒子、Desultory Signals 的网格）
+    official_message: Option<crate::core::official_effects::MessageObjects>,
+    official_desultory: Option<crate::core::official_effects::DesultoryObjects>,
+    official_objects: crate::core::official_objects::OfficialObjectRenderer,
+    /// Ametrine 挑战暗角状态（Bad/Miss 锁死暗角）
+    official_ametrine: Option<crate::core::official_effects::AmetrineState>,
+    official_hit_generation: u64,
+    official_hit_seen: usize,
 
     first_in: bool,
     exercise_range: Range<f64>,
@@ -789,6 +799,38 @@ impl GameScene {
             chart.extra.effects.clear();
             chart.extra.global_effects.clear();
         }
+        // 官方第九章二期异象：按官服谱面 MD5 白名单匹配并挂载官方后处理链（不依赖 extra.json）。
+        let mut official_hide_hud = false;
+        let mut official_ametrine = None;
+        let mut official_message = None;
+        let mut official_desultory = None;
+        if chart_format == ChartFormat::Pgr
+            && !hud_preview
+            && !config.mods.contains(Mods::NO_SHADER)
+            && config.official_effects
+        {
+            if let Some(official) = crate::core::official_effects::for_chart(&chart_bytes) {
+                let crate::core::official_effects::OfficialEffect {
+                    effects: off_effects,
+                    hide_hud,
+                    ametrine,
+                    objects,
+                    ..
+                } = official;
+                chart.extra.effects.extend(off_effects);
+                official_hide_hud = hide_hud;
+                official_ametrine = ametrine;
+                match objects {
+                    crate::core::official_effects::OfficialObjects::Message(msg) => {
+                        official_message = Some(msg);
+                    }
+                    crate::core::official_effects::OfficialObjects::DesultorySignals(ds) => {
+                        official_desultory = Some(ds);
+                    }
+                    crate::core::official_effects::OfficialObjects::None => {}
+                }
+            }
+        }
         let mut effects = std::mem::take(&mut chart.extra.global_effects);
         chart.extra.effects.append(&mut effects);
         if config.fxaa {
@@ -1004,6 +1046,13 @@ impl GameScene {
             chart_bytes,
             chart_format,
             effects,
+            official_hide_hud,
+            official_message,
+            official_desultory,
+            official_objects: crate::core::official_objects::OfficialObjectRenderer::new(),
+            official_ametrine,
+            official_hit_generation: 0,
+            official_hit_seen: 0,
             info_offset,
 
             first_in: false,
@@ -1712,7 +1761,7 @@ impl GameScene {
                 )
             };
             if res.config.show_watermark {
-                let wm_label = format!("Phira-Vrenxz v{}", "1.3.32Pro");
+                let wm_label = format!("Phira-Vrenxz v{}", "1.3.33Pro");
                 ui.text(&wm_label)
                     .pos(pause_center.x + 0.08 + wdx, pause_center.y + wdy)
                     .anchor(0., 0.5)
@@ -1723,7 +1772,7 @@ impl GameScene {
 
             // 瀹炴椂甯х巼锛氭樉绀哄湪鐗堟湰姘村嵃姝ｄ笅鏂癸紙鎸囨暟骞虫粦锛岀ǔ瀹氭樉绀猴級
             if res.config.show_fps && self.fps_smooth > 0.0 {
-                let wm_label = format!("Phira-Vrenxz v{}", "1.3.32Pro");
+                let wm_label = format!("Phira-Vrenxz v{}", "1.3.33Pro");
                 let wm_h = ui.text(&wm_label).size(0.4 * wk).measure().h;
                 ui.text(format!("FPS {:.0}", self.fps_smooth))
                     .pos(pause_center.x + 0.08 + wdx, pause_center.y + wdy + wm_h / 2. + 0.02 * wk)
@@ -3557,6 +3606,27 @@ impl Scene for GameScene {
         // “判定线有时不显示”，只有重开或某次判定重置颜色后才恢复。
         // 线的透明度已经由 JudgeLine::render 里的 alpha（含 res.alpha）负责，这里不再乘。
         self.chart.update(&mut self.res);
+        // Ametrine 挑战暗角：异象事件窗口（约 44s~86s）内出现 Bad/Miss 会永久锁死暗角。
+        if let Some(ametrine) = &self.official_ametrine {
+            let generation = self.judge.hit_generation();
+            let hits = self.judge.recent_hits();
+            let start = if generation == self.official_hit_generation {
+                hits.len()
+            } else if generation == self.official_hit_generation.wrapping_add(1) {
+                self.official_hit_seen.min(hits.len())
+            } else {
+                0
+            };
+            for &(t, judgement, _) in hits.iter().skip(start) {
+                if matches!(judgement, crate::judge::Judgement::Bad | crate::judge::Judgement::Miss)
+                    && ametrine.in_window(t)
+                {
+                    ametrine.fail();
+                }
+            }
+            self.official_hit_generation = generation;
+            self.official_hit_seen = hits.len();
+        }
         let res = &mut self.res;
         if res.config.interactive
             && (is_key_pressed(KeyCode::Space) || crate::gamepad::last_frame().menu_pressed)
@@ -3842,6 +3912,17 @@ impl Scene for GameScene {
         let bg_dim = if dyn_bg { res.info.background_dim * 0.3 } else { res.info.background_dim };
         draw_rectangle(-1., -h, 2., h * 2., Color::new(0., 0., 0., res.alpha * bg_dim));
 
+        // 官方异象的独立场景对象（Message kaleido/粒子、Desultory Signals 网格）：
+        // 垫在背景之上、判定线与音符之下，再随整张谱面目标一起进官方后处理链。
+        if self.official_message.is_some() || self.official_desultory.is_some() {
+            crate::core::official_objects::OfficialObjectRenderer::draw(
+                &mut self.official_objects,
+                self.official_message.as_ref(),
+                self.official_desultory.as_ref(),
+                res,
+            );
+        }
+
         // [谱面揭晓] Reveal 模式对整个谱面模型栈缩放 1/2.5：Note 顶点经
         // res.model_stack（不含相机矩阵）生成，缩放后其谱面 NDC 坐标变小进入可视范围，
         // line.rs 的 note_above_screen / note.rs draw_tex_pts 两类屏外剔除随之自动放宽。
@@ -3937,7 +4018,11 @@ impl Scene for GameScene {
         // [HP 门控] 血条与 LIFE 仅在 HP mod（血条 mod）开启时渲染；关闭血条后整块隐藏。
         // 此前曾为修复不可见而解除 hp_running 门控，真实根因是离屏 render_target 覆盖，
         // 现离屏修复保留、门控恢复（普通模式未开 HP 时不再显示满条血条）。
-        if self.hp_running {
+        // 官方异象 hideHud：游玩中隐藏整层 HUD，暂停时恢复显示（暂停菜单仍需可见）。
+        let official_hide_hud = self.official_hide_hud
+            && matches!(self.state, State::Playing)
+            && !tm.paused();
+        if self.hp_running && !official_hide_hud {
             let pf_hp0 = std::time::Instant::now();
             // [层级修复] 血条须位于 combo 连击数图层之下、其他 UI 之前：
             // 必须显式渲染到 chart_target 离屏输出（render_target=chart_target.output()），
@@ -4042,12 +4127,14 @@ impl Scene for GameScene {
                 pf_add(&PF_HP, pf_hp0.elapsed());
             }
             }
-        self.ui(ui, tm)?;
+        if !official_hide_hud {
+            self.ui(ui, tm)?;
+        }
 
         // 娓哥帺涓疄鏃跺抚鐜囷紙宸︿笂瑙掞級
         // FPS text is drawn by the global overlay.
 
-        if combo_debug {
+        if combo_debug && !official_hide_hud {
             let debug_info = format!(
                 "Combo: {} | Pos: ({:.3}, {:.3}) | Size: 1.0 | Color: ({:.2}, {:.2}, {:.2}, {:.2})",
                 combo,
@@ -4101,7 +4188,8 @@ impl Scene for GameScene {
             Rect::new(it.center().x - w / 2., it.center().y - h / 2., w, h)
         });
         // HUD 编辑时同样要画出来：编辑框里只有虚线框、看不到实际贴图的话根本没法调大小
-        let indicator_playing = (matches!(self.state, State::Playing) && !tm.paused()) || crate::hud::edit_active();
+        let indicator_playing = ((matches!(self.state, State::Playing) && !tm.paused()) || crate::hud::edit_active())
+            && !official_hide_hud;
         if let Some(ind) = ind.filter(|_| indicator_playing) {
             let now = self.res.time;
             let curved = self.res.config.indicator_curved;
@@ -4240,7 +4328,7 @@ impl Scene for GameScene {
             }
         }
 
-        if !watermark_text.is_empty() {
+        if !watermark_text.is_empty() && !official_hide_hud {
             let top = ui.top;
             ui.text(&watermark_text)
                 .pos(0., top - 0.010)
@@ -4255,6 +4343,7 @@ impl Scene for GameScene {
         // 只让暂停菜单（overlay_ui，随后绘制）盖在它上面。离线渲染时跳过，避免污染出片。
         if self.res.config.upper_hide
             && !self.res.config.offline_mode
+            && !official_hide_hud
             && std::env::var_os("PHIRA_RENDER_MODE").is_none()
         {
             let h = 1.0 / self.res.aspect_ratio;

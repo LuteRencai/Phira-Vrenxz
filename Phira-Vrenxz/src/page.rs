@@ -1,7 +1,5 @@
 mod challenge;
-mod fnf_mod;
 pub use challenge::ChallengePage;
-pub use fnf_mod::FnfModPage;
 pub(crate) use challenge::HP_MAX_OPTIONS;
 
 mod character;
@@ -35,6 +33,14 @@ pub use favorites::FavoritesPage;
 
 mod home;
 pub use home::HomePage;
+
+/// 章节选择页（主页「游玩」入口）
+mod chapter_select;
+pub use chapter_select::ChapterPage;
+
+/// 自建章节「编辑 / 高级设置」浮层页
+mod chapter_edit;
+pub use chapter_edit::ChapterEditorPage;
 
 mod library;
 pub use library::{
@@ -144,6 +150,19 @@ pub fn illustration_task(notify: Arc<Notify>, path: String, full: bool) -> Task<
     })
 }
 
+/// 只加载谱面曲绘原图（全分辨率、不生成缩略图），给章节选择页的随机封面用。
+pub async fn load_cover_illustration(path: String) -> Result<DynamicImage> {
+    let mut fs = fs_from_path(&path).with_context(|| format!("[cover] fs_from_path failed: path={path:?}"))?;
+    let info = fs::load_info(fs.deref_mut())
+        .await
+        .with_context(|| format!("[cover] load_info failed: path={path:?}"))?;
+    let data = fs
+        .load_file(&info.illustration)
+        .await
+        .with_context(|| format!("[cover] load illustration failed: path={path:?}, illustration={:?}", info.illustration))?;
+    image::load_from_memory(&data).with_context(|| format!("[cover] decode illustration failed: path={path:?}"))
+}
+
 pub fn local_illustration(path: String, def: SafeTexture, full: bool) -> Illustration {
     let notify = Arc::new(Notify::new());
     Illustration {
@@ -152,6 +171,7 @@ pub fn local_illustration(path: String, def: SafeTexture, full: bool) -> Illustr
         task: Some(illustration_task(notify, path, full)),
         loaded: Arc::default(),
         blurred: Arc::default(),
+        blur_task: None,
         load_time: f32::NAN,
     }
 }
@@ -259,8 +279,10 @@ pub struct Illustration {
     pub notify: Arc<Notify>,
     pub task: Option<IllustrationTask>,
     pub loaded: Arc<Mutex<Option<(SafeTexture, SafeTexture)>>>,
-    /// 高斯模糊版（160px 宽），用作房间页的模糊背景；没加载好时为 None。
+    /// 高斯模糊版（480px 宽），用作房间页 / 选谱页的模糊背景；没加载好时为 None。
     pub blurred: Arc<Mutex<Option<SafeTexture>>>,
+    /// 模糊背景的异步计算任务（放到后台线程做，避免在主线程对缩略图做高斯模糊）
+    pub blur_task: Option<Task<DynamicImage>>,
     pub load_time: f32,
 }
 
@@ -278,6 +300,7 @@ impl Illustration {
             })),
             loaded: Arc::default(),
             blurred: Arc::default(),
+            blur_task: None,
             load_time: f32::NAN,
         }
     }
@@ -293,6 +316,7 @@ impl Illustration {
             })),
             loaded: Arc::default(),
             blurred: Arc::default(),
+            blur_task: None,
             load_time: f32::NAN,
         }
     }
@@ -304,6 +328,7 @@ impl Illustration {
             task: None,
             loaded: Arc::default(),
             blurred: Arc::default(),
+            blur_task: None,
             load_time: f32::NAN,
         }
     }
@@ -320,7 +345,10 @@ impl Illustration {
                         warn!(?err, "failed to load illustration");
                     }
                     Ok(illu) => {
-                        *self.blurred.lock().unwrap() = Some(Images::blurred(&illu.0).into());
+                        // 模糊背景挪到后台线程算（主线程只做贴图上传）：以前在主线程缩小 + 半径 18 高斯模糊，
+                        // 进谱面库 / 滑列表时每次曲绘加载完都会掉一下帧
+                        let blur_src = illu.0.clone();
+                        self.blur_task = Some(Task::new(async move { Images::blurred(&blur_src) }));
                         self.texture = Images::into_texture(illu);
                     }
                 };
@@ -334,6 +362,12 @@ impl Illustration {
             }
         } else if self.load_time.is_nan() {
             self.load_time = t;
+        }
+        if let Some(task) = &mut self.blur_task {
+            if let Some(blur) = task.take() {
+                *self.blurred.lock().unwrap() = Some(blur.into());
+                self.blur_task = None;
+            }
         }
     }
 
@@ -374,6 +408,17 @@ impl ChartItem {
         ChartRef::new_bare(self.info.id, self.local_path.as_deref())
     }
 
+    /// 外部/线上来源谱面下载后在 charts/ 下的相对目录（未下载时也可用这个路径判断是否已下载）
+    pub fn remote_local_path(&self) -> Option<String> {
+        let id = self.info.id?;
+        Some(match self.chart_type {
+            ChartType::XCSim => format!("download/xcsim_{id}"),
+            ChartType::LocalServer => format!("download/loc_{id}"),
+            ChartType::Phigros => format!("download/pgr_{id}"),
+            _ => format!("download/{id}"),
+        })
+    }
+
     pub fn from_remote(chart: &Chart) -> Self {
         ChartItem {
             info: chart.to_info(),
@@ -394,6 +439,14 @@ pub enum ChartType {
     Integrated,
     XCSim,
     LocalServer,
+    Phigros,
+}
+
+impl ChartType {
+    /// 不属于 Phira 服务器的谱面来源（不查/不传服务器榜单、评分、在线信息）
+    pub fn is_external(self) -> bool {
+        matches!(self, ChartType::XCSim | ChartType::LocalServer | ChartType::Phigros)
+    }
 }
 
 pub struct Fader {

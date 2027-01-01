@@ -1,7 +1,7 @@
 prpr_l10n::tl_file!("song");
 
 #[cfg(feature = "video")]
-use super::UnlockScene;
+use super::{DsUnlockScene, UnlockScene};
 use super::{
     confirm_delete, confirm_dialog, fs_from_path, gen_custom_dir, import_chart_to, render_ldb, LdbDisplayItem, ProfileScene, ASSET_CHART_INFO,
 };
@@ -500,6 +500,18 @@ impl RenderSettingsUi {
 }
 
 
+/// Phigros 官方演出视频的播放形态（由谱面库准备路径后交给启动流程）
+pub enum OfficialVideos {
+    /// 普通线性播放列表（Spasmodic / Igallta / Rrhar'il 等）
+    Playlist(Vec<std::path::PathBuf>),
+    /// Desultory Signals：开场 → 难度选择冻结画面等玩家按 → 对应难度演出
+    Desultory {
+        intro: std::path::PathBuf,
+        select: std::path::PathBuf,
+        diffs: [std::path::PathBuf; 4],
+    },
+}
+
 pub struct SongScene {
     illu: Illustration,
 
@@ -636,6 +648,7 @@ impl SongScene {
     pub fn new(mut chart: ChartItem, local_path: Option<String>, icons: Arc<Icons>, rank_icons: [SafeTexture; 8], mods: Mods, hp: HpMode) -> Self {
         let is_xcsim = chart.chart_type == ChartType::XCSim;
         let is_locsrv = chart.chart_type == ChartType::LocalServer;
+        let is_pgr = chart.chart_type == ChartType::Phigros;
         if let Some(path) = &local_path {
             if let Some(id_str) = path.strip_prefix("download/") {
                 let id_str = id_str
@@ -668,6 +681,7 @@ impl SongScene {
                         })),
                         loaded: Arc::default(),
                         blurred: Arc::default(),
+                        blur_task: None,
                         load_time: f32::NAN,
                     }
                 } else {
@@ -675,6 +689,25 @@ impl SongScene {
                 }
             } else if is_locsrv {
                 chart.illu
+            } else if is_pgr {
+                if let Some(key) = crate::phigros::lookup(id) {
+                    let song_id = key.id.clone();
+                    Illustration {
+                        texture: chart.illu.texture.clone(),
+                        notify: Arc::default(),
+                        task: Some(Task::new(async move {
+                            let bytes = crate::phigros::fetch_illustration(&song_id).await?;
+                            let image = image::load_from_memory(&bytes)?;
+                            Ok((image, None))
+                        })),
+                        loaded: Arc::default(),
+                        blurred: Arc::default(),
+                        blur_task: None,
+                        load_time: f32::NAN,
+                    }
+                } else {
+                    chart.illu
+                }
             } else {
                 Illustration {
                     texture: chart.illu.texture.clone(),
@@ -688,6 +721,7 @@ impl SongScene {
                     })),
                     loaded: Arc::default(),
                     blurred: Arc::default(),
+                    blur_task: None,
                     load_time: f32::NAN,
                 }
             }
@@ -700,7 +734,7 @@ impl SongScene {
             .find(|it| Some(&it.local_path) == local_path.as_ref())
             .and_then(|it| it.record.clone())
             .or_else(|| local_path.as_ref().and_then(|path| get_data().local_records.get(path).cloned().flatten()));
-        let fetch_best_task = if !is_xcsim && !is_locsrv && get_data().me.is_some() {
+        let fetch_best_task = if !chart.chart_type.is_external() && get_data().me.is_some() {
             chart.info.id.map(|id| Task::new(Client::best_record(id)))
         } else {
             None
@@ -743,6 +777,13 @@ impl SongScene {
                         }
                     } else if is_locsrv {
                         bail!(tl!("locsrv-no-preview").to_string());
+                    } else if is_pgr {
+                        let song_id = id
+                            .and_then(crate::phigros::lookup)
+                            .map(|it| it.id)
+                            .ok_or_else(|| anyhow::anyhow!("pgr-no-song"))?;
+                        let bytes = crate::phigros::fetch_music(&song_id).await?;
+                        with_effects(AudioClip::decode(bytes)?, None)
                     } else {
                         let chart = Ptr::<Chart>::new(id.unwrap()).fetch().await?;
                         with_effects(AudioClip::decode(chart.preview.fetch().await?.to_vec())?, None)
@@ -750,7 +791,7 @@ impl SongScene {
                 }
             })),
 
-            load_task: if offline_mode || is_xcsim {
+            load_task: if offline_mode || is_xcsim || is_pgr {
                 None
             } else {
                 id.map(|it| Task::new(async move { Ptr::new(it).fetch_opt().await }))
@@ -829,7 +870,7 @@ impl SongScene {
 
             should_update: Arc::default(),
 
-            my_rating_task: if offline_mode || is_xcsim || is_locsrv {
+            my_rating_task: if offline_mode || is_xcsim || is_locsrv || is_pgr {
                 None
             } else {
                 id.map(|id| {
@@ -895,6 +936,11 @@ impl SongScene {
         if self.chart_type == ChartType::LocalServer {
             self.loading_last = 0.;
             self.downloading = Some(Self::global_start_download_locsrv(chart, self.local_path.clone())?);
+            return Ok(());
+        }
+        if self.chart_type == ChartType::Phigros {
+            self.loading_last = 0.;
+            self.downloading = Some(Self::global_start_download_phigros(chart, self.local_path.clone())?);
             return Ok(());
         }
         let Some(entity) = self.entity.clone() else {
@@ -1037,6 +1083,68 @@ impl SongScene {
         })
     }
 
+    /// Phigros 官谱下载（数据源 7aGiven/Phigros_Resource）：chart.json + music.ogg + background.png + info.yml
+    pub fn global_start_download_phigros(chart: BriefChartInfo, local_path: Option<String>) -> Result<Downloading> {
+        let progress = Arc::new(Mutex::new(None));
+        let status = Arc::new(Mutex::new(Cow::Owned("正在下载 Phigros 谱面".to_string())));
+        let status_shared = Arc::clone(&status);
+        let atomicity = Arc::new(Mutex::new(()));
+        Ok(Downloading {
+            info: chart.clone(),
+            local_path,
+            loading_last: 0.,
+            cancel_download_btn: DRectButton::new(),
+            prog: progress,
+            status: status_shared,
+            atomicity: atomicity.clone(),
+            task: Task::new({
+                let path = format!("{}/{}", dir::downloaded_charts()?, Uuid::new_v4());
+                async move {
+                    let path = std::path::Path::new(&path);
+                    let nid = chart.id.ok_or_else(|| anyhow::anyhow!("phigros-missing-id"))?;
+                    *status.lock().unwrap() = Cow::Owned("正在从 Phigros 资源库下载谱面".to_string());
+                    crate::phigros::download_chart(nid, path).await?;
+
+                    *status.lock().unwrap() = Cow::Owned(tl!("xcsim-saving").to_string());
+                    let dir = prpr::dir::Dir::new(path)?;
+                    let info: ChartInfo = serde_yaml::from_reader(dir.open("info.yml")?)?;
+
+                    let local_path = crate::phigros::local_path(nid);
+                    let to_path = format!("{}/{local_path}", dir::charts()?);
+                    let to_path = Path::new(&to_path);
+                    {
+                        let _guard = atomicity.lock().unwrap();
+                        if to_path.exists() {
+                            if to_path.is_file() {
+                                std::fs::remove_file(to_path)?;
+                            } else {
+                                std::fs::remove_dir_all(to_path)?;
+                            }
+                        }
+                        std::fs::rename(path, to_path)?;
+                    }
+
+                    let tuple = load_local_tuple(&local_path, BLACK_TEXTURE.clone(), info).await?;
+
+                    let mut local_info = chart;
+                    // Phigros 谱面的数字 id 不是 Phira 服务器谱面 id，本地记录里清掉避免误查服务器
+                    local_info.id = None;
+                    Ok((
+                        LocalChart {
+                            info: local_info,
+                            local_path,
+                            record: None,
+                            mods: Mods::default(),
+                            hp: HpMode::Off,
+                            played_unlock: false,
+                        },
+                        tuple,
+                    ))
+                }
+            }),
+        })
+    }
+
     pub fn global_start_download(chart: BriefChartInfo, entity: Chart, local_path: Option<String>) -> Result<Downloading> {
         let progress = Arc::new(Mutex::new(None));
         let prog_wk = Arc::downgrade(&progress);
@@ -1146,7 +1254,7 @@ impl SongScene {
     }
 
     fn load_ldb(&mut self) {
-        if get_data().config.offline_mode || self.chart_type == ChartType::XCSim || self.chart_type == ChartType::LocalServer {
+        if get_data().config.offline_mode || self.chart_type.is_external() {
             return;
         }
         let Some(id) = self.info.id else { return };
@@ -1209,8 +1317,7 @@ impl SongScene {
             self.menu_options.push("delete");
         }
         if self.info.id.is_some()
-            && self.chart_type != ChartType::XCSim
-            && self.chart_type != ChartType::LocalServer
+            && !self.chart_type.is_external()
         {
             self.menu_options.push("rate");
         }
@@ -1495,6 +1602,7 @@ impl SongScene {
             hud_preview,
             challenge,
             None,
+            None,
         )
     }
 
@@ -1512,6 +1620,7 @@ impl SongScene {
         is_unlock: bool,
         is_xcsim: bool,
         preload: Option<(SafeTexture, SafeTexture)>,
+        official_videos: Option<OfficialVideos>,
     ) -> Result<LocalSceneTask> {
         Self::global_launch_impl(
             id,
@@ -1529,6 +1638,7 @@ impl SongScene {
             false,
             None,
             preload,
+            official_videos,
         )
     }
 
@@ -1550,6 +1660,7 @@ impl SongScene {
         hud_preview: bool,
         challenge: Option<prpr::scene::ChallengeConfig>,
         preload: Option<(SafeTexture, SafeTexture)>,
+        official_videos: Option<OfficialVideos>,
     ) -> Result<LocalSceneTask> {
         // 先进加载页再加载谱面：选谱页点开始（带 preload）或普通游玩且不需要旧版滑入过场时走这条路
         let use_loading_first = preload.is_some() || (background_output.is_none() && !preview_mode && !hud_preview && !is_unlock);
@@ -1807,6 +1918,95 @@ impl SongScene {
                 None
             };
 
+            // Phigros 官方解锁 / 首次游玩演出：资源在外部已从官网下载缓存到本地，
+            // 这里只读本地文件，绝不在主线程做网络请求。
+            #[derive(Debug)]
+            enum LoadedOfficial {
+                Playlist(Vec<Vec<u8>>),
+                Desultory {
+                    intro: Vec<u8>,
+                    select: Vec<u8>,
+                    diffs: [Vec<u8>; 4],
+                },
+            }
+            let loaded_official: Option<LoadedOfficial> = match official_videos {
+                Some(OfficialVideos::Playlist(paths)) if !paths.is_empty() => {
+                    let read = tokio::task::spawn_blocking(move || -> Result<Vec<Vec<u8>>> {
+                        let mut out = Vec::with_capacity(paths.len());
+                        for path in paths {
+                            let bytes = std::fs::read(&path).with_context(|| format!("读取官方演出视频失败：{}", path.display()))?;
+                            if !bytes.is_empty() {
+                                out.push(bytes);
+                            }
+                        }
+                        Ok(out)
+                    })
+                    .await;
+                    match read {
+                        Ok(Ok(videos)) if !videos.is_empty() => Some(LoadedOfficial::Playlist(videos)),
+                        Ok(Err(err)) => {
+                            warn!("Failed to load official videos: {:?}", err);
+                            None
+                        }
+                        _ => None,
+                    }
+                }
+                Some(OfficialVideos::Desultory { intro, select, diffs }) => {
+                    let read = tokio::task::spawn_blocking(move || -> Result<LoadedOfficial> {
+                        let read_one = |p: &std::path::Path| -> Result<Vec<u8>> {
+                            let bytes = std::fs::read(p).with_context(|| format!("读取官方演出视频失败：{}", p.display()))?;
+                            if bytes.is_empty() {
+                                bail!("官方演出视频为空：{}", p.display());
+                            }
+                            Ok(bytes)
+                        };
+                        let intro = read_one(&intro)?;
+                        let select = read_one(&select)?;
+                        let mut arr = Vec::with_capacity(4);
+                        for p in diffs {
+                            arr.push(read_one(&p)?);
+                        }
+                        let diffs: [Vec<u8>; 4] = arr.try_into().map_err(|_| anyhow::anyhow!("Desultory Signals 难度演出视频数量错误"))?;
+                        Ok(LoadedOfficial::Desultory { intro, select, diffs })
+                    })
+                    .await;
+                    match read {
+                        Ok(Ok(v)) => Some(v),
+                        Ok(Err(err)) => {
+                            warn!("Failed to load Desultory Signals videos: {:?}", err);
+                            None
+                        }
+                        _ => None,
+                    }
+                }
+                _ => None,
+            };
+            #[cfg(feature = "video")]
+            match loaded_official {
+                Some(LoadedOfficial::Playlist(videos)) => {
+                    return UnlockScene::new_with_videos(
+                        mode,
+                        info,
+                        config,
+                        fs,
+                        player,
+                        upload_fn,
+                        update_fn,
+                        save_fn,
+                        videos,
+                    )
+                    .await
+                    .map(|it| NextScene::Overlay(Box::new(it)));
+                }
+                Some(LoadedOfficial::Desultory { intro, select, diffs }) => {
+                    let scene = DsUnlockScene::new(config, intro, select, diffs)?;
+                    return Ok(NextScene::Overlay(Box::new(scene)));
+                }
+                None => {}
+            }
+            #[cfg(not(feature = "video"))]
+            let _ = loaded_official;
+
             if is_unlock {
                 #[cfg(not(feature = "video"))]
                 {
@@ -1866,7 +2066,8 @@ impl SongScene {
                     preview_mode,
                     interrupt,
                     challenge.clone(),
-                ))))
+                )
+                .with_wipe())))
             } else {
                 LoadingScene::new_preview(
                     mode,
@@ -2104,7 +2305,7 @@ impl SongScene {
                 }};
             }
             let mw = width - pad * 3.;
-            if self.info.id.is_some() && self.chart_type != ChartType::XCSim && self.chart_type != ChartType::LocalServer {
+            if self.info.id.is_some() && !self.chart_type.is_external() {
                 let r = Rect::new(0.03, 0., mw, 0.12).nonuniform_feather(-0.03, -0.01);
                 self.open_web_btn.render_text(ui, r, rt, ttl!("open-in-web"), 0.6, true);
                 dy!(r.h + 0.04);
@@ -3305,8 +3506,7 @@ impl Scene for SongScene {
             }
         }
         if self.info.id.is_some()
-            && self.chart_type != ChartType::XCSim
-            && self.chart_type != ChartType::LocalServer
+            && !self.chart_type.is_external()
             && self.ldb_btn.touch(touch)
         {
             button_hit();
@@ -4293,8 +4493,7 @@ impl Scene for SongScene {
                 .draw();
 
             if self.info.id.is_some()
-                && self.chart_type != ChartType::XCSim
-                && self.chart_type != ChartType::LocalServer
+                && !self.chart_type.is_external()
             {
                 let h = 0.09;
                 let mut ldb_r = Rect::new(score_r.x, score_r.y - h, h, h);
@@ -4587,7 +4786,7 @@ impl SongScene {
         if self.local_path.is_some() {
             return Ok(false);
         }
-        if self.chart_type == ChartType::XCSim || self.chart_type == ChartType::LocalServer {
+        if self.chart_type.is_external() {
             self.start_download()?;
             return Ok(true);
         }
@@ -4820,8 +5019,7 @@ impl SongScene {
                             return Ok(true);
                         }
                         if self.info.id.is_some()
-                            && self.chart_type != ChartType::XCSim
-                            && self.chart_type != ChartType::LocalServer
+                            && !self.chart_type.is_external()
                             && self.open_web_btn.touch(touch, rt)
                         {
                             if let Some(id) = self.info.id {

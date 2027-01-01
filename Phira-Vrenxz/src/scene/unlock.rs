@@ -13,6 +13,7 @@ use prpr::{
 use sasa::{AudioManager, Music, MusicParams};
 use tracing::warn;
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 #[allow(unused)]
@@ -55,6 +56,9 @@ pub struct UnlockScene {
     render_target: Option<RenderTarget>,
     video: Option<Video>,
     bgm: Option<Bgm>,
+    /// 后续待播放的视频字节（多段官方演出按顺序无缝接播）
+    pending_videos: VecDeque<Vec<u8>>,
+    config: Config,
 
     background: SafeTexture,
 
@@ -62,6 +66,26 @@ pub struct UnlockScene {
 }
 
 impl UnlockScene {
+    fn open_clip(bytes: Vec<u8>, config: &Config) -> Result<(Video, Option<Bgm>)> {
+        let video = Video::new(bytes, 0., ScaleType::Inside, Anim::new(vec![Keyframe::new(0., 1., 0)]), Anim::default())?;
+        let clip = demux_audio(video.video_file().path().to_str().unwrap())?;
+        let bgm = match clip {
+            Some(clip) => {
+                let mut audio_manager = create_audio_manger(config)?;
+                let music = audio_manager.create_music(
+                    clip,
+                    MusicParams {
+                        amplifier: prpr::config::volume_amp(config.volume_music),
+                        ..Default::default()
+                    },
+                )?;
+                Some(Bgm { audio_manager, music })
+            }
+            None => None,
+        };
+        Ok((video, bgm))
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub async fn new(
         mode: GameMode,
@@ -76,23 +100,44 @@ impl UnlockScene {
         let bytes = fs
             .load_file(&info.unlock_video.clone().unwrap_or_else(|| "unlock.mp4".to_owned()))
             .await?;
-        let video = Some(Video::new(bytes, 0., ScaleType::Inside, Anim::new(vec![Keyframe::new(0., 1., 0)]), Anim::default())?);
-        let clip = demux_audio(video.as_ref().unwrap().video_file().path().to_str().unwrap())?;
+        Self::from_videos(mode, info, config, fs, player, upload_fn, update_fn, save_fn, vec![bytes]).await
+    }
 
-        let bgm = match clip {
-            Some(clip) => {
-                let mut audio_manager = create_audio_manger(&config)?;
-                let music = audio_manager.create_music(
-                    clip,
-                    MusicParams {
-                        amplifier: prpr::config::volume_amp(config.volume_music),
-                        ..Default::default()
-                    },
-                )?;
-                Some(Bgm { audio_manager, music })
-            }
-            None => None,
-        };
+    /// 播放一组已经下载好的官方演出视频（按顺序播放，全部播完后进入加载页 / 游戏）
+    #[allow(clippy::too_many_arguments)]
+    pub async fn new_with_videos(
+        mode: GameMode,
+        info: ChartInfo,
+        config: Config,
+        fs: Box<dyn FileSystem>,
+        player: Option<BasicPlayer>,
+        upload_fn: Option<UploadFn>,
+        update_fn: Option<UpdateFn>,
+        save_fn: Option<SaveFn>,
+        videos: Vec<Vec<u8>>,
+    ) -> Result<UnlockScene> {
+        Self::from_videos(mode, info, config, fs, player, upload_fn, update_fn, save_fn, videos).await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn from_videos(
+        mode: GameMode,
+        info: ChartInfo,
+        config: Config,
+        mut fs: Box<dyn FileSystem>,
+        player: Option<BasicPlayer>,
+        upload_fn: Option<UploadFn>,
+        update_fn: Option<UpdateFn>,
+        save_fn: Option<SaveFn>,
+        videos: Vec<Vec<u8>>,
+    ) -> Result<UnlockScene> {
+        if videos.is_empty() {
+            bail!("UnlockScene requires at least one video");
+        }
+        let mut pending_videos: VecDeque<Vec<u8>> = videos.into();
+        let first = pending_videos.pop_front().unwrap();
+        let (video, bgm) = Self::open_clip(first, &config)?;
+        let video_duration = video.duration;
 
         use prpr::ext::BLACK_TEXTURE;
         let background = match async {
@@ -116,12 +161,14 @@ impl UnlockScene {
                 BLACK_TEXTURE.clone()
             }
         };
-        let loading_scene = Some(Box::new(LoadingScene::new(mode, info, config, fs, player, None, upload_fn, update_fn, save_fn, None, None).await?));
+        let loading_config = config.clone();
+        let loading_scene = Some(Box::new(LoadingScene::new(mode, info, loading_config, fs, player, None, upload_fn, update_fn, save_fn, None, None).await?));
 
         trace_log(&format!(
-            "UnlockScene::new done bgm={} video_dur={}",
+            "UnlockScene::new done bgm={} video_dur={} pending={}",
             bgm.is_some(),
-            video.as_ref().map(|v| v.duration).unwrap_or(-1.0)
+            video_duration,
+            pending_videos.len()
         ));
 
         Ok(UnlockScene {
@@ -130,8 +177,10 @@ impl UnlockScene {
             game_scene: None,
 
             render_target: None,
-            video: video,
+            video: Some(video),
             bgm,
+            pending_videos,
+            config,
 
             background,
 
@@ -207,11 +256,36 @@ impl Scene for UnlockScene {
             State::Playing => {
                 // 以视频时长为主判断结束；音频仅作伴奏，若其元数据异常（长度异常大/解析失败）
                 // 不作为卡死条件，避免"游玩完后一直停在高 FPS 空转"的假死现象
-                if t > self.video.as_ref().unwrap().duration + 0.5 {
+                // 一到片尾立刻切下一段（留 0.08s 容差避免音频位置差一点点卡在片尾；
+                // 旧版多等 0.5 秒会让多段解锁演出衔接显得拖沓）
+                if t + 0.08 >= self.video.as_ref().map(|v| v.duration).unwrap_or(0.) {
+                    if let Some(next) = self.pending_videos.pop_front() {
+                        // 多段官方演出：当前段播完立刻接下一段
+                        trace_log(&format!("playlist next clip pending={} t={:.3}", self.pending_videos.len(), t));
+                        self.bgm = None;
+                        self.video = None;
+                        match Self::open_clip(next, &self.config) {
+                            Ok((video, bgm)) => {
+                                self.video = Some(video);
+                                self.bgm = bgm;
+                                tm.reset();
+                                if let Some(bgm) = &mut self.bgm {
+                                    bgm.music.seek_to(0.)?;
+                                    bgm.music.play()?;
+                                }
+                            }
+                            Err(err) => {
+                                warn!("Failed to open next unlock video: {:?}", err);
+                                self.state = State::Blanking;
+                                tm.reset();
+                            }
+                        }
+                        return Ok(());
+                    }
                     trace_log(&format!(
                         "state Playing->Blanking t={:.3} dur={:.3}",
                         t,
-                        self.video.as_ref().unwrap().duration
+                        self.video.as_ref().map(|v| v.duration).unwrap_or(0.)
                     ));
                     self.state = State::Blanking;
                     tm.reset();
@@ -223,7 +297,9 @@ impl Scene for UnlockScene {
                             trace_log(&format!("playing f={} t={:.3} pos={:.3}", f, t, pos));
                         }
                     }
-                    self.video.as_mut().unwrap().update(t)?;
+                    if let Some(video) = &mut self.video {
+                        video.update(t)?;
+                    }
                 }
             }
             State::Blanking => {
@@ -325,5 +401,218 @@ impl Scene for UnlockScene {
 
     fn next_scene(&mut self, _tm: &mut TimeManager) -> NextScene {
         self.next_scene.take().unwrap_or_default()
+    }
+}
+// ===== Desultory Signals 交互式解锁过场 =====
+// 官方流程：开场视频 → 难度选择视频播到片尾冻结等玩家按 EZ/HD/IN/AT →
+// 播放所选难度的专属演出视频 → 回到谱面库以所选难度进入加载/游玩。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DsState {
+    Intro,
+    Select,
+    Choose,
+    Diff,
+    Finished,
+}
+
+pub struct DsUnlockScene {
+    render_target: Option<RenderTarget>,
+    video: Option<Video>,
+    bgm: Option<Bgm>,
+    select_bytes: Option<Vec<u8>>,
+    diff_bytes: [Option<Vec<u8>>; 4],
+    config: Config,
+    state: DsState,
+    freeze_t: f64,
+    chosen: Option<usize>,
+    next_result: Option<usize>,
+}
+
+impl DsUnlockScene {
+    pub fn new(config: Config, intro: Vec<u8>, select: Vec<u8>, diffs: [Vec<u8>; 4]) -> Result<Self> {
+        let (video, bgm) = UnlockScene::open_clip(intro, &config)?;
+        let mut diff_bytes: [Option<Vec<u8>>; 4] = [None, None, None, None];
+        for (i, bytes) in diffs.into_iter().enumerate() {
+            diff_bytes[i] = Some(bytes);
+        }
+        Ok(Self {
+            render_target: None,
+            video: Some(video),
+            bgm,
+            select_bytes: Some(select),
+            diff_bytes,
+            config,
+            state: DsState::Intro,
+            freeze_t: 0.,
+            chosen: None,
+            next_result: None,
+        })
+    }
+
+    fn play_clip(&mut self, tm: &mut TimeManager, bytes: Vec<u8>) -> Result<()> {
+        self.bgm = None;
+        self.video = None;
+        let (video, bgm) = UnlockScene::open_clip(bytes, &self.config)?;
+        self.video = Some(video);
+        self.bgm = bgm;
+        tm.reset();
+        if let Some(bgm) = &mut self.bgm {
+            bgm.music.seek_to(0.)?;
+            bgm.music.play()?;
+        }
+        Ok(())
+    }
+
+    /// 玩家在冻结的难度选择画面上点击的位置 → EZ/HD/IN/AT
+    fn hit_difficulty(pos: macroquad::math::Vec2) -> Option<usize> {
+        let asp = screen_width() / screen_height();
+        let top = 1.0 / asp;
+        // 难度选择视频是 1440x1080 (4:3)，ScaleType::Inside 居中铺满高度
+        let vw = (2.0 * top) * (4.0 / 3.0);
+        let left = -vw / 2.0;
+        if pos.y.abs() > top * 0.32 {
+            return None;
+        }
+        let u = (pos.x - left) / vw;
+        let bounds = [0.16, 0.362, 0.504, 0.639, 0.84];
+        for i in 0..4 {
+            if u >= bounds[i] && u < bounds[i + 1] {
+                return Some(i);
+            }
+        }
+        None
+    }
+}
+
+impl Scene for DsUnlockScene {
+    fn enter(&mut self, tm: &mut TimeManager, target: Option<RenderTarget>) -> Result<()> {
+        self.render_target = target;
+        tm.reset();
+        if let Some(bgm) = &mut self.bgm {
+            bgm.music.seek_to(0.)?;
+            bgm.music.play()?;
+        }
+        Ok(())
+    }
+
+    fn pause(&mut self, tm: &mut TimeManager) -> Result<()> {
+        tm.pause();
+        if let Some(bgm) = &mut self.bgm {
+            bgm.music.pause()?;
+        }
+        Ok(())
+    }
+
+    fn resume(&mut self, tm: &mut TimeManager) -> Result<()> {
+        tm.resume();
+        if let Some(bgm) = &mut self.bgm {
+            bgm.music.play()?;
+        }
+        Ok(())
+    }
+
+    fn touch(&mut self, tm: &mut TimeManager, touch: &Touch) -> Result<bool> {
+        if self.state != DsState::Choose || touch.phase != TouchPhase::Started {
+            return Ok(false);
+        }
+        let Some(idx) = Self::hit_difficulty(touch.position) else { return Ok(false); };
+        let Some(bytes) = self.diff_bytes[idx].take() else { return Ok(true); };
+        self.chosen = Some(idx);
+        self.state = DsState::Diff;
+        if let Err(err) = self.play_clip(tm, bytes) {
+            warn!("Failed to play Desultory Signals difficulty video: {:?}", err);
+            self.state = DsState::Finished;
+            self.next_result = Some(idx);
+        }
+        Ok(true)
+    }
+
+    fn update(&mut self, tm: &mut TimeManager) -> Result<()> {
+        if let Some(bgm) = &mut self.bgm {
+            bgm.audio_manager.recover_if_needed()?;
+        }
+        let dur = self.video.as_ref().map(|v| v.duration).unwrap_or(0.);
+        if self.state == DsState::Choose {
+            if let Some(video) = &mut self.video {
+                let _ = video.update(self.freeze_t);
+            }
+            return Ok(());
+        }
+        if self.state == DsState::Finished {
+            return Ok(());
+        }
+        let mut t = tm.now();
+        if let Some(bgm) = &self.bgm {
+            let pos = bgm.music.position();
+            tm.update(pos as _);
+            t = tm.now();
+        }
+        if t + 0.08 >= dur {
+            match self.state {
+                DsState::Intro => {
+                    if let Some(bytes) = self.select_bytes.take() {
+                        self.state = DsState::Select;
+                        self.play_clip(tm, bytes)?;
+                    } else {
+                        self.state = DsState::Choose;
+                        self.freeze_t = (dur - 0.05).max(0.);
+                        if let Some(video) = &mut self.video {
+                            let _ = video.update(self.freeze_t);
+                        }
+                        self.bgm = None;
+                    }
+                }
+                DsState::Select => {
+                    // 播完难度选择揭示动画后冻结在最后一帧，等玩家自己按难度
+                    self.freeze_t = (dur - 0.05).max(0.);
+                    if let Some(video) = &mut self.video {
+                        let _ = video.update(self.freeze_t);
+                    }
+                    self.bgm = None;
+                    self.state = DsState::Choose;
+                    trace_log("DsUnlockScene: frozen at difficulty select, waiting for player");
+                }
+                DsState::Diff => {
+                    self.state = DsState::Finished;
+                    self.next_result = self.chosen;
+                    self.bgm = None;
+                    trace_log(&format!("DsUnlockScene: difficulty video done chosen={:?}", self.chosen));
+                }
+                _ => {}
+            }
+        } else if let Some(video) = &mut self.video {
+            video.update(t)?;
+        }
+        Ok(())
+    }
+
+    fn render(&mut self, tm: &mut TimeManager, ui: &mut prpr::ui::Ui) -> Result<()> {
+        let mut cam = ui.camera();
+        let asp = -cam.zoom.y;
+        let t = tm.now();
+        cam.render_target = self.render_target;
+        set_camera(&cam);
+        clear_background(BLACK);
+
+        let draw_t = match self.state {
+            DsState::Choose => self.freeze_t,
+            DsState::Intro | DsState::Select | DsState::Diff => t,
+            DsState::Finished => return Ok(()),
+        };
+        if let Some(video) = &self.video {
+            if matches!(self.state, DsState::Intro | DsState::Select | DsState::Diff) && draw_t > 0.01 {
+                video.render(draw_t, asp, WHITE);
+            } else if self.state == DsState::Choose {
+                video.render(draw_t, asp, WHITE);
+            }
+        }
+        Ok(())
+    }
+
+    fn next_scene(&mut self, _tm: &mut TimeManager) -> NextScene {
+        match self.next_result.take() {
+            Some(idx) => NextScene::PopWithResult(Box::new(idx)),
+            None => NextScene::None,
+        }
     }
 }

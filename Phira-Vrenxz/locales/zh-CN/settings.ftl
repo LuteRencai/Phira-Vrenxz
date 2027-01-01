@@ -281,7 +281,7 @@ tutorial-start = 开始教程
 tutorial-load-failed = 加载新手教程失败
 
 about-update-log =
-  版本号：V1.3.32Pro Beta
+  版本号：V1.3.33Pro Beta
   更新内容：
   1.修复一点点bug
   2.又加了一点点神秘的设置
@@ -518,3 +518,5 @@ item-upper-hide = 上隐条
 item-upper-hide-sub = 游玩界面顶部显示黑色遮挡条，盖住最上方一段谱面
 item-upper-hide-height = 上隐条高度
 item-upper-hide-height-sub = 遮挡条占游玩画面高度的比例
+item-official-effects = 官方第九章异象
+item-official-effects-sub = 开启官方第九章异象（后处理、Message 的万花筒与方块粒子、Desultory Signals 网格）

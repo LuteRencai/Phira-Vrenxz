@@ -1,6 +1,6 @@
 prpr_l10n::tl_file!("library");
 
-use super::{ChallengePage, FavoritesPage, HP_MAX_OPTIONS, NextPage, Page, SettingsPage, SharedState};
+use super::{ChallengePage, ChapterEditorPage, FavoritesPage, HP_MAX_OPTIONS, NextPage, Page, SettingsPage, SharedState};
 use crate::{
     charts_view::{ChartDisplayItem, ChartsView, SelLayout, NEED_UPDATE},
     client::{recv_raw, Chart, ChartRef, ChartRefChartInfo, Client, Collection, CollectionUpdate, LocalCollection, UserManager},
@@ -11,7 +11,7 @@ use crate::{
     popup::Popup,
     rate::RateDialog,
     save_data,
-    scene::{check_read_tos_and_policy, compress_folder, confirm_dialog, ChartOrder, Downloading, JUST_LOADED_TOS, SongScene, SongTool},
+    scene::{check_read_tos_and_policy, compress_folder, confirm_dialog, fs_from_path, ChartOrder, Downloading, JUST_LOADED_TOS, OfficialVideos, SongScene, SongTool},
     tabs::{Tabs, TitleFn},
     tags::TagsDialog,
 };
@@ -23,8 +23,9 @@ use jni::{jni_sig, jni_str, objects::JObject, refs::Global, vm::JavaVM, EnvUnown
 use macroquad::prelude::*;
 use prpr::{
     ext::{poll_future, semi_black, semi_white, JoinToString, LocalTask, RectExt, SafeTexture, ScaleType},
+    fs::{self},
     info::ChartInfo,
-    scene::{request_file, request_input, return_input, show_error, show_message, take_input, HpLoseCondition, NextScene, SimpleRecord},
+    scene::{request_file, request_input, return_input, show_error, show_message, take_input, GameScene, HpLoseCondition, NextScene, SimpleRecord},
     task::Task,
     ui::{button_hit, play_sound, DRectButton, Dialog, RectButton, Ui},
 };
@@ -66,6 +67,7 @@ enum ChartListType {
     Special,
     Unstable,
     Popular,
+    Phigros,
 }
 
 /// 排行榜（/record/list15）单条记录里用到的字段。
@@ -115,6 +117,16 @@ struct ManageFavorite {
 type OnlineTaskResult = (Vec<ChartDisplayItem>, Vec<Chart>, u64);
 type OnlineTask = Task<Result<OnlineTaskResult>>;
 
+/// 自建章节视图（标题 = 章节名，只列出该章节成员的谱面；谱面只读，不可编辑/排序/删除）
+struct ChapterView {
+    /// 在 `data.user_chapters` 里的下标（点顶部章节名打开编辑器时用）
+    k: usize,
+    name: String,
+    charts: HashSet<String>,
+    /// 章节高级设置：HP 血量限制（只在本局开局时套用，不改写谱面自己的数据）
+    hp: prpr::config::HpMode,
+}
+
 pub struct LibraryPage {
     tabs: Tabs<ChartList>,
 
@@ -126,6 +138,8 @@ pub struct LibraryPage {
     online_task: Option<OnlineTask>,
     remote_charts: Option<Vec<Chart>>,
     builtin_task: Option<Task<Result<Vec<ChartItem>>>>,
+    /// 本次进入谱面库是否已经发起过内置谱面加载（懒加载防失败时每帧重试）
+    builtin_attempted: bool,
     xcsim_task: Option<Task<Result<(Vec<ChartDisplayItem>, u64)>>>,
     xcsim_login_task: Option<Task<Result<(i32, String, String)>>>,
     xcsim_charts: Option<Vec<crate::xcsim::XCSimChart>>,
@@ -133,6 +147,17 @@ pub struct LibraryPage {
     xcsim_login_username: String,
     xcsim_login_btn: DRectButton,
     loc_srv_task: Option<Task<Result<(Vec<ChartDisplayItem>, u64)>>>,
+    phigros_task: Option<Task<Result<(Vec<ChartDisplayItem>, u64)>>>,
+    /// Phigros 栏：底部难度条当前选中的难度槽（0=EZ,1=HD,2=IN,3=AT；没有该难度的曲目自动退到最高难度）
+    pgr_diff: usize,
+    /// Phigros 栏：哪首曲目当前切入隐藏 SP 难度（只有 Message 有；切别的难度槽会退出 SP）
+    pgr_sp_song: Option<String>,
+    /// Phigros 栏难度切换动画（色块滑动 + 数字滚动 + 颜色过渡，按官方录屏）
+    pgr_diff_anim: Option<PgrDiffAnim>,
+    /// Phigros 栏底部难度条四个槽位的点击热区（render 时更新，touch 时用）
+    pgr_slot_rects: [Rect; 4],
+    /// 难度条下方「异象」开关的点击热区（render 时更新，touch 时用）
+    anomaly_btn_rect: Rect,
 
     icons: Arc<Icons>,
     rank_icons: [SafeTexture; 8],
@@ -207,6 +232,11 @@ pub struct LibraryPage {
     delete_multi: Arc<AtomicBool>,
     multi_create_fav_task: Option<Task<Result<CreateFavorite>>>,
 
+    /// 「创建章节」模式：从章节页虚线创建卡进来，本地 tab 多选谱面，点操作按钮输入章节名创建
+    creating_chapter: bool,
+    /// 自建章节视图（标题 = 章节名，只列出该章节成员的谱面；谱面只读）
+    chapter_filter: Option<ChapterView>,
+
     next_page: Option<NextPage>,
     next_page_task: LocalTask<Result<NextPage>>,
 
@@ -273,8 +303,44 @@ pub struct LibraryPage {
     pending_download: u8,
     /// 正在自动下载的谱面标识（用户换歌 / 换 tab 就放弃这次下载）
     pending_download_key: Option<String>,
+    /// Phigros 官方解锁 / 首次游玩演出视频：开始前若还没下载完，从官网资源站下载
+    official_video_task: Option<Task<Result<()>>>,
+    official_video_key: Option<String>,
+    /// 下载失败后本次开打跳过演出（避免失败后反复重试）
+    official_video_skip: Option<String>,
+    /// Desultory Signals 过场里玩家亲自选了难度：选完后用该难度重新开打并跳过过场一次
+    official_ds_skip_once: Option<usize>,
+    /// 从过场 Pop 回来时，等 enter() 清完上一轮状态后再自动开打（不能在 on_result 里直接起 play_task，
+    /// 因为场景栈紧接着会调 enter() 把 play_task / pending_scene 清空）
+    pending_ds_launch: Option<usize>,
+    /// PPSR v2 等插件在「选中谱面」时输出的难度分析面板（谱面库也按 song.rs 一样托管它）
+    ppsr_task: LocalTask<Result<crate::plugins::SelectedOutput>>,
+    /// 当前已发起分析的谱面标识（选中项变化时清掉并重新分析）
+    ppsr_key: Option<String>,
+    ppsr_panel: crate::plugins::PpsrPanelState,
+    ppsr_toggle: DRectButton,
+    ppsr_collapsed: bool,
+    /// 当前选中曲目已触发过预下载的 key（切歌时按需后台预下载对应演出视频）
+    last_official_prefetch: Option<String>,
     /// 选谱页背景的穹顶特效（与主页同一套：半圆黑场 + TriGrid + 飘动粒子）
     backdrop: crate::splash_ui::Backdrop,
+    /// 离线渲染序幕的「干净谱面库」模式：隐藏图片里指定的顶部修改栏、本地/课题切换条、导入按钮、搜索框
+    pub(crate) render_clean: bool,
+}
+
+/// Phigros 难度切换动画（按官方录屏实测时长）：色块滑动 ≈0.16s，数字滚动 ≈0.24s，均 ease-out
+const PGR_DIFF_SLIDE: f32 = 0.16;
+const PGR_DIFF_ROLL: f32 = 0.24;
+
+/// Phigros 栏底部难度条切换动画：彩色块从 from 槽滑到 to 槽，数字从 roll_from 滚到 roll_to
+#[derive(Clone)]
+struct PgrDiffAnim {
+    song: String,
+    from: usize,
+    to: usize,
+    start: f32,
+    roll_from: f32,
+    roll_to: f32,
 }
 
 /// 最近一次开打的谱面信息：融合页不再经过独立 song.rs，结算/调偏移 Pop 回来时靠它补回原本 song.rs on_result 的行为
@@ -290,6 +356,8 @@ struct LastPlayed {
 
 impl LibraryPage {
     pub fn new(icons: Arc<Icons>, rank_icons: [SafeTexture; 8]) -> Result<Self> {        NEED_UPDATE.store(true, Ordering::Relaxed);
+        // 后台预热 Phigros 曲目表（启动就开始拉取或读缓存，进 Phigros 栏时不用再等）
+        crate::phigros::warmup();
         let icon_star = icons.star.clone();
         let new_list = |ty| ChartList::new(ty, Arc::clone(&icons), rank_icons.clone());
         Ok(Self {
@@ -301,7 +369,8 @@ impl LibraryPage {
                 (new_list(ChartListType::Special), || ttl!("chart-special")),
                 (new_list(ChartListType::Unstable), || ttl!("chart-unstable")),
                 (new_list(ChartListType::Popular), || tl!("popular")),
-            ] as [(ChartList, TitleFn); 7]),
+                (new_list(ChartListType::Phigros), || "Phigros".into()),
+            ] as [(ChartList, TitleFn); 8]),
 
             current_page: 0,
             online_total_page: 0,
@@ -310,7 +379,8 @@ impl LibraryPage {
 
             online_task: None,
         remote_charts: None,
-        builtin_task: Some(load_builtin_task()),
+        builtin_task: None,
+        builtin_attempted: false,
         xcsim_task: None,
         xcsim_login_task: None,
         xcsim_charts: None,
@@ -318,6 +388,12 @@ impl LibraryPage {
         xcsim_login_username: String::new(),
         xcsim_login_btn: DRectButton::new(),
         loc_srv_task: None,
+        phigros_task: None,
+        pgr_diff: 2,
+        pgr_sp_song: None,
+        pgr_diff_anim: None,
+        pgr_slot_rects: [Rect::new(0., 0., 0., 0.); 4],
+        anomaly_btn_rect: Rect::new(0., 0., 0., 0.),
 
             icons,
             rank_icons,
@@ -393,6 +469,9 @@ impl LibraryPage {
             delete_multi: Arc::default(),
             multi_create_fav_task: None,
 
+            creating_chapter: false,
+            chapter_filter: None,
+
             next_page: None,
             next_page_task: None,
 
@@ -441,8 +520,41 @@ impl LibraryPage {
             last_played: None,
             pending_download: 0,
             pending_download_key: None,
+            official_video_task: None,
+            official_video_key: None,
+            official_video_skip: None,
+            official_ds_skip_once: None,
+            pending_ds_launch: None,
+            ppsr_task: None,
+            ppsr_key: None,
+            ppsr_panel: crate::plugins::PpsrPanelState::default(),
+            ppsr_toggle: DRectButton::new(),
+            ppsr_collapsed: false,
+            last_official_prefetch: None,
             backdrop: crate::splash_ui::Backdrop::new(),
+            render_clean: false,
         })
+    }
+
+    /// 离线渲染用：直接把单个谱面塞进本地列表，供渲染序幕绘制谱面库；
+    /// 不跑 update，只调用 render，所以不会触发网络/本地扫描。
+    pub(crate) fn prepare_render_preview(&mut self, info: ChartInfo, illustration: SafeTexture, background: SafeTexture) {
+        self.tabs.goto(0., 0);
+        let mut illu = Illustration::from_done(illustration);
+        *illu.blurred.lock().unwrap() = Some(background);
+        illu.load_time = 0.0;
+        let item = ChartItem {
+            info: BriefChartInfo::from(info),
+            local_path: None,
+            illu,
+            chart_type: ChartType::Imported,
+            level_author: None,
+            xcsim_preview_url: None,
+            xcsim_illustration_url: None,
+        };
+        let view = &mut self.tabs.selected_mut().view;
+        view.set(0., vec![ChartDisplayItem::new(Some(item), None)]);
+        self.render_clean = true;
     }
 
     /// 以「躲避噪域」状态打开谱面库（小游戏入口用）：
@@ -452,6 +564,50 @@ impl LibraryPage {
         for list in page.tabs.iter_mut() {
             list.view.noise_zone_mode = true;
         }
+        Ok(page)
+    }
+
+    /// 以课题模式打开谱面库（章节页高级卡「课题模式」入口）。
+    pub fn new_course(icons: Arc<Icons>, rank_icons: [SafeTexture; 8]) -> Result<Self> {
+        let mut page = Self::new(icons, rank_icons)?;
+        page.enter_course_state();
+        Ok(page)
+    }
+
+    /// 以指定分类 tab 打开谱面库（章节页各分类卡「 PLAY」入口）：
+    /// 0 本地 / 1 内置 / 2 XC-SIM / 3 上架 / 4 特殊 / 5 未上架 / 6 热门。
+    pub fn new_at_tab(icons: Arc<Icons>, rank_icons: [SafeTexture; 8], tab: usize) -> Result<Self> {
+        let mut page = Self::new(icons, rank_icons)?;
+        page.tabs.goto(0., tab.min(7));
+        Ok(page)
+    }
+
+    /// 章节页「创建章节」虚线卡入口：本地 tab + 直接进多选态，选好谱面后点右上操作按钮输入章节名
+    pub fn new_create_chapter(icons: Arc<Icons>, rank_icons: [SafeTexture; 8]) -> Result<Self> {
+        let mut page = Self::new(icons, rank_icons)?;
+        page.creating_chapter = true;
+        page.tabs.goto(0., 0);
+        page.tabs.selected_mut().view.multi_select = Some(Vec::new());
+        show_message("勾选要放进章节的谱面，再点右上角操作按钮输入章节名").ok();
+        Ok(page)
+    }
+
+    /// 打开自建章节：本地 tab 只列出该章节成员的谱面，顶部标题显示章节名（只读视图，谱面不可修改）
+    pub fn new_chapter_view(
+        icons: Arc<Icons>,
+        rank_icons: [SafeTexture; 8],
+        k: usize,
+        name: String,
+        charts: Vec<String>,
+        hp: prpr::config::HpMode,
+    ) -> Result<Self> {
+        let mut page = Self::new(icons, rank_icons)?;
+        page.chapter_filter = Some(ChapterView {
+            k,
+            name,
+            charts: charts.into_iter().collect(),
+            hp,
+        });
         Ok(page)
     }
 
@@ -635,11 +791,8 @@ impl LibraryPage {
             return Ok(Some(path.clone()));
         }
         let Some(id) = chart.info.id else { return Ok(None) };
-        let path = match chart.chart_type {
-            ChartType::XCSim => format!("download/xcsim_{id}"),
-            ChartType::LocalServer => format!("download/loc_{id}"),
-            _ => format!("download/{id}"),
-        };
+        let _ = id;
+        let Some(path) = chart.remote_local_path() else { return Ok(None) };
         if Path::new(&format!("{}/{path}", dir::charts()?)).exists() {
             Ok(Some(path))
         } else {
@@ -647,13 +800,21 @@ impl LibraryPage {
         }
     }
 
-    /// 谱面级的 Mods / HP 设置（和 song.rs 详情页读写的是同一份数据）
-    fn chart_mods_hp(chart: &ChartItem) -> (prpr::config::Mods, prpr::config::HpMode) {
-        chart
+    /// 谱面级的 Mods / HP 设置（和 song.rs 详情页读写的是同一份数据）；
+    /// 若当前在自建章节视图里、且章节高级设置开了 HP 血量限制，则本局强制套用章节的 HP 档位
+    /// （只在开局传参生效，不写回谱面的 LocalChart::hp）
+    fn chart_mods_hp(&self, chart: &ChartItem) -> (prpr::config::Mods, prpr::config::HpMode) {
+        let (mods, mut hp) = chart
             .local_path
             .as_deref()
             .and_then(|path| get_data().charts.iter().find(|it| it.local_path == path).map(|it| (it.mods, it.hp)))
-            .unwrap_or_default()
+            .unwrap_or_default();
+        if let Some(cv) = &self.chapter_filter {
+            if cv.hp != prpr::config::HpMode::Off {
+                hp = cv.hp;
+            }
+        }
+        (mods, hp)
     }
 
     /// 右上工具栏图标（… / ☆ / ✎ / ⓘ / 🔧）：在本页内原位完成 song.rs 详情页的对应行为
@@ -676,6 +837,11 @@ impl LibraryPage {
         if tool == SongTool::Fav && bundled {
             return Ok(());
         }
+        // 自建章节视图里的谱面只读锁定：不允许进入「编辑谱面信息 / 修改 Mods」（章节里的谱面不能修改）
+        if self.chapter_filter.is_some() && matches!(tool, SongTool::Edit | SongTool::Mods) {
+            show_message("章节内谱面不可修改").warn();
+            return Ok(());
+        }
         // ✎ / 🔧 需要磁盘上的谱面目录；线上谱面还没下载就先提示（song.rs 里这两个按钮也是禁用态）
         if matches!(tool, SongTool::Edit | SongTool::Mods) {
             if raw_local.is_none() || bundled {
@@ -685,7 +851,7 @@ impl LibraryPage {
         }
         let local_path = raw_local.filter(|p| !p.starts_with(':') && !p.starts_with("builtin:"));
         if self.song_overlay.is_none() {
-            let (mods, hp) = Self::chart_mods_hp(&chart);
+            let (mods, hp) = self.chart_mods_hp(&chart);
             let mut scene = SongScene::new(chart.clone(), local_path.clone(), self.icons.clone(), self.rank_icons.clone(), mods, hp);
             scene.embed_init();
             self.song_overlay = Some(scene);
@@ -709,7 +875,7 @@ impl LibraryPage {
     /// 「开始」：直接以当前选中谱面进入游戏（不再拐进单独的 song.rs 详情页）
     /// `with_sound`：是否播开始按钮的 play 音效（点按钮那次播；自动下载完接着开打时不再重复播）
     fn start_game(&mut self, s: &mut SharedState, with_sound: bool) -> Result<()> {
-        if self.play_task.is_some() || self.pending_scene.is_some() || self.pending_download > 0 {
+        if self.play_task.is_some() || self.pending_scene.is_some() || self.pending_download > 0 || self.official_video_task.is_some() {
             return Ok(());
         }
         let t = s.t;
@@ -726,7 +892,7 @@ impl LibraryPage {
                 self.song_overlay_key = None;
             }
             if self.song_overlay.is_none() {
-                let (mods, hp) = Self::chart_mods_hp(&chart);
+                let (mods, hp) = self.chart_mods_hp(&chart);
                 let mut scene = SongScene::new(chart.clone(), None, self.icons.clone(), self.rank_icons.clone(), mods, hp);
                 scene.embed_init();
                 self.song_overlay = Some(scene);
@@ -741,9 +907,85 @@ impl LibraryPage {
             self.finish_search();
             return Ok(());
         };
-        let (mods, hp) = Self::chart_mods_hp(&chart);
+        let (mods, hp) = self.chart_mods_hp(&chart);
         let is_xcsim = chart.chart_type == ChartType::XCSim;
         let id = chart.info.id;
+        // Phigros 官谱：打开「异象」且该曲有官方解锁 / 首次游玩演出时，准备本地视频资源（没有才从官网下载）
+        let pgr_key = if chart.chart_type == ChartType::Phigros {
+            chart.info.id.and_then(crate::phigros::lookup)
+        } else {
+            None
+        };
+        let official_enabled = cfg!(feature = "video")
+            && chart.chart_type == ChartType::Phigros
+            && get_data().config.official_effects;
+        let is_ds_scene = official_enabled && pgr_key.as_ref().is_some_and(|k| k.id == crate::phigros::DS_SONG_ID);
+        let skip_ds_here = is_ds_scene && pgr_key.as_ref().is_some_and(|k| self.official_ds_skip_once == Some(k.diff));
+        let chart_key_now = Self::chart_key(&chart);
+        let official_blocked = self.official_video_skip.as_deref() == Some(chart_key_now.as_str());
+        let mut official_videos: Option<OfficialVideos> = None;
+        if official_enabled && !skip_ds_here && !official_blocked {
+            if is_ds_scene {
+                // Desultory Signals 交互过场：需要开场、难度选择、四段难度演出全部就绪
+                let ids = crate::phigros::desultory_video_ids();
+                if crate::phigros::official_videos_ready(&ids) {
+                    self.official_video_skip = None;
+                    let paths: Vec<Option<std::path::PathBuf>> = ids
+                        .iter()
+                        .map(|id| crate::phigros::official_video_path(id))
+                        .collect();
+                    if let [Some(intro), Some(select), Some(e0), Some(e1), Some(e2), Some(e3)] = paths.as_slice() {
+                        official_videos = Some(OfficialVideos::Desultory {
+                            intro: intro.clone(),
+                            select: select.clone(),
+                            diffs: [e0.clone(), e1.clone(), e2.clone(), e3.clone()],
+                        });
+                    }
+                } else {
+                    if self.official_video_task.is_none() {
+                        let ids_s: Vec<String> = ids.iter().map(|s| (*s).to_owned()).collect();
+                        self.official_video_task = Some(Task::new(async move {
+                            crate::phigros::ensure_official_videos(&ids_s).await
+                        }));
+                        self.official_video_key = Some(chart_key_now);
+                        for list in self.tabs.iter_mut() {
+                            list.view.stop_preview();
+                        }
+                        self.finish_search();
+                    }
+                    return Ok(());
+                }
+            } else if let Some(k) = pgr_key.as_ref() {
+                let official_ids = crate::phigros::official_video_ids(&k.id, k.diff);
+                if !official_ids.is_empty() {
+                    if crate::phigros::official_videos_ready(&official_ids) {
+                        self.official_video_skip = None;
+                        let mut paths = Vec::with_capacity(official_ids.len());
+                        for id in &official_ids {
+                            if let Some(p) = crate::phigros::official_video_path(id) {
+                                paths.push(p);
+                            }
+                        }
+                        if paths.len() == official_ids.len() {
+                            official_videos = Some(OfficialVideos::Playlist(paths));
+                        }
+                    } else {
+                        if self.official_video_task.is_none() {
+                            let ids: Vec<String> = official_ids.iter().map(|s| (*s).to_owned()).collect();
+                            self.official_video_task = Some(Task::new(async move {
+                                crate::phigros::ensure_official_videos(&ids).await
+                            }));
+                            self.official_video_key = Some(chart_key_now);
+                            for list in self.tabs.iter_mut() {
+                                list.view.stop_preview();
+                            }
+                            self.finish_search();
+                        }
+                        return Ok(());
+                    }
+                }
+            }
+        }
         let (is_unlock, record) = {
             let data = get_data();
             let local = chart.local_path.as_deref().and_then(|p| data.charts.iter().find(|it| it.local_path == p));
@@ -780,7 +1022,11 @@ impl LibraryPage {
             is_unlock,
             is_xcsim,
             preload,
+            official_videos,
         )?;
+        if skip_ds_here {
+            self.official_ds_skip_once = None;
+        }
         Ok(())
     }
 
@@ -830,8 +1076,121 @@ impl LibraryPage {
                     return Some((rec.score, rec.accuracy, rec.full_combo));
                 }
             }
+            // 已下载但不在 data.charts 里按 id 能查到的谱面（Phigros 官谱落在 charts/download/pgr_{id}）：
+            // 先按本地路径找 LocalChart 条目，再兜底 local_records
+            if let Some(path) = chart.remote_local_path() {
+                if let Some(local) = data.charts.iter().find(|c| c.local_path == path) {
+                    if let Some(rec) = &local.record {
+                        return Some((rec.score, rec.accuracy, rec.full_combo));
+                    }
+                }
+                if let Some(rec) = data.local_records.get(path.as_str()).and_then(|it| it.as_ref()) {
+                    return Some((rec.score, rec.accuracy, rec.full_combo));
+                }
+            }
         }
         None
+    }
+
+    /// Phigros 栏：把列表里每一项都换成它在 `self.pgr_diff` 槽位下的难度（没有该难度退到最高难度）
+    fn pgr_apply_diff_to_list(&mut self) {
+        let diff = self.pgr_diff;
+        let Some(songs) = crate::phigros::cached_songs() else { return };
+        let Some(charts) = self.tabs.selected_mut().view.charts.as_mut() else { return };
+        for item in charts.iter_mut() {
+            let Some(chart) = item.chart.as_mut() else { continue };
+            if chart.chart_type != ChartType::Phigros {
+                continue;
+            }
+            let Some(nid) = chart.info.id else { continue };
+            let Some(ck) = crate::phigros::lookup(nid) else { continue };
+            let Some(song) = songs.iter().find(|s| s.id == ck.id) else { continue };
+            let eff = if self.pgr_sp_song.as_deref() == Some(song.id.as_str())
+                && song.diffs.get(4).and_then(|d| *d).is_some()
+            {
+                4
+            } else {
+                crate::phigros::effective_diff(&song.diffs, diff)
+            };
+            let key = song.key(eff);
+            chart.info.id = Some(crate::phigros::num_id(&song.id, eff));
+            chart.info.level = key.level();
+            chart.info.name = key.name;
+            chart.info.difficulty = key.diff_val;
+            chart.info.charter = key.charter;
+            chart.info.composer = key.composer;
+            chart.info.illustrator = key.illustrator;
+        }
+    }
+
+    /// Phigros 栏：点底部难度条某个槽位 → 当前选中曲目切到这个难度（官方录屏里的操作方式）
+    fn pgr_switch_diff(&mut self, target: usize, t: f32) {
+        if target >= 4 {
+            return;
+        }
+        let Some(songs) = crate::phigros::cached_songs() else { return };
+        let Some(chart) = self.tabs.selected().view.selected_chart() else { return };
+        if chart.chart_type != ChartType::Phigros {
+            return;
+        }
+        let Some(nid) = chart.info.id else { return };
+        let Some(ck) = crate::phigros::lookup(nid) else { return };
+        let Some(song) = songs.iter().find(|s| s.id == ck.id) else { return };
+        // 曲目没有这个难度（比如没 AT 的曲子点 AT）：不响应
+        if song.diffs.get(target).cloned().flatten().is_none() {
+            return;
+        }
+        let cur_diff = ck.diff;
+        if target == cur_diff {
+            return;
+        }
+        // 数字滚动：旧难度的定数 → 新难度的定数（取整数，与列表/难度条显示口径一致）
+        let new_key = song.key(target);
+        let roll_to = crate::charts_view::parse_level_number(&new_key.level()).unwrap_or(new_key.diff_val).trunc().max(0.);
+        // 从隐藏 SP 切回普通难度时没有定数可滚，直接落位
+        let roll_from = if cur_diff >= 4 {
+            roll_to
+        } else {
+            crate::charts_view::parse_level_number(&chart.info.level).unwrap_or(chart.info.difficulty).trunc().max(0.)
+        };
+        let anim_from = if cur_diff >= 4 { 3 } else { cur_diff };
+        self.pgr_sp_song = None;
+        self.pgr_diff = target;
+        self.pgr_apply_diff_to_list();
+        // 切难度后顺手把新难度的谱面 JSON 也预取好（点「开始」直接命中缓存，下载只剩写盘）
+        crate::phigros::prefetch(&[(song.id.clone(), target)]);
+        self.pgr_diff_anim = Some(PgrDiffAnim {
+            song: song.id.clone(),
+            from: anim_from,
+            to: target,
+            start: t,
+            roll_from,
+            roll_to,
+        });
+    }
+
+    /// Phigros 栏：长按谱面信息难度块满 1 秒，选中曲目进入隐藏 SP 难度（目前只有 Message）。
+    fn pgr_enter_sp(&mut self, song_id: &str, _t: f32) {
+        if self.tabs.selected().ty != ChartListType::Phigros {
+            return;
+        }
+        let Some(chart) = self.tabs.selected().view.selected_chart() else { return };
+        if chart.chart_type != ChartType::Phigros {
+            return;
+        }
+        let Some(ck) = chart.info.id.and_then(crate::phigros::lookup) else { return };
+        if ck.id != song_id || ck.diff >= 4 {
+            return;
+        }
+        let Some(songs) = crate::phigros::cached_songs() else { return };
+        let Some(song) = songs.iter().find(|s| s.id == song_id) else { return };
+        if song.diffs.get(4).and_then(|d| *d).is_none() {
+            return;
+        }
+        self.pgr_sp_song = Some(song.id.clone());
+        self.pgr_diff_anim = None;
+        self.pgr_apply_diff_to_list();
+        crate::phigros::prefetch(&[(song.id.clone(), 4)]);
     }
 
     /// 当前选中项是线上谱面时，拉一次自己的排行榜名次（只拉一次，缓存进 ldb_rank）
@@ -859,6 +1218,60 @@ impl LibraryPage {
         self.ldb_task = Some(Task::new(async move {
             let req = Client::get(format!("/record/list15/{id}"));
             Ok(recv_raw(req.query(&[("std", false)])).await?.json().await?)
+        }));
+    }
+
+    /// 谱面库同样当作 song.rs 托管 PPSR v2 等插件的「选中谱面」分析：
+    /// 选中项变化时重新提交分析，分析完成把结果发布到插件运行时，供浮动难度面板绘制。
+    fn update_ppsr_analysis(&mut self) {
+        if let Some(task) = self.ppsr_task.as_mut() {
+            if let Some(result) = poll_future(task.as_mut()) {
+                self.ppsr_task = None;
+                match result {
+                    Ok(output) => { crate::plugins::publish_selected(output); }
+                    Err(err) => { warn!("PPSR analysis failed: {err:?}"); }
+                }
+            }
+        }
+        if !crate::plugins::chart_selected_needed() {
+            if self.ppsr_key.is_some() {
+                self.ppsr_key = None;
+                self.ppsr_task = None;
+                crate::plugins::clear_chart_selected_reports();
+            }
+            return;
+        }
+        let chart = self.tabs.selected().view.selected_chart().cloned();
+        let key = chart.as_ref().map(Self::chart_key);
+        if self.ppsr_key == key {
+            return;
+        }
+        self.ppsr_key = key;
+        self.ppsr_task = None;
+        let Some(chart) = chart else {
+            crate::plugins::clear_chart_selected_reports();
+            return;
+        };
+        let path = match Self::resolve_local_path(&chart) {
+            Ok(Some(path)) => path,
+            _ => {
+                crate::plugins::clear_chart_selected_reports();
+                return;
+            }
+        };
+        let job = crate::plugins::begin_chart_selected();
+        let chart_set = if matches!(chart.chart_type, ChartType::Integrated | ChartType::Phigros) { "phigros" } else { "phira" };
+        let root = dir::charts();
+        self.ppsr_task = Some(Box::pin(async move {
+            let source = if path.starts_with(':') {
+                let mut fs = fs_from_path(&path)?;
+                let info = fs::load_info(fs.as_mut()).await?;
+                let bytes = GameScene::load_chart_bytes(fs.as_mut(), &info).await?;
+                crate::plugins::SelectedSource::Embedded { info, bytes }
+            } else {
+                crate::plugins::SelectedSource::Local(std::path::PathBuf::from(root?).join(path))
+            };
+            crate::plugins::run_selected(job, source, chart_set).await
         }));
     }
 
@@ -1273,6 +1686,7 @@ impl LibraryPage {
                             })),
                             loaded: Arc::default(),
                             blurred: Arc::default(),
+                            blur_task: None,
                             load_time: f32::NAN,
                         }
                     } else {
@@ -1381,6 +1795,111 @@ impl LibraryPage {
         }));
     }
 
+    /// 按当前选中的分栏重新加载列表
+    fn reload_current_tab(&mut self) {
+        match self.tabs.selected().ty {
+            ChartListType::XCSim => self.load_xcsim(),
+            ChartListType::LocalServer => self.load_loc_srv(),
+            ChartListType::Phigros => self.load_phigros(),
+            _ => self.load_online(),
+        }
+    }
+
+    /// 加载 Phigros 官谱列表（数据源：7aGiven/Phigros_Resource，与 swordalt/phigros-chart-downloader 同源）
+    /// 每首歌只出一项（不再把 EZ/HD/IN/AT 拆成 4 项）；难度由底部难度条切换（官方录屏里的操作方式），
+    /// 列表里每行的定数 / 评级都按当前选中的难度显示。
+    /// Phigros 栏不分页：一次把全部曲目都列出来。
+    fn load_phigros(&mut self) {
+        self.tabs.selected_mut().view.reset_scroll();
+        self.tabs.selected_mut().view.clear();
+        self.online_total_page = 0;
+        self.pgr_diff_anim = None;
+        self.pgr_sp_song = None;
+        let search = self.search_str.trim().to_lowercase();
+        let pgr_diff = self.pgr_diff;
+        self.phigros_task = Some(Task::new(async move {
+            let songs = crate::phigros::fetch_songs(false).await?;
+            let mut all: Vec<(crate::phigros::PgrSong, usize)> = Vec::new();
+            for song in &songs {
+                let diff = crate::phigros::effective_diff(&song.diffs, pgr_diff);
+                if !search.is_empty() {
+                    let hit = |s: &str| s.to_lowercase().contains(&search);
+                    let mut hit_any = hit(&song.name) || hit(&song.composer) || hit(&song.illustrator);
+                    if !hit_any {
+                        for d in 0..4 {
+                            if song.diffs[d].is_none() {
+                                continue;
+                            }
+                            let k = song.key(d);
+                            if hit(&k.level()) || hit(&k.charter) {
+                                hit_any = true;
+                                break;
+                            }
+                        }
+                    }
+                    if !hit_any {
+                        continue;
+                    }
+                }
+                all.push((song.clone(), diff));
+            }
+            let total_page = if all.is_empty() { 0 } else { 1 };
+            let items: Vec<ChartDisplayItem> = all
+                .into_iter()
+                .map(|(song, diff)| {
+                    let key = song.key(diff);
+                    let nid = crate::phigros::num_id(&key.id, key.diff);
+                    let song_id = key.id.clone();
+                    // 不分页后一次会建 332 项：曲绘任务必须等选中该项（notify）才真正去下载/解码，
+                    // 否则一进 Phigros 栏就会同时发 332 个请求
+                    let notify: Arc<tokio::sync::Notify> = Arc::default();
+                    let illu = Illustration {
+                        texture: (crate::page::BLACK_TEXTURE.clone(), crate::page::BLACK_TEXTURE.clone()),
+                        notify: Arc::clone(&notify),
+                        task: Some(Task::new(async move {
+                            notify.notified().await;
+                            let bytes = crate::phigros::fetch_illustration(&song_id).await?;
+                            // PNG 解码是 CPU 活，丢到阻塞线程池，别卡住 tokio worker
+                            let image = tokio::task::spawn_blocking(move || image::load_from_memory(&bytes)).await??;
+                            Ok((image, None))
+                        })),
+                        loaded: Arc::default(),
+                        blurred: Arc::default(),
+                        blur_task: None,
+                        load_time: f32::NAN,
+                    };
+                    ChartDisplayItem::new(
+                        Some(ChartItem {
+                            info: BriefChartInfo {
+                                id: Some(nid),
+                                uploader: None,
+                                name: key.name.clone(),
+                                level: key.level(),
+                                difficulty: key.diff_val,
+                                intro: String::new(),
+                                charter: key.charter.clone(),
+                                composer: key.composer.clone(),
+                                illustrator: key.illustrator.clone(),
+                                created: None,
+                                updated: None,
+                                chart_updated: None,
+                                has_unlock: false,
+                            },
+                            local_path: None,
+                            illu,
+                            chart_type: ChartType::Phigros,
+                            level_author: None,
+                            xcsim_preview_url: None,
+                            xcsim_illustration_url: None,
+                        }),
+                        None,
+                    )
+                })
+                .collect();
+            Ok((items, total_page))
+        }));
+    }
+
     fn sync_local(&mut self, s: &SharedState) {
         let mut charts_local = s.charts_local.iter().collect::<Vec<_>>();
         self.current_order.apply(&mut charts_local, |it| it);
@@ -1445,10 +1964,14 @@ impl LibraryPage {
                 if cfg!(closed) {
                     charts.push(ChartDisplayItem::new(None, None));
                 }
+                let chapter_set = self.chapter_filter.as_ref().map(|it| &it.charts);
                 charts.extend(
                     charts_local
                         .iter()
-                        .filter(|it| local_matcher(it))
+                        .filter(|it| {
+                            local_matcher(it)
+                                && chapter_set.is_none_or(|set| it.local_path.as_deref().is_some_and(|p| set.contains(p)))
+                        })
                         .map(|it| ChartDisplayItem::new(Some((*it).clone()), None)),
                 )
             }
@@ -1762,6 +2285,24 @@ impl Page for LibraryPage {
     }
 
     fn enter(&mut self, s: &mut SharedState) -> Result<()> {
+        // 自建章节视图：从「编辑章节」浮层返回后同步章节最新的名称 / 高级设置（成员谱面锁定不变）；
+        // 若该章节已在编辑器里被删除，直接退回章节页
+        if let Some(k) = self.chapter_filter.as_ref().map(|it| it.k) {
+            let latest = get_data().user_chapters.get(k).map(|ch| (ch.name.clone(), ch.hp, ch.charts.clone()));
+            match latest {
+                Some((name, hp, charts)) => {
+                    if let Some(cv) = &mut self.chapter_filter {
+                        cv.name = name;
+                        cv.hp = hp;
+                        cv.charts = charts.into_iter().collect();
+                    }
+                }
+                None => {
+                    self.next_page = Some(NextPage::Pop);
+                    return Ok(());
+                }
+            }
+        }
         // 只要在谱面库里（包括从游玩 / 子页面返回后重新 enter），主页 BGM 一律静音，
         // 避免返回瞬间 BGM 淡入半秒又被试听掐断；离开页面（Drop）时再恢复。
         crate::scene::HOME_BGM_SUSPEND.store(true, Ordering::SeqCst);
@@ -1773,13 +2314,37 @@ impl Page for LibraryPage {
         self.last_played = None;
         self.pending_download = 0;
         self.pending_download_key = None;
+        // 重进谱面库时重置插件分析，确保插件重载/设置变化后也会重新算
+        self.ppsr_key = None;
+        self.ppsr_task = None;
+        crate::plugins::clear_chart_selected_reports();
         if FAV_UPDATED.swap(false, Ordering::SeqCst) {
             self.sync_local(s);
+        }
+        // 从 Desultory Signals 选难度过场返回：enter 已清完上一轮状态，这里再自动进入所选难度
+        if let Some(chosen) = self.pending_ds_launch.take() {
+            self.pgr_sp_song = None;
+            self.pgr_diff = chosen.min(3);
+            self.pgr_apply_diff_to_list();
+            self.official_ds_skip_once = Some(self.pgr_diff);
+            self.start_game(s, false)?;
         }
         Ok(())
     }
 
     fn on_result(&mut self, res: Box<dyn Any>, s: &mut SharedState) -> Result<()> {
+        // Desultory Signals 过场里玩家亲手选的难度：记下难度，等 enter() 后自动开打
+        let res = match res.downcast::<usize>() {
+            Ok(diff) => {
+                self.pgr_sp_song = None;
+                self.pgr_diff = (*diff).min(3);
+                self.pgr_apply_diff_to_list();
+                self.official_ds_skip_once = Some(self.pgr_diff);
+                self.pending_ds_launch = Some(self.pgr_diff);
+                return Ok(());
+            }
+            Err(res) => res,
+        };
         let res = match res.downcast::<bool>() {
             Err(res) => res,
             Ok(delete) => {
@@ -1845,6 +2410,14 @@ impl Page for LibraryPage {
                 // 既不吞掉（吞了按钮就点不到），也不能继续往下交给选谱轮盘。
                 return Ok(false);
             }
+        }
+        // PPSR v2 难度分析浮动面板（与 song.rs 一样：面板拖动/收起按钮优先吃掉触摸）
+        if self.ppsr_panel.touch(touch) {
+            return Ok(true);
+        }
+        if self.ppsr_toggle.touch(touch, t) {
+            self.ppsr_collapsed = !self.ppsr_collapsed;
+            return Ok(true);
         }
         let choose_cover = CHOOSE_COVER.load(Ordering::Relaxed);
         if !choose_cover {
@@ -1921,8 +2494,19 @@ impl Page for LibraryPage {
             }
         }
         // ===== 顶层控件（画在曲绘之上，先于列表接收触摸）=====
-        // 搜索框右侧的分类名：点击展开分类菜单
-        if self.tab_title_btn.touch(touch) {
+        // 自建章节视图锁在本地 tab：点顶部章节名直接打开该章节的「编辑 / 高级设置」；创建章节模式里禁用分类条
+        if let Some(k) = self.chapter_filter.as_ref().map(|it| it.k) {
+            if self.tab_title_btn.touch(touch) {
+                button_hit();
+                self.finish_search();
+                self.next_page = Some(NextPage::Overlay(Box::new(ChapterEditorPage::new(k))));
+                return Ok(true);
+            }
+        } else if self.creating_chapter {
+            if self.tab_title_btn.contains(touch.position) {
+                return Ok(true);
+            }
+        } else if self.tab_title_btn.touch(touch) {
             button_hit();
             self.search_btn.invalidate();
             self.finish_search();
@@ -1930,7 +2514,9 @@ impl Page for LibraryPage {
             return Ok(true);
         }
         // ===== 课题模式（与谱面库一体）顶部「课题模式」条 + 右侧课题面板按钮 =====
-        if self.course_tab_btn.touch(touch, t) {
+        if (self.creating_chapter || self.chapter_filter.is_some()) && touch.phase == TouchPhase::Started {
+            // 创建章节 / 自建章节视图里不切课题态
+        } else if self.course_tab_btn.touch(touch, t) {
             self.finish_search();
             if self.course_selection.is_some() {
                 self.exit_course();
@@ -2012,21 +2598,21 @@ impl Page for LibraryPage {
                 return Ok(true);
             }
         }
-        if !matches!(self.tabs.selected().ty, ChartListType::Local | ChartListType::Builtin) {
+        if !matches!(self.tabs.selected().ty, ChartListType::Local | ChartListType::Builtin | ChartListType::Phigros) {
             // 加载中禁止切换分页
-            let is_loading = self.xcsim_task.is_some() || self.loc_srv_task.is_some() || self.online_task.is_some();
+            let is_loading = self.xcsim_task.is_some() || self.loc_srv_task.is_some() || self.phigros_task.is_some() || self.online_task.is_some();
             if !is_loading {
                 if self.prev_page_btn.touch(touch, t) {
                     if self.current_page != 0 {
                         self.current_page -= 1;
-                        self.load_online();
+                        self.reload_current_tab();
                     }
                     return Ok(true);
                 }
                 if self.next_page_btn.touch(touch, t) {
                     if self.current_page + 1 < self.total_page() {
                         self.current_page += 1;
-                        self.load_online();
+                        self.reload_current_tab();
                     }
                     return Ok(true);
                 }
@@ -2127,6 +2713,20 @@ impl Page for LibraryPage {
                     return Ok(true);
                 }
             }
+            ChartListType::Phigros => {
+                if !self.search_str.is_empty() && self.search_clr_btn.touch(touch) {
+                    button_hit();
+                    self.search_str.clear();
+                    self.finish_search();
+                    self.current_page = 0;
+                    self.load_phigros();
+                    return Ok(true);
+                }
+                if !self.search_clr_btn.contains(touch.position) && self.search_btn.touch(touch, t) {
+                    self.begin_search();
+                    return Ok(true);
+                }
+            }
             ChartListType::LocalServer => {
                 if !self.search_str.is_empty() && self.search_clr_btn.touch(touch) {
                     button_hit();
@@ -2145,6 +2745,17 @@ impl Page for LibraryPage {
         // 课题多选态下隐藏普通多选操作（导出/收藏/删除等），与 Pro 一致
         if self.course_selection.is_none() && self.tabs.selected_mut().view.multi_select.is_some() {
             if self.multi_operation_btn.touch(touch, t) {
+                if self.creating_chapter {
+                    // 「创建章节」模式：操作按钮 = 用当前选中的本地谱面创建章节（先输入章节名）
+                    let empty = self.tabs.selected().view.multi_select.as_ref().is_none_or(|it| it.is_empty());
+                    if empty {
+                        show_message("请先选择至少一张谱面").warn();
+                    } else {
+                        self.finish_search();
+                        request_input("new_chapter", InputBox::new());
+                    }
+                    return Ok(true);
+                }
                 let is_online = self.tabs.selected().ty != ChartListType::Local;
                 let is_builtin = self.tabs.selected().ty == ChartListType::Builtin;
                 let mut options = vec!["multi-export"];
@@ -2168,12 +2779,44 @@ impl Page for LibraryPage {
                 return Ok(true);
             }
             if self.multi_select_cancel_btn.touch(touch, t) {
-                self.tabs.selected_mut().view.multi_select = None;
+                if self.creating_chapter {
+                    // 「创建章节」模式下取消 = 放弃创建，回到章节页
+                    self.creating_chapter = false;
+                    self.tabs.selected_mut().view.multi_select = None;
+                    self.next_page = Some(NextPage::Pop);
+                } else {
+                    self.tabs.selected_mut().view.multi_select = None;
+                }
                 return Ok(true);
             }
         }
         if self.order_btn.touch(touch, t) {
             self.need_show_order_meta_menu = true;
+            return Ok(true);
+        }
+
+        // ===== Phigros 栏：底部难度条 EZ/HD/IN/AT 槽位点一下切难度（官方录屏里的操作，只给 Phigros）=====
+        if self.tabs.selected().ty == ChartListType::Phigros
+            && self.course_selection.is_none()
+            && self.tabs.selected().view.multi_select.is_none()
+            && touch.phase == TouchPhase::Started
+        {
+            for i in 0..4 {
+                if self.pgr_slot_rects[i].contains(touch.position) {
+                    self.pgr_switch_diff(i, t);
+                    return Ok(true);
+                }
+            }
+        }
+        if touch.phase == TouchPhase::Started
+            && self.anomaly_btn_rect.w > 0.
+            && self.anomaly_btn_rect.h > 0.
+            && self.anomaly_btn_rect.contains(touch.position)
+        {
+            button_hit();
+            let data = get_data_mut();
+            data.config.official_effects = !data.config.official_effects;
+            let _ = save_data();
             return Ok(true);
         }
 
@@ -2205,6 +2848,17 @@ impl Page for LibraryPage {
             for list in self.tabs.iter_mut() {
                 list.view.stop_preview();
             }
+        }
+
+        // 内置谱面列表懒加载：以前每次进谱面库都在后台重新解一遍内置谱面包（逐谱面建 ZipFileSystem + load_info，
+        // 很吃 CPU，还会和曲绘加载抢线程导致进库卡一下）；现在只在真的切到「内置」tab 或进课题选择时才加载
+        if !self.builtin_attempted
+            && self.builtin_task.is_none()
+            && s.charts_builtin.is_empty()
+            && (self.tabs.selected().ty == ChartListType::Builtin || self.course_selection.is_some())
+        {
+            self.builtin_attempted = true;
+            self.builtin_task = Some(load_builtin_task());
         }
 
         if let Some(task) = &mut self.builtin_task {
@@ -2270,19 +2924,32 @@ impl Page for LibraryPage {
             }
         }
         self.request_ldb_rank();
+        self.update_ppsr_analysis();
 
         // 顶部「…」列表切换菜单
         self.tab_menu.update(t);
         if self.tab_menu.changed() {
             let idx = self.tab_menu.selected();
-            if idx < 8 {
+            if idx < 9 && self.chapter_filter.is_none() {
                 self.tabs.goto(s.rt, idx);
+            }
+        }
+        // 「创建章节」模式：锁在本地 tab 的多选态（切 tab / 退出多选都会清掉多选，这里兜底拉回）
+        if self.creating_chapter {
+            if self.tabs.selected().ty != ChartListType::Local {
+                self.tabs.goto(s.rt, 0);
+            }
+            if let Some(list) = self.tabs.iter_mut().find(|it| it.ty == ChartListType::Local) {
+                if list.view.multi_select.is_none() {
+                    list.view.multi_select = Some(Vec::new());
+                }
             }
         }
 
         let is_local = self.tabs.selected().ty == ChartListType::Local || self.tabs.selected().ty == ChartListType::Builtin;
         let is_xcsim = self.tabs.selected().ty == ChartListType::XCSim;
         let is_loc_srv = self.tabs.selected().ty == ChartListType::LocalServer;
+        let is_phigros = self.tabs.selected().ty == ChartListType::Phigros;
         if self.tabs.changed() {
             // 切 tab：把所有 tab 的试听都停掉（每个 tab 各自持有 preview 的 Music，非选中 tab 的
             // view.update 不再跑，不手动停就会和新 tab 的试听叠在一起响）
@@ -2294,6 +2961,7 @@ impl Page for LibraryPage {
             self.online_task = None;
             self.xcsim_task = None;
             self.loc_srv_task = None;
+            self.phigros_task = None;
             if is_local {
                 self.sync_local(s);
             } else if is_xcsim {
@@ -2302,6 +2970,9 @@ impl Page for LibraryPage {
             } else if is_loc_srv {
                 self.current_page = 0;
                 self.load_loc_srv();
+            } else if is_phigros {
+                self.current_page = 0;
+                self.load_phigros();
             } else {
                 self.current_page = 0;
                 self.load_online();
@@ -2396,6 +3067,18 @@ impl Page for LibraryPage {
                 self.loc_srv_task = None;
             }
         }
+        if let Some(task) = &mut self.phigros_task {
+            if let Some(res) = task.take() {
+                match res {
+                    Err(err) => show_error(err.context("Failed to load Phigros charts")),
+                    Ok((charts, total_page)) => {
+                        self.online_total_page = total_page as u64;
+                        self.tabs.selected_mut().view.set(t, charts);
+                    }
+                }
+                self.phigros_task = None;
+            }
+        }
         self.order_menu.update(t);
         self.order_meta_menu.update(t);
         self.multi_operation_menu.update(t);
@@ -2413,6 +3096,36 @@ impl Page for LibraryPage {
                 self.song_overlay = None;
                 self.song_overlay_key = None;
             }
+        }
+        // 选中 Phigros 曲目且开着异象：按需后台预下载它的官方解锁 / 首次游玩演出视频
+        if !self.render_clean && cfg!(feature = "video") && is_phigros && get_data().config.official_effects {
+            let sel_official: Option<(String, Vec<&'static str>)> = self.tabs.selected().view.selected_chart().and_then(|c| {
+                if c.chart_type != ChartType::Phigros {
+                    return None;
+                }
+                let k = crate::phigros::lookup(c.info.id?)?;
+                if k.id == crate::phigros::DS_SONG_ID {
+                    let ids: Vec<&'static str> = crate::phigros::desultory_video_ids().to_vec();
+                    Some((format!("{}|desultory", k.id), ids))
+                } else {
+                    let ids = crate::phigros::official_video_ids(&k.id, k.diff);
+                    if ids.is_empty() {
+                        None
+                    } else {
+                        Some((format!("{}|{}", k.id, k.diff), ids))
+                    }
+                }
+            });
+            if let Some((key, ids)) = sel_official {
+                if self.last_official_prefetch.as_deref() != Some(key.as_str()) {
+                    self.last_official_prefetch = Some(key);
+                    crate::phigros::prefetch_official_videos(&ids);
+                }
+            } else {
+                self.last_official_prefetch = None;
+            }
+        } else {
+            self.last_official_prefetch = None;
         }
         let mut overlay_scene = None;
         if let Some(song) = &mut self.song_overlay {
@@ -2491,6 +3204,38 @@ impl Page for LibraryPage {
                 }
             }
         }
+        // 官方演出视频下载中用户换歌 / 换 tab：停止等待（后台下载继续，回到该曲仍可复用）
+        if self.official_video_task.is_some() && self.official_video_key.as_deref() != cur_key.as_deref() {
+            self.official_video_task = None;
+            self.official_video_key = None;
+        }
+        // 官方演出视频下载完成 → 直接接着开打（失败则提示并跳过演出继续进游戏）
+        let official_video_done = if let Some(task) = &mut self.official_video_task {
+            task.take()
+        } else {
+            None
+        };
+        if let Some(res) = official_video_done {
+            self.official_video_task = None;
+            let key = self.official_video_key.take();
+            match res {
+                Ok(()) => {
+                    self.official_video_skip = None;
+                    if key.is_some() && key == cur_key {
+                        self.start_game(s, false)?;
+                    }
+                }
+                Err(err) => {
+                    if let Some(k) = key.clone() {
+                        self.official_video_skip = Some(k);
+                    }
+                    show_error(err.context("下载官方演出视频失败"));
+                    if key.is_some() && key == cur_key {
+                        self.start_game(s, false)?;
+                    }
+                }
+            }
+        }
         if let Some(task) = &mut self.play_task {
             if let Some(res) = poll_future(task.as_mut()) {
                 self.play_task = None;
@@ -2513,8 +3258,8 @@ impl Page for LibraryPage {
         let overlay_active = self.song_overlay.as_ref().is_some_and(|it| it.overlay_active());
         // 已经按下「开始」、正在加载 / 过场 / 等场景栈接管：轮盘也冻结，
         // 否则选谱页的试听音频会在加载期间又自己响起来（和游戏音乐叠在一起）
-        let starting = self.play_task.is_some() || self.pending_scene.is_some() || self.pending_download > 0;
-        self.tabs.selected_mut().view.can_refresh = !is_local || self.current_fav_index.is_some();
+        let starting = self.play_task.is_some() || self.pending_scene.is_some() || self.pending_download > 0 || self.official_video_task.is_some();
+        self.tabs.selected_mut().view.can_refresh = (!is_local || self.current_fav_index.is_some()) && !is_phigros;
         if overlay_active || starting {
             // 详情浮层（侧栏 / 菜单 / 弹窗）打开或正在进游戏时冻结曲绘轮盘：不让滚轮 / 拖动换歌
             let _ = prpr::judge::take_wheel();
@@ -2562,8 +3307,11 @@ impl Page for LibraryPage {
                     }
                 }
             } else {
-                self.load_online();
+                self.reload_current_tab();
             }
+        }
+        if let Some(song_id) = self.tabs.selected_mut().view.take_sp_request() {
+            self.pgr_enter_sp(&song_id, t);
         }
         if self.tabs.selected_mut().view.need_update() {
             s.reload_local_charts();
@@ -2595,6 +3343,9 @@ impl Page for LibraryPage {
             } else if is_loc_srv {
                 self.current_page = 0;
                 self.load_loc_srv();
+            } else if is_phigros {
+                self.current_page = 0;
+                self.load_phigros();
             } else {
                 self.current_page = 0;
                 self.load_online();
@@ -2612,6 +3363,9 @@ impl Page for LibraryPage {
                 } else if is_loc_srv {
                     self.current_page = 0;
                     self.load_loc_srv();
+                } else if is_phigros {
+                    self.current_page = 0;
+                    self.load_phigros();
                 } else {
                     self.current_page = 0;
                     self.load_online();
@@ -2639,6 +3393,36 @@ impl Page for LibraryPage {
                 }
                 let _ = crate::save_data();
                 show_message(tl!("xcsim-download-updated")).ok();
+            } else if id == "new_chapter" {
+                let name = text.trim().to_string();
+                if name.is_empty() {
+                    show_message("章节名称不能为空").error();
+                } else if let Err(err) = crate::censor::check_text(&name) {
+                    show_message(err.to_string()).error();
+                } else {
+                    let mut charts: Vec<String> = self
+                        .tabs
+                        .selected()
+                        .view
+                        .multi_select
+                        .clone()
+                        .unwrap_or_default()
+                        .iter()
+                        .filter_map(|it| it.find_local_path().ok().flatten().map(|p| p.into_owned()))
+                        .collect();
+                    charts.sort();
+                    charts.dedup();
+                    if charts.is_empty() {
+                        show_message("所选谱面不在本地，无法创建章节").warn();
+                    } else {
+                        get_data_mut().user_chapters.push(crate::data::UserChapter::new(name, charts));
+                        let _ = save_data();
+                        show_message("章节已创建").ok();
+                        self.tabs.selected_mut().view.multi_select = None;
+                        self.creating_chapter = false;
+                        self.next_page = Some(NextPage::Pop);
+                    }
+                }
             } else if id == "new_fav" {
                 if text.is_empty() {
                     use crate::page::favorites::{tl as ftl, L10N_LOCAL};
@@ -2904,6 +3688,7 @@ impl Page for LibraryPage {
         view.allow_edit(
             list.ty == ChartListType::Local
                 && self.search_str.is_empty()
+                && self.chapter_filter.is_none()
                 && self.current_fav_index.is_none_or(|it| get_data().collection_by_index(it).is_owned()),
         );
 
@@ -3175,8 +3960,8 @@ impl Page for LibraryPage {
                         .show(ui, t, Rect::new(order_area.x, order_area.bottom() + 0.008, 0.26, 0.22));
                 }
 
-                // 导入（仅本地列表；多选时隐藏）
-                if chosen == ChartListType::Local && self.tabs.selected().view.multi_select.is_none() {
+                // 导入（仅本地列表；多选时隐藏；离线渲染干净谱面库时隐藏）
+                if !self.render_clean && chosen == ChartListType::Local && self.tabs.selected().view.multi_select.is_none() {
                     let imp_area = lay.rect_lt(828., 32., 905., 122.);
                     self.import_btn.build(ui, t, imp_area, |ui, _| {
                         let ir = lay.rect_lt(843., 45., 886., 79.);
@@ -3228,26 +4013,30 @@ impl Page for LibraryPage {
                 }
 
                 // ===== 4) 「本地 / 分类」切换条 =====
-                {
+                if !self.render_clean {
                     let lb = lay.rect_lt(1267., 12., 1671., 70.);
                     self.tab_title_btn.set(ui, lb);
                     tab_menu_anchor = Rect::new(lb.x, lb.bottom() + 0.012, 0.24, 0.30);
                     crate::charts_view::draw_local_bg(ui, lb);
                     let fr = lay.rect_lt(1346., 32., 1375., 51.);
                     ui.fill_rect(fr, (*tex.icon_filter, fr, ScaleType::Fit, WHITE));
-                    let tab_title = self.tabs.selected_title();
+                    let tab_title = match &self.chapter_filter {
+                        Some(cv) => cv.name.clone(),
+                        None if self.creating_chapter => "创建章节 · 选择谱面".to_string(),
+                        None => self.tabs.selected_title(),
+                    };
+                    let tab_title_size = crate::charts_view::fit_text_size(ui, &tab_title, lay.em(29.), 250. * lay.csx);
                     ui.text(&tab_title)
                         .pos(lay.lx(1528.5), lay.ty(43.))
                         .anchor(0.5, 0.5)
                         .no_baseline()
-                        .max_width(250. * lay.csx)
-                        .size(lay.em(29.))
+                        .size(tab_title_size)
                         .color(WHITE)
                         .draw();
                 }
 
                 // ===== 4.2) 「课题模式」切换条（与谱面库一体：点一下进/退课题面板）=====
-                {
+                if !self.render_clean {
                     let cb = lay.rect_lt(1249., 73., 1653., 131.);
                     self.course_tab_btn.build(ui, t, cb, |ui, _| {
                         crate::charts_view::draw_local_bg(ui, cb);
@@ -3285,7 +4074,7 @@ impl Page for LibraryPage {
                 }
 
                 // ===== 5) 搜索框（含文字 / 选区 / 原生光标 / 关闭 / XCSim 登录）=====
-                {
+                if !self.render_clean {
                     let sbox = lay.rect_lt(445., 148., 1001., 216.);
                     self.search_rect = sbox;
                     self.search_btn.build(ui, t, sbox, |ui, _| {
@@ -3471,7 +4260,7 @@ impl Page for LibraryPage {
                 }
 
                 // ===== 7) 修改栏：排行榜名次 + 5 个 song.rs 工具图标 =====
-                {
+                if !self.render_clean {
                     let mb = lay.rect_lt(1639., 184., 2560., 278.);
                     crate::charts_view::draw_modbar_bg(ui, mb);
                     let st = lay.rect_lt(1687., 213., 1746., 255.);
@@ -3555,12 +4344,134 @@ impl Page for LibraryPage {
                     let sw = lay.rect_lt(1090., 1006., 1596., 1106.);
                     crate::charts_view::draw_strip_white(ui, sw);
 
-                    let sel_chart = self.tabs.selected().view.selected_chart();
+                    let sel_chart = self.tabs.selected().view.selected_chart().cloned();
+                    // Phigros 栏（普通态）：难度条就是官方的选难度控件——四档难度都显示定数，
+                    // 点别的槽位切当前曲目的难度：色块滑过去 + 数字滚动 + 颜色过渡（按官方录屏）；
+                    // 其它栏维持原样（只有当前难度亮彩块，其余槽 "--"）。
+                    let pgr_info = if chosen == ChartListType::Phigros && !course_active {
+                        sel_chart.as_ref().and_then(|c| {
+                            if c.chart_type != ChartType::Phigros {
+                                return None;
+                            }
+                            let key = crate::phigros::lookup(c.info.id?)?;
+                            let songs = crate::phigros::cached_songs()?;
+                            let song = songs.into_iter().find(|s| s.id == key.id)?;
+                            let mut nums: [Option<String>; 4] = Default::default();
+                            for i in 0..4 {
+                                if song.diffs[i].is_some() {
+                                    let k = song.key(i);
+                                    nums[i] = Some(crate::charts_view::format_chart_level(&k.level(), k.diff_val));
+                                }
+                            }
+                            Some((key.id, nums, key.diff))
+                        })
+                    } else {
+                        None
+                    };
+                    let slots: [(&str, f32); 4] = [("EZ", 1164.), ("HD", 1285.), ("IN", 1403.), ("AT", 1526.)];
+                    let dark = Color::new(0.05, 0.05, 0.06, 1.);
+                    if let Some((song_id, nums, cur)) = pgr_info {
+                        let labels = ["EZ", "HD", "IN", "AT"];
+                        // 每帧刷新四个槽位的点击热区（touch() 里用）
+                        for i in 0..4 {
+                            self.pgr_slot_rects[i] = lay.rect_lt(slots[i].1 - 68., 996., slots[i].1 + 66., 1114.);
+                        }
+                        // 底层白条：四档难度各自的定数（没有 AT 的曲目该槽显示 --）
+                        for i in 0..4 {
+                            let cx = slots[i].1;
+                            let num = nums[i].clone().unwrap_or_else(|| "--".to_string());
+                            let sz = crate::charts_view::fit_text_size(ui, &num, lay.em(40.), 104. * lay.csx);
+                            ui.text(&num)
+                                .pos(lay.lx(cx), lay.ty(1048.))
+                                .anchor(0.5, 0.5)
+                                .no_baseline()
+                                .size(sz)
+                                .color(dark)
+                                .draw();
+                            let szl = crate::charts_view::fit_text_size(ui, labels[i], lay.em(25.), 112. * lay.csx);
+                            ui.text(labels[i])
+                                .pos(lay.lx(cx), lay.ty(1076.))
+                                .anchor(0.5, 0.5)
+                                .no_baseline()
+                                .size(szl)
+                                .color(dark)
+                                .draw();
+                        }
+                        // 彩色选中块：静止停在当前难度槽；切换时从旧槽滑到新槽、数字滚动、颜色过渡
+                        let mut anim = self.pgr_diff_anim.clone();
+                        if let Some(a) = &anim {
+                            if a.song != song_id
+                                || t - a.start >= PGR_DIFF_ROLL
+                                || a.from >= 4
+                                || a.to >= 4
+                            {
+                                anim = None;
+                                self.pgr_diff_anim = None;
+                            }
+                        }
+                        let diff_color = |i: usize| crate::charts_view::standard_level_color(labels[i]).unwrap_or(WHITE);
+                        let (block_cx, block_color, block_label, block_num) = match anim {
+                            Some(a) => {
+                                let dt = (t - a.start).max(0.);
+                                let ps = (dt / PGR_DIFF_SLIDE).clamp(0., 1.);
+                                let es = 1. - (1. - ps).powi(3);
+                                let cx = slots[a.from].1 + (slots[a.to].1 - slots[a.from].1) * es;
+                                let pr = (dt / PGR_DIFF_ROLL).clamp(0., 1.);
+                                let er = 1. - (1. - pr).powi(3);
+                                let v = a.roll_from + (a.roll_to - a.roll_from) * er;
+                                let c0 = diff_color(a.from);
+                                let c1 = diff_color(a.to);
+                                let col = Color::new(
+                                    c0.r + (c1.r - c0.r) * es,
+                                    c0.g + (c1.g - c0.g) * es,
+                                    c0.b + (c1.b - c0.b) * es,
+                                    1.,
+                                );
+                                let num = if pr >= 1. {
+                                    format!("{}", a.roll_to as i64)
+                                } else {
+                                    format!("{}", v.floor() as i64)
+                                };
+                                (cx, col, labels[a.to], num)
+                            }
+                            None => {
+                                if cur >= 4 {
+                                    // 隐藏 SP 难度：官方不公布定级，占在 AT 槽位置显示 SP / ?
+                                    let sp_color = Color::new(0.55, 0.22, 0.80, 1.);
+                                    (slots[3].1, sp_color, "SP", "?".to_string())
+                                } else {
+                                    let num = nums[cur].clone().unwrap_or_else(|| "--".to_string());
+                                    (slots[cur].1, diff_color(cur), labels[cur], num)
+                                }
+                            }
+                        };
+                        let rr = lay.rect_lt(block_cx - 66., 1001., block_cx + 66., 1112.);
+                        crate::charts_view::draw_strip_block(ui, rr, block_color);
+                        let sz = crate::charts_view::fit_text_size(ui, &block_num, lay.em(40.), 104. * lay.csx);
+                        ui.text(&block_num)
+                            .pos(lay.lx(block_cx), lay.ty(1048.))
+                            .anchor(0.5, 0.5)
+                            .no_baseline()
+                            .size(sz)
+                            .color(WHITE)
+                            .draw();
+                        let szl = crate::charts_view::fit_text_size(ui, block_label, lay.em(25.), 112. * lay.csx);
+                        ui.text(block_label)
+                            .pos(lay.lx(block_cx), lay.ty(1076.))
+                            .anchor(0.5, 0.5)
+                            .no_baseline()
+                            .size(szl)
+                            .color(WHITE)
+                            .draw();
+                    } else {
+                    for i in 0..4 {
+                        self.pgr_slot_rects[i] = Rect::new(0., 0., 0., 0.);
+                    }
                     let cur_label_raw = sel_chart
+                        .as_ref()
                         .map(|c| crate::charts_view::difficulty_label(&c.info.level).trim().to_string())
                         .unwrap_or_default();
                     let cur_label = cur_label_raw.to_ascii_uppercase();
-                    let slots: [(&str, f32); 4] = [("EZ", 1164.), ("HD", 1285.), ("IN", 1403.), ("AT", 1526.)];
                     let cur_slot = slots.iter().position(|&(l, _)| cur_label == l);
                     // 不是 EZ/HD/IN/AT 的自定义等级：没有对应的固定槽，默认顶替 AT 槽
                     // 显示谱面真实的等级名（彩虹色），其它槽照旧 "--"
@@ -3583,7 +4494,6 @@ impl Page for LibraryPage {
                         };
                         crate::charts_view::draw_strip_block(ui, rr, block_color);
                     }
-                    let dark = Color::new(0.05, 0.05, 0.06, 1.);
                     for (i, &(label, cx)) in slots.iter().enumerate() {
                         let on = show_slot == Some(i);
                         let is_custom = custom_slot == Some(i);
@@ -3591,6 +4501,7 @@ impl Page for LibraryPage {
                         let text_label: &str = if is_custom { cur_label_raw.as_str() } else { label };
                         let num = if on {
                             sel_chart
+                                .as_ref()
                                 .map(|c| crate::charts_view::format_chart_level(&c.info.level, c.info.difficulty))
                                 .unwrap_or_default()
                         } else {
@@ -3631,6 +4542,27 @@ impl Page for LibraryPage {
                                 .color(lab_color)
                                 .draw();
                         }
+                    }
+                    }
+                    // 难度条下方的「异象」开关（设计样图位置：斜切灰药丸）
+                    if course_active {
+                        self.anomaly_btn_rect = Rect::new(0., 0., 0., 0.);
+                    } else {
+                        self.anomaly_btn_rect = lay.rect_lt(1067., 1134., 1238., 1197.);
+                        let enabled = get_data().config.official_effects;
+                        crate::charts_view::draw_anomaly_pill(ui, &lay, enabled);
+                        let label_color = if enabled {
+                            Color::new(0., 0., 0., 1.)
+                        } else {
+                            WHITE
+                        };
+                        ui.text("异象")
+                            .pos(lay.lx(1151.), lay.ty(1167.))
+                            .anchor(0.5, 0.5)
+                            .no_baseline()
+                            .size(lay.em(24.))
+                            .color(label_color)
+                            .draw();
                     }
                     if course_active {
                         // 课题态：难度条最右端画白色 ✓ 确认格（把当前选中谱面加入课题）
@@ -3862,7 +4794,8 @@ impl Page for LibraryPage {
                 }
 
                 // ===== 11) 分页（在线 / XC-SIM / PV服 列表；放在下方白色空白区）=====
-                if chosen != ChartListType::Local && chosen != ChartListType::Builtin {
+                // Phigros 栏不分页（全部曲目一次列全），不画分页条
+                if chosen != ChartListType::Local && chosen != ChartListType::Builtin && chosen != ChartListType::Phigros {
                     let total_page = self.total_page();
                     let sz = lay.em(38.);
                     let th = 0.08 * (sz - 0.04);
@@ -4002,6 +4935,19 @@ impl Page for LibraryPage {
             Self::render_modify_toggle(ui, dr.x + 0.06, y, tl!("library-ui-attach-fix").as_ref(), self.modify_attach_ui, &mut self.modify_attach_btn, t);
         }
 
+        // PPSR v2 等插件的选中谱面难度面板：谱面库也按 song.rs 一样绘制（曲绘直接取当前选中谱面的曲绘）
+        let artwork = self.tabs.selected().view.selected_chart().map(|it| *it.illu.texture.0);
+        if let Some(artwork) = artwork {
+            crate::plugins::render_plugin_difficulty_panel(
+                ui,
+                t,
+                artwork,
+                self.ppsr_collapsed,
+                &mut self.ppsr_toggle,
+                &mut self.ppsr_panel,
+            );
+        }
+
         Ok(())
     }
 
@@ -4025,6 +4971,9 @@ impl Page for LibraryPage {
             let total = self.batch_download_total;
             let name = self.batch_download_current_name.lock().unwrap().clone();
             ui.full_loading(tl!("multi-downloading", "current" => current, "total" => total, "name" => name), t);
+        }
+        if self.official_video_task.is_some() {
+            ui.full_loading("正在从官网下载演出动画…", t);
         }
         if self.multi_create_fav_task.is_some()
             || self.manage_fav_pre_task.is_some()

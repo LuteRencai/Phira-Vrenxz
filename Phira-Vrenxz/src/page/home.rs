@@ -1,6 +1,6 @@
 prpr_l10n::tl_file!("home");
 use super::{
-    load_font_with_cksum, set_bold_font, AchievementPage, CharacterPage, FnfModPage, LibraryPage, MinigamePage,
+    load_font_with_cksum, set_bold_font, AchievementPage, ChapterPage, CharacterPage, LibraryPage, MinigamePage,
     NextPage, Page, PhiScorePage, PhigrosLibraryPage, ResPackPage, SFader, SettingsPage, SharedState,
     BOLD_FONT_CKSUM,
 };
@@ -115,8 +115,6 @@ pub struct HomePage {
     btn_minigame: DRectButton,
     /// 查分入口（小游戏左边的细长条）
     btn_score: DRectButton,
-    /// FNF 模组管理入口（第三行、小游戏左边）
-    btn_mods: DRectButton,
     btn_chapter: DRectButton,
     /// 「设置」以外的全部主页按钮同时按住 的计时起点（有一个没按住就清空）
     layout_reset_since: Option<f32>,
@@ -222,7 +220,6 @@ impl HomePage {
             btn_achievements: DRectButton::new().with_delta(-0.004).with_elevation(0.),
             btn_minigame: DRectButton::new().with_delta(-0.004).with_elevation(0.),
             btn_score: DRectButton::new().with_delta(-0.004).with_elevation(0.),
-            btn_mods: DRectButton::new().with_delta(-0.004).with_elevation(0.),
             btn_chapter: DRectButton::new().with_delta(-0.004).with_elevation(0.),
             layout_reset_since: None,
             layout_reset_swallow: false,
@@ -637,21 +634,6 @@ impl HomePage {
                         .color(semi_white(0.8))
                         .draw();
                 });
-
-                // ==== FNF 模组管理（第三行，小游戏左边，同款细长条）====
-                let r_mods = Rect::new(r_mini.x - 0.015 - sub_w, mini_y, sub_w, sub_h);
-                let r_mods = prpr::hud::slot_or(ui, "home", "fnfmods", prpr::hud::Cap(true, true, true), r_mods);
-                self.btn_mods.build_para(ui, t, r_mods, r_mods.h * MENU_SKEW, |ui, _| {
-                    let sk = r_mods.h * MENU_SKEW;
-                    fill_para(ui, r_mods, sk, Color::new(0.035, 0.037, 0.046, 0.88));
-                    stroke_para(ui, r_mods, sk, 0.0012, semi_white(0.16));
-                    ui.text("模组管理")
-                        .pos(r_mods.center().x + sk * 0.5, r_mods.center().y)
-                        .anchor(0.5, 0.5)
-                        .size(0.28)
-                        .color(semi_white(0.8))
-                        .draw();
-                });
                 }
             });
         });
@@ -667,12 +649,11 @@ impl HomePage {
             &self.btn_message,
             &self.btn_achievements,
             &self.btn_minigame,
-            &self.btn_mods,
             &self.btn_score,
             &self.btn_user,
         ]
         .into_iter()
-        .take(if legacy { 4 } else { 8 })
+        .take(if legacy { 4 } else { 7 })
     }
 
     /// 除「设置」外的全部主页按钮是否正被同时按住。
@@ -693,7 +674,6 @@ impl HomePage {
             &mut self.btn_message,
             &mut self.btn_achievements,
             &mut self.btn_minigame,
-            &mut self.btn_mods,
             &mut self.btn_score,
             &mut self.btn_user,
         ] {
@@ -783,7 +763,8 @@ impl Page for HomePage {
             return Ok(true);
         }
         if self.btn_play.touch(touch, t) {
-            self.next_page = Some(NextPage::Overlay(Box::new(LibraryPage::new(Arc::clone(&self.icons), s.icons.clone())?)));
+            // 「游玩」先进章节选择页（高级总览卡：课题模式 / 全部歌曲；普通章节卡：PLAY）
+            self.next_page = Some(NextPage::Overlay(Box::new(ChapterPage::new(Arc::clone(&self.icons), s.icons.clone()))));
             return Ok(true);
         }
 
@@ -808,10 +789,6 @@ impl Page for HomePage {
         }
         if !legacy && self.btn_minigame.touch(touch, t) {
             self.next_page = Some(NextPage::Overlay(Box::new(MinigamePage::new(Arc::clone(&self.icons)))));
-            return Ok(true);
-        }
-        if !legacy && self.btn_mods.touch(touch, t) {
-            self.next_page = Some(NextPage::Overlay(Box::new(FnfModPage::new())));
             return Ok(true);
         }
         if !legacy && self.btn_score.touch(touch, t) {

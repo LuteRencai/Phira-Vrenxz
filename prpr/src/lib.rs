@@ -11,6 +11,7 @@ pub mod ios_input;
 pub mod info;
 pub mod judge;
 pub mod parallel;
+pub mod pack;
 pub mod parse;
 pub mod particle;
 pub mod replay;

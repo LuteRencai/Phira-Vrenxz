@@ -2754,6 +2754,7 @@ struct ChartList {
     indicator_shape_btn: ChooseButton,
     upper_hide_btn: DRectButton,
     upper_hide_slider: Slider,
+    official_effects_btn: DRectButton,
     show_avg_fps_btn: DRectButton,
     show_fps_btn: DRectButton,
     fps_pos_btn: ChooseButton,
@@ -2825,6 +2826,7 @@ impl ChartList {
                 .with_selected(get_data().config.indicator_curved as usize),
             upper_hide_btn: DRectButton::new(),
             upper_hide_slider: Slider::new(0.05..0.60, 0.01),
+            official_effects_btn: DRectButton::new(),
             show_avg_fps_btn: DRectButton::new(),
             show_fps_btn: DRectButton::new(),
             fps_pos_btn: ChooseButton::new()
@@ -2979,6 +2981,10 @@ impl ChartList {
         }
         if self.upper_hide_btn.touch(touch, t) {
             config.upper_hide ^= true;
+            return Ok(Some(true));
+        }
+        if self.official_effects_btn.touch(touch, t) {
+            config.official_effects ^= true;
             return Ok(Some(true));
         }
         {
@@ -3280,6 +3286,12 @@ impl ChartList {
             &mut self.upper_hide_slider,
             config.upper_hide_height,
             format!("{:.0}%", config.upper_hide_height * 100.),
+        ).with_group(2));
+        v.push(row_switch(
+            tl!("item-official-effects"),
+            Some(tl!("item-official-effects-sub")),
+            &mut self.official_effects_btn,
+            config.official_effects,
         ).with_group(2));
         v.push(row_switch(tl!("item-show-fps"), Some(tl!("item-show-fps-sub")), &mut self.show_fps_btn, config.show_fps).with_group(1));
         v.push(row_choose(

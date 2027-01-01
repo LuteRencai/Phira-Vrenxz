@@ -25,10 +25,10 @@ mod data;
 pub(crate) mod data_transfer;
 mod extra_l10n;
 mod extension;
-mod fnf;
 mod hot_update;
 mod icons;
 mod images;
+mod ios_shared;
 mod lanzou;
 mod lan;
 mod login;
@@ -67,6 +67,7 @@ mod threed;
 mod uml;
 mod webview;
 mod xcsim;
+pub mod phigros;
 mod xcsim_theme;
 
 use anyhow::Context;
@@ -112,7 +113,7 @@ static CACHE_DIR: Mutex<Option<String>> = Mutex::new(None);
 pub static mut DATA: Option<Data> = None;
 
 /// UI 显示版本（协议版本仍用 CARGO_PKG_VERSION）
-pub const APP_VERSION: &str = "1.3.32Pro";
+pub const APP_VERSION: &str = "1.3.33Pro";
 static CRASH_SCENE_SHOWN: AtomicBool = AtomicBool::new(false);
 
 /// 拖拽导入谱面完成后置位，主场景 update 消费后刷新内存谱面列表（与手动导入一致）。
@@ -550,6 +551,8 @@ async fn the_main() -> Result<()> {
         *DATA_PATH.lock().unwrap() = Some(path);
         *CACHE_DIR.lock().unwrap() = Some("Caches".to_owned());
     }
+    // iOS「文件」App 共享目录：Documents/谱面、Documents/资源包
+    ios_shared::ensure_shared_dirs();
 
     let dir = dir::root()?;
     prpr::hud::set_root(dir.clone());
@@ -803,6 +806,8 @@ async fn the_main() -> Result<()> {
                 }
             }
             if !paused {
+                // iOS 共享文件夹（Documents/谱面、Documents/资源包）自动导入；非 iOS 为空操作
+                ios_shared::poll();
                 #[cfg(target_os = "windows")]
                 {
                     // 拖拽导入谱面：把拖入窗口的 zip 导入自定义谱面

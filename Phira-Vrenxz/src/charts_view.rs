@@ -36,6 +36,13 @@ use tracing::warn;
 
 pub static NEED_UPDATE: AtomicBool = AtomicBool::new(false);
 
+/// 选中谱面全分辨率曲绘（带 mipmap 原图 + 高斯模糊背景）的跨页面缓存（最多留最近 3 首）：
+/// 重新进谱面库或切回同一首时直接复用贴图，避免重复解码原图、生成 mipmap、上传大贴图造成卡顿
+const HD_CACHE_MAX: usize = 3;
+thread_local! {
+    static HD_CACHE: RefCell<Vec<(String, SafeTexture, SafeTexture)>> = const { RefCell::new(Vec::new()) };
+}
+
 const BACK_FADE_IN_TIME: f32 = 0.2;
 
 // ===== 选谱界面布局（以 2560x1440 的新版设计稿「G:\Phigros 谱面库」为基准，1:1 映射） =====
@@ -228,6 +235,20 @@ pub(crate) fn draw_strip_block(ui: &mut Ui, r: Rect, color: Color) {
     draw_quad_n(ui, r, &QUAD_STRIP_BLOCK, color);
 }
 
+/// 难度条下方「异象」开关药丸（按 `无标题59-恢复的.psd` 图层 11 实测：斜切四边形
+/// 上沿 1084..1238，下沿 1067..1221，y 1134..1197；黑色 40% 透明叠底）
+const ANOMALY_PILL: [(f32, f32); 4] = [(1084., 1134.), (1238., 1134.), (1221., 1197.), (1067., 1197.)];
+
+pub(crate) fn draw_anomaly_pill(ui: &mut Ui, lay: &SelLayout, enabled: bool) {
+    // 关闭：样图/PSD 原样的半透明黑（RGB 纯黑，alpha 40%，叠白底为 #999，配白字）；开启：纯白底板（配黑字）
+    let color = if enabled {
+        WHITE
+    } else {
+        Color::new(0., 0., 0., 102. / 255.)
+    };
+    fill_course_quad(ui, &course_pts(lay, &ANOMALY_PILL), color);
+}
+
 // ===== 选谱界面复用的工程原版图标（assets/icons、assets/ui_icons、assets/rank） =====
 pub(crate) struct SongSelectUi {
     pub icon_sort: SafeTexture,
@@ -289,12 +310,12 @@ pub(crate) fn with_songselect_ui<R>(f: impl FnOnce(&SongSelectUi) -> R) -> R {
                 SafeTexture::from(image::DynamicImage::ImageRgba8(cropped))
             };
             *b = Some(SongSelectUi {
-                // 原版 assets/ui_icons/sort.png
-                icon_sort: load_orig(include_bytes!("../../assets/ui_icons/sort.png"), "ui_icons/sort.png"),
+                // 原版 ui_icons/sort.png（加密资源包内嵌）
+                icon_sort: load_orig(prpr::pack::resource("ui_icons/sort.png").unwrap_or(&[]), "ui_icons/sort.png"),
                 // 原版 assets/icons/respack.png
                 icon_import: load_orig(include_bytes!("../../assets/icons/respack.png"), "icons/respack.png"),
-                // 原版 assets/ui_icons/Random.png
-                icon_random: load_orig(include_bytes!("../../assets/ui_icons/Random.png"), "ui_icons/Random.png"),
+                // 原版 ui_icons/Random.png（加密资源包内嵌）
+                icon_random: load_orig(prpr::pack::resource("ui_icons/Random.png").unwrap_or(&[]), "ui_icons/Random.png"),
                 // 原版 assets/icons/settings.png
                 icon_settings: load_orig(include_bytes!("../../assets/icons/settings.png"), "icons/settings.png"),
                 // 原版 assets/icons/order.png（三条横杠）
@@ -315,8 +336,8 @@ pub(crate) fn with_songselect_ui<R>(f: impl FnOnce(&SongSelectUi) -> R) -> R {
                 icon_wrench: load_orig(include_bytes!("../../assets/icons/mod.png"), "icons/mod.png"),
                 // 原版 assets/rank/phi.png
                 icon_phi_big: load_orig(include_bytes!("../../assets/rank/phi.png"), "rank/phi.png"),
-                // 原版 assets/ui_icons/play.png
-                play: load_orig(include_bytes!("../../assets/ui_icons/play.png"), "ui_icons/play.png"),
+                // 原版 ui_icons/play.png（加密资源包内嵌）
+                play: load_orig(prpr::pack::resource("ui_icons/play.png").unwrap_or(&[]), "ui_icons/play.png"),
             });
         }
         f(b.as_ref().unwrap())
@@ -502,6 +523,18 @@ pub(crate) fn chart_record(chart: &ChartItem) -> Option<(i32, f32, bool)> {
                 return Some((rec.score, rec.accuracy, rec.full_combo));
             }
         }
+        // 已下载但不在 data.charts 里按 id 能查到的谱面（Phigros 官谱落在 charts/download/pgr_{id}）：
+        // 先按本地路径找 LocalChart 条目，再兜底 local_records
+        if let Some(path) = chart.remote_local_path() {
+            if let Some(local) = data.charts.iter().find(|c| c.local_path == path) {
+                if let Some(rec) = &local.record {
+                    return Some((rec.score, rec.accuracy, rec.full_combo));
+                }
+            }
+            if let Some(rec) = data.local_records.get(path.as_str()).and_then(|it| it.as_ref()) {
+                return Some((rec.score, rec.accuracy, rec.full_combo));
+            }
+        }
     }
     None
 }
@@ -544,10 +577,17 @@ pub(crate) fn parse_level_number(level: &str) -> Option<f32> {
 /// 等级串里没有数字（如旧版 txt 转换 / "EX Lv.?"）时才退回数值难度 info.difficulty。
 /// 内置谱面里存在 info.yml 的 difficulty 字段写错、但 level 串正确的情况（如 求＆影）。
 pub(crate) fn format_chart_level(level: &str, difficulty: f32) -> String {
-    match parse_level_number(level) {
-        Some(v) => format_level_int(v),
-        None => format_level_int(difficulty),
+    if let Some(v) = parse_level_number(level) {
+        return format_level_int(v);
     }
+    // 官方隐藏难度（如 Message 的 SP Lv.?）等级串本身写明未知，直接显示 ?
+    let lower = level.to_ascii_lowercase();
+    if let Some(i) = lower.find("lv.") {
+        if level[i + 3..].trim_start().starts_with('?') {
+            return "?".to_string();
+        }
+    }
+    format_level_int(difficulty)
 }
 
 /// 是不是标准四档难度名（EZ / HD / IN / AT，忽略大小写和首尾空白）
@@ -692,6 +732,8 @@ enum PressTarget {
     None,
     Enter,
     Item(usize),
+    /// 选中谱面的白色难度块（谱面信息处）：长按 1 秒进入 Message 的隐藏 SP 难度
+    Difficulty,
 }
 
 struct DragState {
@@ -744,6 +786,8 @@ pub struct ChartsView {
     pending_scene: Option<NextScene>,
     /// 融合页里点了「开始」：由页面在 update 里直接开打（不再跳到单独的 SongScene）
     pub play_requested: bool,
+    /// 长按谱面信息难度块 1 秒：请求进入 Message 的隐藏 SP 难度（由 LibraryPage 消费）
+    sp_request: Option<String>,
 
     // ===== 环形列表状态 =====
     /// 上一次渲染时的视图区域（touch 时用）
@@ -820,6 +864,7 @@ impl ChartsView {
             launch_task: None,
             pending_scene: None,
             play_requested: false,
+            sp_request: None,
 
             view_rect: Rect::new(0., 0., 0., 0.),
             ring_pos: 0.,
@@ -849,16 +894,49 @@ impl ChartsView {
         if let Some(path) = &chart.local_path {
             format!("L:{path}")
         } else if let Some(id) = chart.info.id {
+            // Phigros 官谱：试听按曲目走（同曲切难度不重播试听）
+            if chart.chart_type == ChartType::Phigros {
+                if let Some(key) = crate::phigros::lookup(id) {
+                    return format!("P:{}", key.id);
+                }
+            }
             format!("I:{id}")
         } else {
             format!("N:{}", chart.info.name)
         }
     }
 
+    /// Phigros 栏：把当前选中曲目 + 前后各两首丢给后台预取（曲绘 + 音乐 + 谱面 JSON）
+    fn prefetch_phigros_neighbors(&self) {
+        let Some(charts) = self.charts.as_ref() else { return };
+        if charts.is_empty() {
+            return;
+        }
+        let sel = self.current_index(charts.len());
+        let mut items = Vec::new();
+        for off in [0isize, 1, -1, 2, -2] {
+            let Some(idx) = sel.checked_add_signed(off) else { continue };
+            if let Some(chart) = charts.get(idx).and_then(|it| it.chart.as_ref()) {
+                if chart.chart_type == ChartType::Phigros {
+                    if let Some(key) = chart.info.id.and_then(crate::phigros::lookup) {
+                        items.push((key.id, key.diff));
+                    }
+                }
+            }
+        }
+        if !items.is_empty() {
+            crate::phigros::prefetch(&items);
+        }
+    }
+
+    /// 长按谱面信息难度块满 1 秒后产生的 SP 请求（取走即清空）。
+    pub fn take_sp_request(&mut self) -> Option<String> {
+        self.sp_request.take()
+    }
+
     /// 停掉试听（切歌 / 离开列表 / 进入详情或游戏时调用）
     /// 主页 BGM 的静音由 LibraryPage 的生命周期统一管理（enter 静音 / Drop 恢复），这里不碰。
-    pub fn stop_preview(&mut self) {
-        self.preview_task = None;
+    pub fn stop_preview(&mut self) {        self.preview_task = None;
         // 丢掉 Music 即停止并从混音器摘除（MusicRenderer::alive 依赖强引用计数）
         self.preview = None;
         self.preview_key = None;
@@ -870,17 +948,14 @@ impl ChartsView {
         self.preview_key = Some(key);
         let is_xcsim = chart.chart_type == ChartType::XCSim;
         let is_locsrv = chart.chart_type == ChartType::LocalServer;
+        let is_pgr = chart.chart_type == ChartType::Phigros;
         self.preview_task = Some(Task::new(async move {
             let local_path = if let Some(path) = &chart.local_path {
                 Some(path.clone())
             } else {
-                chart.info.id.and_then(|it| {
-                    let path = if is_xcsim { format!("download/xcsim_{it}") } else { format!("download/{it}") };
-                    dir::charts()
-                        .ok()
-                        .filter(|d| Path::new(&format!("{d}/{path}")).exists())
-                        .map(|_| path)
-                })
+                chart
+                    .remote_local_path()
+                    .filter(|path| dir::charts().ok().is_some_and(|d| Path::new(&format!("{d}/{path}")).exists()))
             };
             if let Some(path) = local_path {
                 let mut fs = fs_from_path(&path)?;
@@ -899,6 +974,11 @@ impl ChartsView {
                 }
             } else if is_locsrv {
                 bail!("locsrv-no-preview");
+            } else if is_pgr {
+                // Phigros 官谱：直接取仓库 music 分支的 ogg（带磁盘缓存）
+                let song_id = chart.info.id.and_then(crate::phigros::lookup).map(|it| it.id).ok_or_else(|| anyhow::anyhow!("pgr-no-song"))?;
+                let bytes = crate::phigros::fetch_music(&song_id).await?;
+                with_effects(AudioClip::decode(bytes)?, None)
             } else if let Some(id) = chart.info.id {
                 let chart = Ptr::<Chart>::new(id).fetch().await?;
                 with_effects(AudioClip::decode(chart.preview.fetch().await?.to_vec())?, None)
@@ -981,12 +1061,8 @@ impl ChartsView {
         };
         let path = if let Some(path) = &chart.local_path {
             path.clone()
-        } else if let Some(id) = chart.info.id {
-            if chart.chart_type == ChartType::XCSim {
-                format!("download/xcsim_{id}")
-            } else {
-                format!("download/{id}")
-            }
+        } else if let Some(path) = chart.remote_local_path() {
+            path
         } else {
             String::new()
         };
@@ -1053,6 +1129,12 @@ impl ChartsView {
     fn hit_test(&self, lay: &SelLayout, pos: Vec2, n: usize) -> PressTarget {
         let mx = lay.inv_x(pos.x);
         let my = lay.inv_y(pos.y);
+        // 谱面信息的白色难度块（SEL_DIFF）：长按 1 秒进隐藏 SP；必须放在信息板前面判，
+        // 否则难度块落在 SEL_BOARD 范围内会被当成普通信息板长按。
+        let (dx, dy, dw, dh) = SEL_DIFF;
+        if mx >= dx && mx <= dx + dw && my >= dy && my <= dy + dh {
+            return PressTarget::Difficulty;
+        }
         // 播放键（右下角斜切白块）
         let (px0, py0, pw, ph) = PLAY_BOX;
         if mx >= px0 && mx <= px0 + pw && my >= py0 && my <= py0 + ph {
@@ -1190,7 +1272,7 @@ impl ChartsView {
                                 self.ring_target = Some(idx as f32);
                             }
                         }
-                        PressTarget::None => {}
+                        PressTarget::None | PressTarget::Difficulty => {}
                     }
                 }
                 self.suppress_click = false;
@@ -1384,14 +1466,7 @@ impl ChartsView {
             )?;
             return Ok(());
         }
-        let is_xcsim = chart.chart_type == ChartType::XCSim;
-        let download_path = chart.info.id.map(|it| {
-            if is_xcsim {
-                format!("download/xcsim_{it}")
-            } else {
-                format!("download/{it}")
-            }
-        });
+        let download_path = chart.remote_local_path();
         let scene = SongScene::new(
             chart.clone(),
             if let Some(path) = &chart.local_path {
@@ -1502,21 +1577,53 @@ impl ChartsView {
             if self.multi_select.is_none() && self.transit.is_none() {
                 let cur = self.current_index(n);
                 let mut fire = None;
+                let mut sp_fire = None;
                 if let Some(drag) = &mut self.drag {
-                    if !drag.dragging && !drag.long_fired && t - drag.press_time > 0.55 {
-                        let idx = match drag.press {
-                            PressTarget::Item(i) => Some(i),
-                            // 长按「开始」按钮不算长按选歌；曲绘 / 信息板上长按才弹排序菜单
-                            PressTarget::Enter => if drag.press_on_play { None } else { Some(cur) },
-                            PressTarget::None => None,
-                        };
-                        if let Some(idx) = idx {
-                            if self.charts.as_ref().and_then(|c| c.get(idx)).is_some_and(|it| it.chart.is_some()) {
-                                drag.long_fired = true;
-                                fire = Some(idx);
+                    if !drag.dragging && !drag.long_fired {
+                        match drag.press {
+                            // 谱面信息的难度块：长按满 1 秒 → 进入 Message 的隐藏 SP 难度
+                            PressTarget::Difficulty => {
+                                if t - drag.press_time > 1.0 {
+                                    drag.long_fired = true;
+                                    let chart = self
+                                        .charts
+                                        .as_ref()
+                                        .and_then(|c| c.get(cur))
+                                        .and_then(|it| it.chart.as_ref());
+                                    if let Some(chart) = chart {
+                                        if chart.chart_type == ChartType::Phigros {
+                                            if let Some(key) = chart.info.id.and_then(crate::phigros::lookup) {
+                                                if key.diff != 4 && crate::phigros::has_sp(&key.id) {
+                                                    sp_fire = Some(key.id.clone());
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
+                            PressTarget::Item(_) | PressTarget::Enter => {
+                                if t - drag.press_time > 0.55 {
+                                    let idx = match drag.press {
+                                        PressTarget::Item(i) => Some(i),
+                                        // 长按「开始」按钮不算长按选歌；曲绘 / 信息板上长按才弹排序菜单
+                                        PressTarget::Enter => if drag.press_on_play { None } else { Some(cur) },
+                                        _ => None,
+                                    };
+                                    if let Some(idx) = idx {
+                                        if self.charts.as_ref().and_then(|c| c.get(idx)).is_some_and(|it| it.chart.is_some()) {
+                                            drag.long_fired = true;
+                                            fire = Some(idx);
+                                        }
+                                    }
+                                }
+                            }
+                            PressTarget::None => {}
                         }
                     }
+                }
+                if let Some(song_id) = sp_fire {
+                    self.suppress_click = true;
+                    self.sp_request = Some(song_id);
                 }
                 if let Some(idx) = fire {
                     self.suppress_click = true;
@@ -1557,6 +1664,11 @@ impl ChartsView {
                         self.preview_pending_since = t;
                     } else if self.drag.is_none() && t - self.preview_pending_since >= 0.16 {
                         self.preview_pending_key = None;
+                        // Phigros 栏：趁当前曲目开始试听，后台预取前后各两首的曲绘与音乐，
+                        // 滑过去 / 点过去时已经是缓存命中，即点即出
+                        if chart.chart_type == ChartType::Phigros {
+                            self.prefetch_phigros_neighbors();
+                        }
                         self.begin_preview(key, chart);
                     }
                 }
@@ -1634,12 +1746,7 @@ impl ChartsView {
                                 let path = if let Some(path) = &chart.local_path {
                                     path.clone()
                                 } else {
-                                    let id = chart.info.id.unwrap();
-                                    if chart.chart_type == crate::page::ChartType::XCSim {
-                                        format!("download/xcsim_{id}")
-                                    } else {
-                                        format!("download/{id}")
-                                    }
+                                    chart.remote_local_path().unwrap_or_default()
                                 };
                                 // 内置谱面没有磁盘目录（`builtin:` 拼进路径在 Windows 会 os error 123），
                                 // 删除时只丢记录、不碰文件系统
@@ -1693,14 +1800,29 @@ impl ChartsView {
             self.hd_blur = None;
             self.hd_task = None;
             if let Some(path) = sel_path {
-                self.hd_task = Some(Task::new(async move {
-                    let mut fs = fs_from_path(&path)?;
-                    let info = fs::load_info(fs.as_mut()).await?;
-                    let bytes = fs.load_file(&info.illustration).await?;
-                    let img = image::load_from_memory(&bytes)?;
-                    let blurred = Images::blurred(&img);
-                    Ok((img, blurred))
-                }));
+                // 先查跨页面缓存：重新进谱面库 / 切回同一首时直接复用已解好的原图 + 模糊背景，
+                // 不用再解 2048×1080 原图、生成 mipmap、上传 8MB 大贴图（这些在主线程会造成进库卡一下）
+                let hit = HD_CACHE.with(|cache| {
+                    cache
+                        .borrow()
+                        .iter()
+                        .rev()
+                        .find(|it| it.0 == path)
+                        .map(|it| (it.1.clone(), it.2.clone()))
+                });
+                if let Some((tex, blur)) = hit {
+                    self.hd_tex = Some(tex);
+                    self.hd_blur = Some(blur);
+                } else {
+                    self.hd_task = Some(Task::new(async move {
+                        let mut fs = fs_from_path(&path)?;
+                        let info = fs::load_info(fs.as_mut()).await?;
+                        let bytes = fs.load_file(&info.illustration).await?;
+                        let img = image::load_from_memory(&bytes)?;
+                        let blurred = Images::blurred(&img);
+                        Ok((img, blurred))
+                    }));
+                }
             }
         }
         if let Some(task) = &mut self.hd_task {
@@ -1709,8 +1831,20 @@ impl ChartsView {
                 match res {
                     Ok((img, blurred)) => {
                         // 原图纹理带 mipmap：画到比原图小的框里时缩小也不糊不闪
-                        self.hd_tex = Some(SafeTexture::from(img).with_mipmap());
-                        self.hd_blur = Some(SafeTexture::from(blurred));
+                        let tex = SafeTexture::from(img).with_mipmap();
+                        let blur = SafeTexture::from(blurred);
+                        self.hd_tex = Some(tex.clone());
+                        self.hd_blur = Some(blur.clone());
+                        if let Some(path) = self.hd_key.clone() {
+                            HD_CACHE.with(|cache| {
+                                let mut cache = cache.borrow_mut();
+                                cache.retain(|it| it.0 != path);
+                                cache.push((path.clone(), tex, blur));
+                                while cache.len() > HD_CACHE_MAX {
+                                    cache.remove(0);
+                                }
+                            });
+                        }
                     }
                     Err(err) => warn!(?err, "failed to load hd illustration"),
                 }
@@ -1875,13 +2009,13 @@ fn render_select_list(
             Some(chart) => (chart.info.name.clone(), member_pos(chart).is_some()),
             None => (page_tl!("label").into_owned(), false),
         };
-        // 歌名（实测墨迹高 30 → em 34）
+        // 歌名（实测墨迹高 30 → em 34）；放不下时自动缩字号显示全名，不截断
+        let row_sz = fit_text_size(ui, &label, lay.em(34.), 430. * lay.csx);
         ui.text(label)
             .pos(lay.lx(x), lay.ty(y))
             .anchor(0., 0.5)
             .no_baseline()
-            .max_width(430. * lay.csx)
-            .size(lay.em(34.))
+            .size(row_sz)
             .color(if member { sel_color } else { semi_white(0.96) })
             .draw();
         if let Some(chart) = &item.chart {
@@ -1926,21 +2060,21 @@ fn render_select_list(
         Some(chart) => (chart.info.name.clone(), chart.info.composer.clone(), charts[sel].symbol),
         None => (page_tl!("label").into_owned(), String::new(), charts[sel].symbol),
     };
-    // 歌名（实测墨迹高 52 → em 59，左 379 / 中线 581）
+    // 歌名（实测墨迹高 52 → em 59，左 379 / 中线 581）；放不下时自动缩字号显示全名，不截断
+    let title_sz = fit_text_size(ui, &title, lay.em(59.), 540. * lay.csx);
     ui.text(title)
         .pos(lay.lx(SEL_TITLE_POS.0), lay.ty(SEL_TITLE_POS.1))
         .anchor(0., 0.5)
-        .max_width(540. * lay.csx)
-        .size(lay.em(59.))
+        .size(title_sz)
         .color(if centered_member.is_some() { sel_color } else { WHITE })
         .draw();
     // 作曲家（实测墨迹高 28 → em 34，左 379 / 中线 642）
     if !composer.is_empty() {
+        let composer_sz = fit_text_size(ui, &composer, lay.em(34.), 540. * lay.csx);
         ui.text(composer)
             .pos(lay.lx(SEL_COMPOSER_POS.0), lay.ty(SEL_COMPOSER_POS.1))
             .anchor(0., 0.5)
-            .max_width(540. * lay.csx)
-            .size(lay.em(34.))
+            .size(composer_sz)
             .color(semi_white(0.92))
             .draw();
     }

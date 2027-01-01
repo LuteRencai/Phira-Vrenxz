@@ -132,6 +132,12 @@ impl FileSystem for ExternalFileSystem {
 
 pub enum ZipSource {
     Memory(Cursor<Vec<u8>>),
+    /// 多份 ZipFileSystem 共享同一份已解密的内存字节（如 PVX1 加密的 Level.zip），
+    /// 每次打开只克隆一个 Arc 和独立游标，不再重复解密/拷贝 80+ MB。
+    Shared {
+        data: Arc<Vec<u8>>,
+        pos: u64,
+    },
     File(BufReader<File>),
 }
 
@@ -139,6 +145,14 @@ impl Read for ZipSource {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         match self {
             Self::Memory(it) => it.read(buf),
+            Self::Shared { data, pos } => {
+                let start = (*pos as usize).min(data.len());
+                let avail = &data[start..];
+                let n = avail.len().min(buf.len());
+                buf[..n].copy_from_slice(&avail[..n]);
+                *pos += n as u64;
+                Ok(n)
+            }
             Self::File(it) => it.read(buf),
         }
     }
@@ -148,6 +162,23 @@ impl Seek for ZipSource {
     fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
         match self {
             Self::Memory(it) => it.seek(pos),
+            Self::Shared { data, pos: cur } => {
+                let len = data.len() as i64;
+                let base = *cur as i64;
+                let next = match pos {
+                    SeekFrom::Start(n) => n as i64,
+                    SeekFrom::End(n) => len + n,
+                    SeekFrom::Current(n) => base + n,
+                };
+                if next < 0 {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        "invalid seek to a negative position",
+                    ));
+                }
+                *cur = next as u64;
+                Ok(*cur)
+            }
             Self::File(it) => it.seek(pos),
         }
     }
@@ -159,6 +190,11 @@ pub struct ZipFileSystem(pub Arc<Mutex<ZipArchive<ZipSource>>>, String);
 impl ZipFileSystem {
     pub fn new(bytes: Vec<u8>) -> Result<Self> {
         Self::from_source(ZipSource::Memory(Cursor::new(bytes)))
+    }
+
+    /// 用已经解密好的共享字节打开 zip；每次打开只克隆 Arc，不拷贝数据。
+    pub fn from_shared(bytes: Arc<Vec<u8>>) -> Result<Self> {
+        Self::from_source(ZipSource::Shared { data: bytes, pos: 0 })
     }
 
     /// Prefix inside the archive that roots the chart.  Needed by renderers

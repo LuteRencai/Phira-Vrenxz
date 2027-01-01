@@ -204,7 +204,7 @@ pub struct Config {
     pub aggressive: bool,
     pub ap_fc_indicator: bool,
     /// 最后一个 Note 判完后白闪 + 中央「完美无瑕！」/「完美」提示（2 秒后淡出）
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub finish_flash: bool,
     /// 准度指示器（误差刻度条）显示开关
     #[serde(default = "default_true")]
@@ -335,6 +335,9 @@ pub struct Config {
     /// 游玩中实时显示 FPS
     #[serde(default)]
     pub show_fps: bool,
+    /// 官方第九章异象总开关（官方后处理链 + 独立对象 + Message SP 的异象）
+    #[serde(default = "default_true")]
+    pub official_effects: bool,
     /// FPS 文字位置：0 左上 / 1 右上 / 2 左下 / 3 右下。
     #[serde(default)]
     pub fps_position: u8,
@@ -527,7 +530,7 @@ impl Default for Config {
             adjust_time: false,
             aggressive: true,
             ap_fc_indicator: true,
-            finish_flash: true,
+            finish_flash: false,
             indicator_enabled: default_true(),
             indicator_delay_phigros: false,
             indicator_color_phira: false,
@@ -604,6 +607,7 @@ impl Default for Config {
             show_acc: false,
             show_avg_fps: false,
             show_fps: false,
+            official_effects: true,
             fps_position: 0,
             speed: 1.,
             auto_retry: 0,

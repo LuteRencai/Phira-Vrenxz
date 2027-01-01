@@ -75,7 +75,7 @@ item-touch-debug-sub = 遊玩過程中顯示觸摸點
 load-cali-failed = 載入音訊失敗
 
 about-update-log =
-  Version: V1.3.32Pro Beta
+  Version: V1.3.33Pro Beta
   Update notes:
   1. Fixed a few bugs
   2. Added some secret settings
@@ -500,3 +500,5 @@ item-upper-hide = 上隱條
 item-upper-hide-sub = 遊玩介面頂部顯示黑色遮擋條，蓋住最上方一段譜面
 item-upper-hide-height = 上隱條高度
 item-upper-hide-height-sub = 遮擋條占遊玩畫面高度的比例
+item-official-effects = 官方第九章異象
+item-official-effects-sub = 開啟官方第九章異象（後處理、Message 的萬花筒與方塊粒子、Desultory Signals 網格）

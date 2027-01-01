@@ -16,9 +16,9 @@ use prpr::{
     fs::{self, ExternalFileSystem, FileSystem, ZipFileSystem},
     info::ChartInfo,
     judge::PlayResult,
-    scene::{BasicPlayer, EndingScene, GameMode, GameScene, LoadingScene, Main},
+    scene::{BasicPlayer, EndingScene, GameMode, GameScene, LoadingScene, Main, Scene},
     time::TimeManager,
-    ui::{FontArc, TextPainter},
+    ui::{FontArc, TextPainter, Ui},
 };
 use std::{
     any::Any,
@@ -34,6 +34,11 @@ use std::{
     time::{Duration, Instant},
 };
 use sasa::{AudioClip, Frame};
+
+const RENDER_LIBRARY_SECS: f64 = 2.0;
+/// 与加载页斜切擦除一致：0.38s，ease-out cubic，斜率 0.27
+const RENDER_WIPE_SECS: f64 = 0.38;
+const RENDER_WIPE_SLANT: f32 = 0.27;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RenderBackend {
@@ -523,9 +528,19 @@ fn write_mixed_wav(
         if offset >= game_end {
             continue;
         }
-        let n = clip.frames().len().min(game_end - offset);
+        let frames = clip.frames();
+        let src_rate = clip.sample_rate().max(1) as f64;
+        let out_rate = rate as f64;
+        // 按采样率把音效重采样到配乐的输出采样率：不同资源包里的音效可能是 48k / 22.05k 等，
+        // 直接按帧下标灌进 44.1k 配乐会导致音调/速度变化（变尖或变沉）。
+        let n = ((frames.len() as f64 * out_rate / src_rate).ceil() as usize).min(game_end - offset);
         for i in 0..n {
-            let s = clip.frames()[i];
+            let pos = i as f64 * src_rate / out_rate;
+            let idx = pos as usize;
+            let frac = (pos - idx as f64) as f32;
+            let a = frames[idx.min(frames.len() - 1)];
+            let b = frames[(idx + 1).min(frames.len() - 1)];
+            let s = (a.0 + (b.0 - a.0) * frac, a.1 + (b.1 - a.1) * frac);
             let dst = &mut mixed[offset + i];
             dst.0 += s.0 * sfx_gain;
             dst.1 += s.1 * sfx_gain;
@@ -850,13 +865,26 @@ pub async fn run(mut opts: RenderOptions) -> Result<()> {
         .end
         .unwrap_or(track_length + 0.8)
         .clamp(0.1, track_length + 1.5);
-    let lead_secs = if opts.loading { opts.loading_secs } else { 0.0 };
+    // 渲染序幕从「谱面库」开始：先展示谱面库（干净版，隐藏修改栏/切换条/导入/搜索），
+    // 再斜切擦除进加载页（若有），最后进游玩。音频 lead 同步加上序幕时长。
+    let library_frames = (RENDER_LIBRARY_SECS * opts.fps as f64).round() as u64;
+    let wipe_frames = if opts.loading {
+        (RENDER_WIPE_SECS * opts.fps as f64).round() as u64
+    } else {
+        0
+    };
+    let load_frames = if opts.loading {
+        (opts.loading_secs * opts.fps as f64).round() as u64
+    } else {
+        0
+    };
+    let lead_frames = library_frames + wipe_frames + load_frames;
+    let lead_secs = lead_frames as f64 / opts.fps as f64;
     let tail_secs = if opts.ending { opts.ending_secs } else { 0.0 };
     let total_duration = game_duration + lead_secs + tail_secs;
-    let load_frames = (lead_secs * opts.fps as f64).round() as u64;
     let game_frames = (game_duration * opts.fps as f64).ceil() as u64;
     let end_frames = (tail_secs * opts.fps as f64).round() as u64;
-    let frames = load_frames + game_frames + end_frames;
+    let frames = lead_frames + game_frames + end_frames;
     if frames == 0 {
         bail!("render duration is zero");
     }
@@ -890,7 +918,7 @@ pub async fn run(mut opts: RenderOptions) -> Result<()> {
             background.clone(),
             illustration.clone(),
             opts.tip.clone(),
-        ))
+        ).with_wipe())
     } else {
         None
     };
@@ -949,7 +977,26 @@ pub async fn run(mut opts: RenderOptions) -> Result<()> {
     PGR_FONT.with(|it| *it.borrow_mut() = Some(TextPainter::new(pgr_font, None)));
     let main_font = FontArc::try_from_vec(load_file("fonts/font.ttf").await?)
         .context("load main font")?;
-    let mut painter = TextPainter::new(main_font, None);
+    let mut painter = TextPainter::new(main_font.clone(), None);
+
+    // 谱面库序幕：离线渲染进程不跑 the_main，给全局 Data 一个默认实例供 LibraryPage 渲染查询成绩/偏好。
+    crate::set_data(crate::data::Data::default());
+    let lib_state = crate::page::SharedState::new(main_font.clone())
+        .await
+        .context("failed to create shared state for library preview")?;
+    let lib_icons = Arc::new(
+        crate::icons::Icons::new()
+            .await
+            .context("failed to load library preview icons")?,
+    );
+    let mut lib_page = crate::page::LibraryPage::new(lib_icons, lib_state.icons.clone())
+        .context("failed to create library page for preview")?;
+    lib_page.prepare_render_preview(info.clone(), illustration.clone(), background.clone());
+    let lib_scene = RenderLibraryScene {
+        page: lib_page,
+        state: lib_state,
+        target: None,
+    };
 
     if let Some(parent) = opts.output.parent() {
         let _ = std::fs::create_dir_all(parent);
@@ -1089,14 +1136,26 @@ pub async fn run(mut opts: RenderOptions) -> Result<()> {
     main.top_level = false;
     main.viewport = Some((0, 0, opts.width as i32, opts.height as i32));
 
+    // 谱面库序幕场景：渲染进单独的离屏 RT，再按需合成到 mst
+    let lib_rt = render_target(opts.width, opts.height);
+    let lib_time = Rc::new(Cell::new(0.0f64));
+    let lib_tm = TimeManager::manual(Box::new({
+        let lib_time = Rc::clone(&lib_time);
+        move || lib_time.get()
+    }));
+    let mut library_main = Main::new(Box::new(lib_scene), lib_tm, move || Some(lib_rt)).await?;
+    library_main.top_level = false;
+    library_main.viewport = Some((0, 0, opts.width as i32, opts.height as i32));
+
+    // 加载页也渲染进离屏 RT，擦除阶段由渲染器按与实机相同的斜切公式合成
+    let load_rt = render_target(opts.width, opts.height);
     let mut loading_main = if let Some(load_scene) = loading_scene {
         let load_time = Rc::new(Cell::new(0.0f64));
         let load_tm = TimeManager::manual(Box::new({
             let load_time = Rc::clone(&load_time);
             move || load_time.get()
         }));
-        let chooser_target = Rc::clone(&mst);
-        let mut m = Main::new(Box::new(load_scene), load_tm, move || Some(chooser_target.output())).await?;
+        let mut m = Main::new(Box::new(load_scene), load_tm, move || Some(load_rt)).await?;
         m.top_level = false;
         m.viewport = Some((0, 0, opts.width as i32, opts.height as i32));
         Some((m, load_time))
@@ -1124,16 +1183,83 @@ pub async fn run(mut opts: RenderOptions) -> Result<()> {
     let log_step = (frames / 10).max(1);
     let mut written = 0u64;
 
-    // 1) Loading scene keeps its own local clock at 0..loading_secs.
+    let w = opts.width;
+    let h = opts.height;
+    let fps = opts.fps as f64;
+
+    // 0) 序幕：干净的谱面库页面
+    for frame in 0..library_frames {
+        lib_time.set(frame as f64 / fps);
+        gl.quad_gl.render_pass(Some(lib_rt.render_pass));
+        clear_background(Color::new(0.0, 0.0, 0.0, 1.0));
+        library_main.update()?;
+        library_main.render(&mut painter)?;
+        gl.flush();
+        begin_output_render(mst.output(), w, h);
+        composite_tex(lib_rt.texture, w, h, None);
+        set_default_camera();
+        gl.flush();
+        frames_out.push(internal_id(mst.output()), &mut stdin)?;
+        written += 1;
+        if frame % log_step == 0 || last_log.elapsed() > Duration::from_secs(1) {
+            log_progress(&log_path, written, frames);
+            last_log = Instant::now();
+        }
+    }
+
+    // 0.5) 谱面库 → 加载页：斜切擦除过场（与实机 LoadingScene::with_wipe 同一套缓动/斜率）
+    if wipe_frames > 0 {
+        if let Some((m, load_time)) = loading_main.as_mut() {
+            for frame in 0..wipe_frames {
+                lib_time.set((library_frames + frame) as f64 / fps);
+                gl.quad_gl.render_pass(Some(lib_rt.render_pass));
+                clear_background(Color::new(0.0, 0.0, 0.0, 1.0));
+                library_main.update()?;
+                library_main.render(&mut painter)?;
+                gl.flush();
+
+                load_time.set(frame as f64 / fps);
+                gl.quad_gl.render_pass(Some(load_rt.render_pass));
+                clear_background(Color::new(0.0, 0.0, 0.0, 1.0));
+                m.update()?;
+                m.render(&mut painter)?;
+                gl.flush();
+
+                let t = if wipe_frames > 1 {
+                    frame as f64 / (wipe_frames - 1) as f64
+                } else {
+                    1.0
+                };
+                let p = (1.0 - (1.0 - t as f32).powi(3)).clamp(0.0, 1.0);
+                begin_output_render(mst.output(), w, h);
+                composite_tex(lib_rt.texture, w, h, None);
+                composite_tex(load_rt.texture, w, h, Some(p));
+                set_default_camera();
+                gl.flush();
+                frames_out.push(internal_id(mst.output()), &mut stdin)?;
+                written += 1;
+                if frame % log_step == 0 || last_log.elapsed() > Duration::from_secs(1) {
+                    log_progress(&log_path, written, frames);
+                    last_log = Instant::now();
+                }
+            }
+        }
+    }
+
+    // 1) Loading scene keeps its own local clock (starts at wipe start, then runs loading_secs).
     if let Some((m, load_time)) = loading_main.as_mut() {
         load_time.set(0.0);
         m.update()?;
         for frame in 0..load_frames {
-            load_time.set(frame as f64 / opts.fps as f64);
-            gl.quad_gl.render_pass(Some(mst.output().render_pass));
+            load_time.set((wipe_frames + frame) as f64 / fps);
+            gl.quad_gl.render_pass(Some(load_rt.render_pass));
             clear_background(Color::new(0.0, 0.0, 0.0, 1.0));
             m.update()?;
             m.render(&mut painter)?;
+            gl.flush();
+            begin_output_render(mst.output(), w, h);
+            composite_tex(load_rt.texture, w, h, None);
+            set_default_camera();
             gl.flush();
             frames_out.push(internal_id(mst.output()), &mut stdin)?;
             written += 1;
@@ -1209,6 +1335,131 @@ pub async fn run(mut opts: RenderOptions) -> Result<()> {
         .and_then(|mut f| f.write_all(line.as_bytes()));
     eprintln!("{line}");
     Ok(())
+}
+
+/// 离线渲染的谱面库序幕场景：直接复用实机的 `LibraryPage` 渲染（render_clean 模式隐藏指定 UI），
+/// 不调用 Page::update，避免触发本地扫描/网络任务。
+struct RenderLibraryScene {
+    page: crate::page::LibraryPage,
+    state: crate::page::SharedState,
+    target: Option<RenderTarget>,
+}
+
+impl RenderLibraryScene {
+    fn apply_time(&mut self, tm: &mut TimeManager) {
+        let t = tm.now() as f32;
+        self.state.t = t;
+        self.state.rt = t;
+    }
+}
+
+impl Scene for RenderLibraryScene {
+    fn enter(&mut self, _tm: &mut TimeManager, target: Option<RenderTarget>) -> Result<()> {
+        self.target = target;
+        Ok(())
+    }
+
+    fn update(&mut self, tm: &mut TimeManager) -> Result<()> {
+        self.apply_time(tm);
+        Ok(())
+    }
+
+    fn render(&mut self, tm: &mut TimeManager, ui: &mut Ui) -> Result<()> {
+        let asp = prpr::ext::screen_aspect();
+        set_camera(&Camera2D {
+            zoom: vec2(1., -asp),
+            render_target: self.target,
+            ..Default::default()
+        });
+        self.apply_time(tm);
+        crate::page::Page::render(&mut self.page, ui, &mut self.state)
+    }
+}
+
+/// 把合成目标切到 mst 输出，使用与像素坐标一致的 y 向下相机
+fn begin_output_render(out: RenderTarget, w: u32, h: u32) {
+    unsafe {
+        get_internal_gl().quad_gl.render_pass(Some(out.render_pass));
+    }
+    clear_background(Color::new(0.0, 0.0, 0.0, 1.0));
+    set_camera(&Camera2D {
+        zoom: vec2(2. / w as f32, -2. / h as f32),
+        target: vec2(w as f32 / 2., h as f32 / 2.),
+        render_target: Some(out),
+        ..Default::default()
+    });
+}
+
+/// 将离屏纹理按整屏或斜切擦除多边形合成到当前相机目标（mst 输出）。
+/// RenderTarget 纹理上下颠倒：屏幕 y=0 对应 v=1（与实机 draw_wipe_overlay 一致）。
+fn composite_tex(tex: Texture2D, w: u32, h: u32, wipe_p: Option<f32>) {
+    let wf = w as f32;
+    let hf = h as f32;
+    let mut verts: Vec<macroquad::models::Vertex> = Vec::with_capacity(4);
+    let mut idx: Vec<u16> = Vec::with_capacity(6);
+    let mut add = |x: f32, y: f32| -> u16 {
+        let x = x.clamp(0., wf);
+        let y = y.clamp(0., hf);
+        verts.push(macroquad::models::Vertex {
+            position: vec3(x, y, 0.),
+            uv: vec2(x / wf, 1. - y / hf),
+            color: WHITE,
+        });
+        (verts.len() - 1) as u16
+    };
+    match wipe_p {
+        None => {
+            let a = add(0., 0.);
+            let b = add(wf, 0.);
+            let c = add(wf, hf);
+            let d = add(0., hf);
+            idx.extend_from_slice(&[a, b, c, a, c, d]);
+        }
+        Some(p) => {
+            let p = p.clamp(0., 1.);
+            if p <= 0. {
+                return;
+            }
+            let slant = RENDER_WIPE_SLANT;
+            let xb = -slant * hf + p * (wf + slant * hf);
+            let xt = xb + slant * hf;
+            if xt <= 0. {
+                return;
+            }
+            if xb >= wf {
+                let a = add(0., 0.);
+                let b = add(wf, 0.);
+                let c = add(wf, hf);
+                let d = add(0., hf);
+                idx.extend_from_slice(&[a, b, c, a, c, d]);
+            } else if xb <= 0. {
+                let x_top = xt.min(wf);
+                let y_cross = (hf + xb / slant).clamp(0., hf);
+                if x_top <= 0. || y_cross <= 0. {
+                    return;
+                }
+                let a = add(0., 0.);
+                let b = add(x_top, 0.);
+                let c = add(0., y_cross);
+                idx.extend_from_slice(&[a, b, c]);
+            } else {
+                let x_top = xt.min(wf);
+                let a = add(0., 0.);
+                let b = add(x_top, 0.);
+                let c = add(xb, hf);
+                let d = add(0., hf);
+                idx.extend_from_slice(&[a, b, c, a, c, d]);
+            }
+        }
+    }
+    if idx.is_empty() {
+        return;
+    }
+    let gl = unsafe { get_internal_gl() };
+    let gl = gl.quad_gl;
+    gl.texture(Some(tex));
+    gl.draw_mode(DrawMode::Triangles);
+    gl.geometry(&verts, &idx);
 }
 
 struct RenderProfile {

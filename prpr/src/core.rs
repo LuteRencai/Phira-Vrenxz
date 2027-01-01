@@ -50,13 +50,15 @@ pub use realtime_playlist::{find_cfg_file, is_cfg_file, BeatSwitch, PlaylistCfg,
 mod effect;
 pub use effect::{Effect, Uniform};
 pub mod official_fx;
+pub mod official_effects;
+pub mod official_objects;
 
 mod line;
 pub use line::{GifFrames, JudgeLine, JudgeLineCache, JudgeLineKind, UIElement};
 
 mod note;
 use macroquad::prelude::set_pc_assets_folder;
-pub use note::{BadNote, HitSound, Note, NoteKind, RenderConfig};
+pub use note::{BadNote, HitSound, HoldRenderLayout, Note, NoteKind, RenderConfig, set_hold_render_config};
 
 mod object;
 pub use object::{CtrlObject, Object};

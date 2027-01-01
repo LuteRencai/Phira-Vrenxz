@@ -252,7 +252,7 @@ impl Page for CharacterPage {
             self.thumb_task = Some(Task::new(async {
                 let mut out = Vec::new();
                 for b in BUILTINS {
-                    let img = image::load_from_memory(b.png)?;
+                    let img = image::load_from_memory(prpr::pack::resource(b.png).unwrap_or(&[]))?;
                     out.push(img.resize(240, 288, image::imageops::FilterType::Triangle));
                 }
                 Ok(out)

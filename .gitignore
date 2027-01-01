@@ -75,3 +75,6 @@ third_party/
 
 # 本地构建产物（不随仓库发布）
 /dist_ios/
+
+# 可能侵权的明文原版资源（加密产物在 assets/res_assets.pak、assets/Level.zip，以密文形式发布）
+/Resources/

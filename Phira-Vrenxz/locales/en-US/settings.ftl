@@ -281,7 +281,7 @@ tutorial-load-failed = Failed to load tutorial
 
 
 about-update-log =
-  Version: V1.3.32Pro Beta
+  Version: V1.3.33Pro Beta
   Update notes:
   1. Fixed a few bugs
   2. Added some secret settings
@@ -518,3 +518,5 @@ item-upper-hide = Upper Hide Bar
 item-upper-hide-sub = Show a black masking bar covering the top of the playfield.
 item-upper-hide-height = Upper Hide Height
 item-upper-hide-height-sub = Height of the masking bar as a percentage of the play area.
+item-official-effects = Chapter 9 Official Effects
+item-official-effects-sub = Enable official Chapter 9 anomalies (post-processing, Message kaleidoscope and cube particles, Desultory Signals grid).

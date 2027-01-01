@@ -2,7 +2,7 @@
 //!
 //! 数据存在 `Data::character`：`None` = 主页不显示角色（默认）。
 //! 立绘有两种来源：
-//! - 内置：`illust` 为空或 `"@"`，用 `assets/characters/{id}.png`（编译期嵌入）
+//! - 内置：`illust` 为空或 `"@"`，用 `Resources/characters/{id}.png`（构建时加密并内嵌进 exe）
 //! - 自定义：`illust` 是相对 `data/` 的路径（玩家导入的图片会被拷进 `data/character/`）
 
 use crate::dir;
@@ -19,7 +19,8 @@ pub struct BuiltinCharacter {
     pub intro: &'static str,
     pub artist: &'static str,
     pub designer: &'static str,
-    pub png: &'static [u8],
+    /// 内嵌加密资源包里的相对路径（如 `characters/shee.png`）
+    pub png: &'static str,
 }
 
 /// Phira 原版的四个看板角色（立绘取自 Phira 0.8.2 的 `res/*.char`，已解密为 PNG）
@@ -30,7 +31,7 @@ pub const BUILTINS: &[BuiltinCharacter] = &[
         intro: "自断壁残垣中传来的歌声，被繁复乐章所萦绕的，韵律的形状。仿佛奇迹本身，无法用一切已知定律刻画的谜之少女。\n来自未来，却让人觉着似乎是某种与世间本质关联、恒久的存在。无妨，一切无形和有形的附着已随少女的记忆模糊淡去，不见所踪。\n翩翩然如禽羽的她，在声乐交织的梦中，看见的又是什么呢？",
         artist: "清水QR",
         designer: "清水QR",
-        png: include_bytes!("../../assets/characters/shee.png"),
+        png: "characters/shee.png",
     },
     BuiltinCharacter {
         id: "fred",
@@ -38,7 +39,7 @@ pub const BUILTINS: &[BuiltinCharacter] = &[
         intro: "",
         artist: "清水QR",
         designer: "清水QR",
-        png: include_bytes!("../../assets/characters/fred.png"),
+        png: "characters/fred.png",
     },
     BuiltinCharacter {
         id: "fred2",
@@ -46,7 +47,7 @@ pub const BUILTINS: &[BuiltinCharacter] = &[
         intro: "",
         artist: "一大瓶的药瓶",
         designer: "清水QR",
-        png: include_bytes!("../../assets/characters/fred2.png"),
+        png: "characters/fred2.png",
     },
     BuiltinCharacter {
         id: "jed",
@@ -54,7 +55,7 @@ pub const BUILTINS: &[BuiltinCharacter] = &[
         intro: "",
         artist: "清水QR",
         designer: "清水QR",
-        png: include_bytes!("../../assets/characters/jed.png"),
+        png: "characters/jed.png",
     },
 ];
 
@@ -183,10 +184,8 @@ impl Character {
             let bytes = std::fs::read(&path).with_context(|| format!("无法读取立绘 {path}"))?;
             return image::load_from_memory(&bytes).context("立绘不是有效的图片");
         }
-        let bytes = self
-            .builtin_def()
-            .map(|it| it.png)
-            .context("这个角色没有内置立绘")?;
+        let def = self.builtin_def().context("这个角色没有内置立绘")?;
+        let bytes = prpr::pack::resource(def.png).context("内置立绘资源缺失")?;
         image::load_from_memory(bytes).context("内置立绘损坏")
     }
 }

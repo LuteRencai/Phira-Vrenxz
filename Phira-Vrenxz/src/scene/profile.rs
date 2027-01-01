@@ -185,6 +185,7 @@ impl ProfileScene {
                                 })),
                                 loaded: Arc::default(),
                                 blurred: Arc::default(),
+                                blur_task: None,
                                 load_time: f32::NAN,
                             }
                         };

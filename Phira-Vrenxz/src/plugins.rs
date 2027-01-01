@@ -41,8 +41,8 @@ pub const DEFAULT_OPERATION_LIMIT: u64 = 20_000_000;
 static OPERATION_LIMIT: AtomicU64 = AtomicU64::new(DEFAULT_OPERATION_LIMIT);
 /// Public interface name; the numeric manifest field is its compatibility version.
 pub const API_NAME: &str = "Phira Pro Plugin API";
-pub const API_VERSION: u32 = 3;
-pub const API_LABEL: &str = "Phira Pro Plugin API v3";
+pub const API_VERSION: u32 = 5;
+pub const API_LABEL: &str = "Phira Pro Plugin API v5";
 pub const PPSR_PLUGIN_ID: &str = "phira-pro.ppsr";
 
 #[derive(Default)]
@@ -237,7 +237,7 @@ fn write_index_at(path: &Path, plugins: &[Installed]) -> Result<()> {
     write_atomic(&path, &bytes)
 }
 fn verify(m: &Manifest, script: &str) -> Result<()> {
-    anyhow::ensure!((1..=API_VERSION).contains(&m.api), "不支持 {} v{}；当前支持 {}（并兼容 v1/v2）", API_NAME, m.api, API_LABEL);
+    anyhow::ensure!((1..=API_VERSION).contains(&m.api), "不支持 {} v{}；当前支持 {}", API_NAME, m.api, API_LABEL);
     anyhow::ensure!(!m.id.is_empty() && m.id.len() <= 80 && m.id.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)), "插件 ID 无效");
     anyhow::ensure!(!m.name.trim().is_empty() && m.name.len() <= 160 && m.version.len() <= 80 && m.description.len() <= 2048, "插件名称或描述无效");
     anyhow::ensure!(m.settings.is_object() && serde_json::to_vec(&m.settings)?.len() <= 16 << 10, "插件 settings 必须是小于 16KiB 的 JSON 对象");
@@ -258,8 +258,9 @@ fn verify(m: &Manifest, script: &str) -> Result<()> {
         );
     }
     for p in &m.permissions {
-        anyhow::ensure!(["chart.read", "result.read", "overlay.draw", "replay.read", "report.render"].contains(&p.as_str()), "不支持的权限：{p}");
+        anyhow::ensure!(["chart.read", "result.read", "overlay.draw", "replay.read", "report.render", "hold.render"].contains(&p.as_str()), "不支持的权限：{p}");
         anyhow::ensure!(m.api >= 3 || !["replay.read", "report.render"].contains(&p.as_str()), "回放分析权限需要 API v3");
+        anyhow::ensure!(m.api >= 5 || p != "hold.render", "长条渲染权限需要 API v5");
     }
     anyhow::ensure!(script.len() as u64 <= MAX_PACKAGE, "插件脚本过大");
     engine().compile(script).map_err(|e| anyhow::anyhow!(e.to_string()))?;
@@ -393,6 +394,35 @@ pub fn reload() {
         }
     }
     RUNTIME.with(|v| *v.borrow_mut() = active);
+    refresh_hold_render();
+}
+
+/// 读取启用的 API v5 长条渲染插件配置（on_hold_render），同步给 prpr 渲染层。
+fn refresh_hold_render() {
+    let config = RUNTIME.with(|runtime| {
+        let mut runtime = runtime.borrow_mut();
+        for r in runtime.iter_mut() {
+            if r.error.is_some()
+                || r.plugin.manifest.api < 5
+                || !r.plugin.manifest.permissions.iter().any(|p| p == "hold.render")
+                || !r.ast.iter_functions().any(|f| f.name == "on_hold_render" && f.params.len() == 2)
+            {
+                continue;
+            }
+            if let Some(v) = invoke(r, "on_hold_render", &json!({}), "hold.render") {
+                let layout = v.get("layout").and_then(Value::as_str).unwrap_or("");
+                let offset = v.get("tail_offset").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+                if layout == "percy" {
+                    return Some((prpr::core::HoldRenderLayout::Percy, offset));
+                }
+            }
+        }
+        None
+    });
+    match config {
+        Some((layout, offset)) => prpr::core::set_hold_render_config(layout, offset),
+        None => prpr::core::set_hold_render_config(prpr::core::HoldRenderLayout::Default, 0.0),
+    }
 }
 fn invoke(r: &mut Runtime, name: &str, payload: &Value, permission: &str) -> Option<Value> {
     if r.error.is_some() || !r.plugin.manifest.permissions.iter().any(|p| p == permission) {
@@ -401,13 +431,16 @@ fn invoke(r: &mut Runtime, name: &str, payload: &Value, permission: &str) -> Opt
     if name == "on_chart_selected" && r.plugin.manifest.api < 2 {
         return None;
     }
+    if name == "on_hold_render" && r.plugin.manifest.api < 5 {
+        return None;
+    }
     if !r.ast.iter_functions().any(|f| f.name == name && f.params.len() == 2) {
         return None;
     }
     r.engine.set_max_operations(callback_operation_limit(name, operation_limit()));
     let call = (|| -> Result<Value> {
         let mut payload = payload.clone();
-        if name == "on_chart" || name == "on_chart_selected" || name == "on_replay_analysis" {
+        if name == "on_chart" || name == "on_chart_selected" || name == "on_replay_analysis" || name == "on_hold_render" {
             if let Some(ctx) = payload.as_object_mut() {
                 ctx.insert("api".into(), json!(r.plugin.manifest.api));
                 ctx.insert("operation_limit".into(), json!(operation_limit()));

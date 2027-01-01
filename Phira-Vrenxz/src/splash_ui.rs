@@ -25,15 +25,25 @@ use prpr::{
 /// TriGrid 脉冲周期：2π / 1.6（shader 里 sin((uv2.y + t) * 1.6) 的周期）
 const TRI_PERIOD: f32 = 3.926_990_8;
 
+/// 谱面库（uFull=1）那套整屏穹顶的脉冲周期。按官方客户端录屏逐帧实测：
+/// 脉冲峰值间隔约 4.75s，亮带自下往上扫、约 1.05 屏高/秒（相位 = y * 1.257 + t * 1.323）。
+const DOME_PERIOD: f32 = 4.749_2;
+
 /// 面板内容中心（屏幕比例）
 pub const CONTENT_CX: f32 = 0.775;
 
 thread_local! {
     static KEY_ART: RefCell<Option<SafeTexture>> = const { RefCell::new(None) };
     static KEY_ART_BLUR: RefCell<Option<SafeTexture>> = const { RefCell::new(None) };
+    /// 主图的真高斯模糊版（480 宽 + 半径 18），给整页叠层背景用（比 KEY_ART_BLUR 细腻不发死）
+    static KEY_ART_BLUR_HD: RefCell<Option<SafeTexture>> = const { RefCell::new(None) };
     static TRI_GRID: RefCell<Option<SafeTexture>> = const { RefCell::new(None) };
     /// 标题贴图（icons/phiravrenxz_icon.png，已裁透明边）
     static LOGO_TEX: RefCell<Option<SafeTexture>> = const { RefCell::new(None) };
+    /// 穹顶 / TriGrid 底板 shader 材质：全进程只编译一次（打开谱面库、主页、开屏共用）。
+    /// 以前每个页面各自 `load_material` + 离开时 delete，进谱面库时现场编译 shader 会卡一下。
+    static BACKDROP_MAT: Cell<Option<Material>> = const { Cell::new(None) };
+    static BACKDROP_MAT_TRIED: Cell<bool> = const { Cell::new(false) };
 }
 
 /// 开屏 / 主页共用的主图（loginbg.png，Phigros 4.0 主视觉）
@@ -52,6 +62,15 @@ pub fn set_key_art_blur(tex: SafeTexture) {
 
 pub fn key_art_blur() -> Option<SafeTexture> {
     KEY_ART_BLUR.with(|k| k.borrow().clone())
+}
+
+/// 主图的真·高斯模糊版（整页背景叠层用）
+pub fn set_key_art_blur_hd(tex: SafeTexture) {
+    KEY_ART_BLUR_HD.with(|k| *k.borrow_mut() = Some(tex));
+}
+
+pub fn key_art_blur_hd() -> Option<SafeTexture> {
+    KEY_ART_BLUR_HD.with(|k| k.borrow().clone())
 }
 
 /// TriGrid 用的三通道贴图（textures/TriGridBase.png）
@@ -112,7 +131,7 @@ pub async fn load_key_art_bytes() -> Result<Vec<u8>> {
 
 /// 把任意图片加工成主图贴图：右侧镜像补一条（垫在面板底下，避免右缘被渐隐区切出硬边），
 /// 再缩出一张 96 宽的小图当模糊版。
-fn build_key_art(bytes: &[u8]) -> Result<(SafeTexture, SafeTexture)> {
+fn build_key_art(bytes: &[u8]) -> Result<(SafeTexture, SafeTexture, SafeTexture)> {
     let img = image::load_from_memory(bytes).context("decode key art")?;
     let rgba = img.to_rgba8();
     let (w, h) = rgba.dimensions();
@@ -140,24 +159,33 @@ fn build_key_art(bytes: &[u8]) -> Result<(SafeTexture, SafeTexture)> {
     let blur_tex = Texture2D::from_rgba8(bw as u16, bh as u16, small.as_raw());
     blur_tex.set_filter(FilterMode::Linear);
 
-    Ok((SafeTexture::from(tex), SafeTexture::from(blur_tex)))
+    // 真高斯模糊版（480 宽 + 半径 18）：给编辑页这类整页叠层背景用
+    let hd_blur = crate::images::Images::blurred(&image::DynamicImage::ImageRgba8(pad_img.clone()));
+    let hd_rgba = hd_blur.to_rgba8();
+    let (hw, hh) = hd_rgba.dimensions();
+    let blur_hd_tex = Texture2D::from_rgba8(hw as u16, hh as u16, hd_rgba.as_raw());
+    blur_hd_tex.set_filter(FilterMode::Linear);
+
+    Ok((SafeTexture::from(tex), SafeTexture::from(blur_tex), SafeTexture::from(blur_hd_tex)))
 }
 
 /// 上传主图并替换全局那份；解码失败时自动退回默认主图。
 pub fn install_key_art(bytes: &[u8]) -> Result<SafeTexture> {
     match build_key_art(bytes) {
-        Ok((tex, blur)) => {
+        Ok((tex, blur, blur_hd)) => {
             set_key_art(tex.clone());
             set_key_art_blur(blur);
+            set_key_art_blur_hd(blur_hd);
             Ok(tex)
         }
         Err(err) => {
             warn_key_art_fallback(format!("cannot decode key art: {err:#}"));
             let fallback = crate::scene::assets_root().join(DEFAULT_KEY_ART);
             let data = std::fs::read(&fallback).with_context(|| format!("read {}", fallback.display()))?;
-            let (tex, blur) = build_key_art(&data)?;
+            let (tex, blur, blur_hd) = build_key_art(&data)?;
             set_key_art(tex.clone());
             set_key_art_blur(blur);
+            set_key_art_blur_hd(blur_hd);
             Ok(tex)
         }
     }
@@ -191,9 +219,51 @@ struct Particle {
 
 /// 开屏 / 主页共用的底板
 pub struct Backdrop {
-    material: RefCell<Option<Material>>,
-    tried: Cell<bool>,
     particles: Vec<Particle>,
+}
+
+/// 穹顶 / TriGrid 材质：全进程只编译一次，所有 Backdrop 共用（不再每次进页面重新编译 shader）
+fn backdrop_material() -> Option<Material> {
+    BACKDROP_MAT_TRIED.with(|tried| {
+        if !tried.get() {
+            tried.set(true);
+            let mat = load_material(
+                shader::VERTEX,
+                shader::FRAGMENT,
+                MaterialParams {
+                    pipeline_params: miniquad::PipelineParams {
+                        // 预乘 alpha 混合：out = 输出的 premultiplied rgb + dst * (1 - alpha)。
+                        // 这样谱面库那套半透明穹顶既能压暗底图（纱罩乘 alpha），
+                        // 又能往上加纯加色的网格线/脉冲辉光（不随 alpha 衰减）。
+                        color_blend: Some(BlendState::new(
+                            Equation::Add,
+                            BlendFactor::One,
+                            BlendFactor::OneMinusValue(BlendValue::SourceAlpha),
+                        )),
+                        ..Default::default()
+                    },
+                    uniforms: vec![
+                        ("t".to_owned(), UniformType::Float1),
+                        ("uAlpha".to_owned(), UniformType::Float1),
+                        ("uAspect".to_owned(), UniformType::Float1),
+                        // 0 = 正常青蓝辉光，1 = 封禁状态下的红色辉光
+                        ("uBan".to_owned(), UniformType::Float1),
+                        // 0 = 主页模式（右侧半圆黑场 + 右侧 TriGrid）；1 = 铺满全屏模式（选谱页背景，无黑场）
+                        ("uFull".to_owned(), UniformType::Float1),
+                    ],
+                    textures: vec!["uTex".to_owned()],
+                    ..Default::default()
+                },
+            )
+            .map_err(|e| {
+                warn!("backdrop shader error: {e:?}");
+                e
+            })
+            .ok();
+            BACKDROP_MAT.with(|cell| cell.set(mat));
+        }
+        BACKDROP_MAT.with(|cell| cell.get())
+    })
 }
 
 impl Backdrop {
@@ -212,49 +282,7 @@ impl Backdrop {
             let bright = 0.45 + rnd() * 0.55;
             particles.push(Particle { y, speed, phase, size, bright });
         }
-        Self {
-            material: RefCell::new(None),
-            tried: Cell::new(false),
-            particles,
-        }
-    }
-
-    /// 材质必须在渲染线程、GL 上下文可用时创建，所以放到第一次绘制时惰性创建。
-    fn ensure(&self) {
-        if self.tried.get() {
-            return;
-        }
-        self.tried.set(true);
-        *self.material.borrow_mut() = load_material(
-            shader::VERTEX,
-            shader::FRAGMENT,
-            MaterialParams {
-                pipeline_params: miniquad::PipelineParams {
-                    color_blend: Some(BlendState::new(
-                        Equation::Add,
-                        BlendFactor::Value(BlendValue::SourceAlpha),
-                        BlendFactor::OneMinusValue(BlendValue::SourceAlpha),
-                    )),
-                    ..Default::default()
-                },
-                uniforms: vec![
-                    ("t".to_owned(), UniformType::Float1),
-                    ("uAlpha".to_owned(), UniformType::Float1),
-                    ("uAspect".to_owned(), UniformType::Float1),
-                    // 0 = 正常青蓝辉光，1 = 封禁状态下的红色辉光
-                    ("uBan".to_owned(), UniformType::Float1),
-                    // 0 = 主页模式（右侧半圆黑场 + 右侧 TriGrid）；1 = 铺满全屏模式（选谱页背景，无黑场）
-                    ("uFull".to_owned(), UniformType::Float1),
-                ],
-                textures: vec!["uTex".to_owned()],
-                ..Default::default()
-            },
-        )
-        .map_err(|e| {
-            warn!("backdrop shader error: {e:?}");
-            e
-        })
-        .ok();
+        Self { particles }
     }
 
     /// 绘制底板：主图 + 半圆黑场 & TriGrid + 飘动的小方块粒子。
@@ -298,25 +326,26 @@ impl Backdrop {
         self.draw_dome(ui, time, alpha);
     }
 
-    /// 选谱页背景用：把穹顶（TriGrid + 辉光）铺满整屏（不裁成右侧半圆），也不画飘动粒子
+    /// 选谱页/谱面库背景用：按官方客户端录屏还原的整屏 TriGrid 穹顶——
+    /// 半透明暗蓝纱罩（让下层模糊曲绘透出来）+ 白色细网格线 + 自下往上扫过的冷白脉冲辉光；
+    /// 不加飘动小方块（官方录屏静止段逐帧对比零变化，没有任何飘动粒子）。
     pub fn draw_dome_full(&self, ui: &mut Ui, time: f32, alpha: f32) {
         if alpha <= 0.001 {
             return;
         }
         let top = ui.top;
         let full = Rect::new(-1., -top, 2., 2. * top);
-        self.ensure();
-        if let Some(m) = &*self.material.borrow() {
+        if let Some(m) = backdrop_material() {
             if let Some(tg) = tri_grid() {
                 m.set_texture("uTex", *tg);
             }
-            m.set_uniform("t", time.rem_euclid(TRI_PERIOD));
+            m.set_uniform("t", time.rem_euclid(DOME_PERIOD));
             m.set_uniform("uAlpha", alpha);
             m.set_uniform("uAspect", full.w / full.h);
             m.set_uniform("uBan", if crate::ban::is_banned() { 1.0f32 } else { 0.0f32 });
             m.set_uniform("uFull", 1.0f32);
             let r = ui.rect_to_global(full);
-            gl_use_material(*m);
+            gl_use_material(m);
             draw_rectangle(r.x, r.y, r.w, r.h, WHITE);
             gl_use_default_material();
         }
@@ -327,8 +356,7 @@ impl Backdrop {
         let top = ui.top;
         let full = Rect::new(-1., -top, 2., 2. * top);
         // 半圆黑场 + TriGrid（单 pass）
-        self.ensure();
-        if let Some(m) = &*self.material.borrow() {
+        if let Some(m) = backdrop_material() {
             if let Some(tg) = tri_grid() {
                 m.set_texture("uTex", *tg);
             }
@@ -339,7 +367,7 @@ impl Backdrop {
             // 设备被封禁时，穹顶辉光整体转红
             m.set_uniform("uBan", if crate::ban::is_banned() { 1.0f32 } else { 0.0f32 });
             let r = ui.rect_to_global(full);
-            gl_use_material(*m);
+            gl_use_material(m);
             draw_rectangle(r.x, r.y, r.w, r.h, WHITE);
             gl_use_default_material();
         }
@@ -356,14 +384,6 @@ impl Backdrop {
             }
             let s = p.size;
             ui.fill_rect(Rect::new(sx(x), sy(ui, p.y), s, s / ui.top * 0.62), Color::new(1., 1., 1., a));
-        }
-    }
-}
-
-impl Drop for Backdrop {
-    fn drop(&mut self) {
-        if let Some(mut m) = self.material.borrow_mut().take() {
-            m.delete();
         }
     }
 }
@@ -490,7 +510,9 @@ void main() {
     uv = texcoord;
 }"#;
 
-    // 右半圆黑场 + Phigros TriGrid（照搬 phispler 的 trigrid.glsl，参数取预览默认值并整体衰减）
+    // 主页模式：右半圆黑场 + Phigros TriGrid（照搬 phispler 的 trigrid.glsl）
+    // 谱面库模式（uFull=1）：按官方客户端录屏还原的半透明整屏穹顶（见文件顶部 DOME_PERIOD 注释）
+    // 本材质的混合方式为预乘 alpha：ONE, ONE_MINUS_SRC_ALPHA，输出 rgb 必须已按 alpha 预乘。
     pub const FRAGMENT: &str = r#"#version 100
 precision mediump float;
 
@@ -512,6 +534,29 @@ void main() {
     vec2 tuv = mod(uv2 / vec2(0.2, 0.25), 1.0);
     vec4 tc = texture2D(uTex, tuv);
 
+    // 铺满全屏模式（选谱页/谱面库背景，uFull=1）—— 逐帧实测官方客户端录屏得到的三点：
+    //  1) 穹顶是半透明叠在模糊曲绘上的：暗蓝纱罩压暗底图，底图仍明显透出（不是不透明黑底）；
+    //  2) 平时只有很淡的白色细网格线（比底面亮约 0.15）；脉冲亮带自下往上扫（约 1.05 屏高/秒，
+    //     峰值间隔约 4.75s），亮带经过时网格线大幅提亮（+约 0.24）并叠一层偏冷的白雾（+约 0.04）；
+    //  3) 没有任何飘动粒子。
+    if (uFull > 0.5) {
+        // 光带羽化：用平滑宽晕（pow 衰减）代替原来的硬切亮带，只改脉冲形状，其余不动
+        float swF = sin(uv2.y * 1.257 + t * 1.323) * 0.5 + 0.5;
+        float pDome = pow(swF, 5.0);
+        float glowBoostF = 1.0 + uBan * 1.5;
+        vec3 veil = mix(vec3(0.050, 0.060, 0.080), vec3(0.080, 0.040, 0.046), uBan);
+        float veilA = mix(0.68, 0.74, uBan);
+        vec3 lineW = mix(vec3(0.86, 0.96, 1.0), vec3(1.0, 0.36, 0.36), uBan);
+        vec3 coolW = mix(vec3(0.56, 0.88, 1.0), vec3(1.0, 0.26, 0.26), uBan);
+        vec3 add =
+            vec3(0.17, 0.17, 0.17) * tc.r +
+            lineW * (0.26 * pDome * glowBoostF) * tc.r +
+            coolW * (pDome * glowBoostF) * (0.040 * tc.b + 0.12 * tc.g);
+        float a = clamp(veilA * uAlpha, 0.0, 1.0);
+        gl_FragColor = vec4(veil * a + add * uAlpha, a);
+        return;
+    }
+
     float k = 0.8;
     // t 已由 CPU 按周期取模，这里保持小值，避免 mediump 的 sin 大参数精度问题
     float p = clamp((sin((uv2.y + t) * 1.6) - k) / (1.0 - k), 0.0, 1.0);
@@ -529,14 +574,6 @@ void main() {
         vec3(1.0, 1.0, 1.0) * 0.4 * tc.r * gridTint +
         glowA * 0.1 * tc.b * (p * 2.0) * glowBoost +
         glowB * (0.71 * tc.g * (p * 5.0) * glowBoost);
-    // 铺满全屏模式（选谱页背景）：不裁右半侧、不画半圆黑场，整屏叠 TriGrid + 辉光
-    if (uFull > 0.5) {
-        float lum = tri.r + tri.g + tri.b;
-        vec3 rgb = tri * 1.15;
-        float a = clamp(lum * 0.55, 0.0, 1.0) * uAlpha;
-        gl_FragColor = vec4(rgb, a);
-        return;
-    }
 
     // 右侧更强、左侧几乎看不见
     tri *= mix(0.18, 1.0, smoothstep(0.15, 0.62, uv.x));
@@ -549,7 +586,8 @@ void main() {
     // 暗场打底 + 网格加色（单 pass 合成）；封禁时底色只轻微偏暖，主要靠辉光和网格变红
     vec3 base = mix(vec3(0.060, 0.070, 0.090), vec3(0.082, 0.042, 0.048), uBan);
     vec3 rgb = base + tri * 0.16;
-    float a = clamp(inside * 0.95 + 0.10 * (tri.r + tri.g + tri.b) * (1.0 - inside), 0.0, 1.0);
-    gl_FragColor = vec4(rgb, a * uAlpha);
+    float a = clamp(inside * 0.95 + 0.10 * (tri.r + tri.g + tri.b) * (1.0 - inside), 0.0, 1.0) * uAlpha;
+    // 预乘输出（等价于原来的 SRC_ALPHA 混合）
+    gl_FragColor = vec4(rgb * a, a);
 }"#;
 }

@@ -28,7 +28,7 @@ pub(crate) fn level_package_available(assets_dir: &std::path::Path) -> bool {
     let Some(path) = super::builtin_level_zip_in(assets_dir) else {
         return false;
     };
-    match prpr::fs::ZipFileSystem::open(&path) {
+    match super::open_builtin_level_zip_path(&path) {
         Ok(_) => true,
         Err(err) => {
             eprintln!("内置谱面包无法打开 {}: {err:#}", path.display());
